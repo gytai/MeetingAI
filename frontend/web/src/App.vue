@@ -1,12 +1,14 @@
 <template>
   <a-config-provider :locale="componentLocale.ant">
     <el-config-provider :locale="componentLocale.element">
+      <LiquidGlassBackdrop v-if="settingsStore.liquidGlass" />
       <router-view />
     </el-config-provider>
   </a-config-provider>
 </template>
 
 <script lang="ts" setup>
+import LiquidGlassBackdrop from '@/components/LiquidGlassBackdrop/index.vue'
 import { getComponentLocales } from '@/i18n/components'
 import { localeState, resolveRouteTitle } from '@/i18n/adapter'
 import { ConfigProvider as AConfigProvider } from 'ant-design-vue'
@@ -21,6 +23,13 @@ const settingsStore = useSettingsStore()
 watch(
   [() => resolveRouteTitle(route), () => settingsStore.dynamicTitle],
   ([title]) => settingsStore.setTitle(title),
+  { immediate: true }
+)
+watch(
+  () => settingsStore.liquidGlass,
+  (enabled) => {
+    document.documentElement.classList.toggle('liquid-glass', enabled)
+  },
   { immediate: true }
 )
 

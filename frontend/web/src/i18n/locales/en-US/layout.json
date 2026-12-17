@@ -66,6 +66,7 @@
     "light": "Light sidebar",
     "selected": "Selected",
     "color": "Theme color",
+    "liquidGlass": "Liquid Glass effect",
     "layout": "System layout",
     "tabs": "Enable tabs",
     "persistTabs": "Remember open tabs",

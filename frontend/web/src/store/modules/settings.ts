@@ -42,6 +42,7 @@ function readLayoutSettings(): Partial<LayoutSettings> {
       'sidebarLogo',
       'dynamicTitle',
       'footerVisible',
+      'liquidGlass',
     ] as const
     const stored = value as Record<string, unknown>
     for (const key of booleans) {
@@ -56,6 +57,18 @@ function readLayoutSettings(): Partial<LayoutSettings> {
 
 const storageSetting = readLayoutSettings()
 
+function applyLiquidGlassClass(enabled: boolean) {
+  if (typeof document !== 'undefined') {
+    document.documentElement.classList.toggle('liquid-glass', enabled)
+  }
+}
+
+const initialLiquidGlass =
+  typeof storageSetting.liquidGlass === 'boolean'
+    ? storageSetting.liquidGlass
+    : defaultSettings.liquidGlass
+applyLiquidGlassClass(initialLiquidGlass)
+
 const useSettingsStore = defineStore('settings', {
   state: (): SettingsState => ({
     ...defaultSettings,
@@ -68,6 +81,13 @@ const useSettingsStore = defineStore('settings', {
     changeSetting<K extends keyof LayoutSettings>({ key, value }: SettingChange<K>) {
       const state: LayoutSettings = this.$state
       state[key] = value
+      if (key === 'liquidGlass') {
+        applyLiquidGlassClass(Boolean(value))
+      }
+    },
+    setLiquidGlass(enabled: boolean) {
+      this.liquidGlass = enabled
+      applyLiquidGlassClass(enabled)
     },
     setTitle(title: string) {
       this.title = title

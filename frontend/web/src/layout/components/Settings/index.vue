@@ -129,6 +129,16 @@
         />
       </span>
     </div>
+    <div class="drawer-item">
+      <span>{{ $t('layout:settings.liquidGlass') }}</span>
+      <span class="comp-style">
+        <el-switch
+          :model-value="settingsStore.liquidGlass"
+          @update:model-value="settingsStore.setLiquidGlass($event === true)"
+          class="drawer-switch"
+        />
+      </span>
+    </div>
     <el-divider />
 
     <h3 class="drawer-title">{{ $t('layout:settings.layout') }}</h3>
@@ -342,6 +352,7 @@ function saveSetting() {
     footerVisible: storeSettings.value.footerVisible,
     sideTheme: storeSettings.value.sideTheme,
     theme: storeSettings.value.theme,
+    liquidGlass: storeSettings.value.liquidGlass,
   }
   localStorage.setItem('layout-setting', JSON.stringify(layoutSetting))
   setTimeout(() => modal.closeLoading(), 1000)

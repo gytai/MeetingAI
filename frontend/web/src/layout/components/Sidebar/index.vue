@@ -51,6 +51,9 @@ const isCollapse = computed(() => !appStore.sidebar.opened)
 
 // 获取菜单背景色
 const getMenuBackground = computed(() => {
+  if (settingsStore.liquidGlass) {
+    return 'transparent'
+  }
   if (settingsStore.isDark) {
     return 'var(--sidebar-bg)'
   }
@@ -61,6 +64,9 @@ const getMenuBackground = computed(() => {
 const getMenuTextColor = computed(() => {
   if (settingsStore.isDark) {
     return 'var(--sidebar-text)'
+  }
+  if (settingsStore.liquidGlass) {
+    return sideTheme.value === 'theme-dark' ? 'rgba(241, 245, 249, 0.88)' : '#1e293b'
   }
   return sideTheme.value === 'theme-dark' ? variables.menuText : variables.menuLightText
 })

@@ -20,7 +20,7 @@ class AppSettings(BaseSettings):
     """应用配置。"""
 
     app_env: str = Field(default='dev', description='应用运行环境')
-    app_name: str = Field(default='RuoYi-FastAPI', description='应用名称')
+    app_name: str = Field(default='OpenMeeting', description='应用名称')
     app_root_path: str = Field(default='/dev-api', description='部署在反向代理后的应用路径前缀')
     app_host: str = Field(default='0.0.0.0', description='应用监听地址')
     app_port: int = Field(default=9099, description='应用监听端口')

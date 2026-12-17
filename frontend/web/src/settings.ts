@@ -17,6 +17,7 @@ export interface LayoutSettings {
   dynamicTitle: boolean
   footerVisible: boolean
   footerContent: string
+  liquidGlass: boolean
 }
 
 const settings: Omit<LayoutSettings, 'theme'> = {
@@ -84,6 +85,11 @@ const settings: Omit<LayoutSettings, 'theme'> = {
    * 底部版权文本内容
    */
   footerContent: 'Copyright © 2024-2026 insistence.tech All Rights Reserved.',
+
+  /**
+   * 是否开启液态玻璃质感主题
+   */
+  liquidGlass: true,
 }
 
 export default settings

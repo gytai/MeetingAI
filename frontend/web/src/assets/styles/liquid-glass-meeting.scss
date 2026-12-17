@@ -1,0 +1,1016 @@
+/* ============================================================================
+ * AI Meeting Assistant — Liquid Glass 模块精修样式
+ * 覆盖：会议列表、实时会议室、小美虚拟人、会议纪要、待办事项、AI 会议配置
+ * 仅在 html.liquid-glass 启用时生效，完美自适应浅色 & 深色模式。
+ * ============================================================================ */
+
+@mixin meeting-glass-panel($radius: 16px) {
+  position: relative;
+  border-radius: $radius !important;
+  background: var(--lg-surface) !important;
+  backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-saturate)) brightness(var(--lg-brightness));
+  -webkit-backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-saturate))
+    brightness(var(--lg-brightness));
+  border: 1px solid var(--lg-border) !important;
+  box-shadow: var(--lg-shadow), var(--lg-specular-inset) !important;
+
+  &::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    z-index: 2;
+    opacity: 0;
+    background: radial-gradient(
+      300px circle at var(--lg-x, 50%) var(--lg-y, 0%),
+      var(--lg-spotlight-core) 0%,
+      var(--lg-spotlight-edge) 40%,
+      transparent 70%
+    );
+    transition: opacity 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  &[data-lg-hover='true']::after {
+    opacity: 1;
+  }
+}
+
+/* ============================================================================
+ * Light & Shared Tokens for Meeting Pages
+ * ============================================================================ */
+html.liquid-glass {
+  /* --------------------------------------------------------------------------
+   * 1. 会议列表页 (views/meeting/index.vue)
+   * -------------------------------------------------------------------------- */
+  .meeting-list-page {
+    .stat-card {
+      @include meeting-glass-panel(18px);
+      transition:
+        transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+        box-shadow 0.24s ease;
+
+      &:hover {
+        transform: translateY(-2px);
+        box-shadow: var(--lg-shadow-hover), var(--lg-specular-inset) !important;
+      }
+
+      .stat-label {
+        color: var(--lg-text-muted);
+      }
+
+      .stat-value {
+        color: var(--lg-text-primary);
+      }
+
+      .stat-badge {
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
+        border: 1px solid var(--lg-border);
+      }
+
+      &.stat-total .stat-badge {
+        background: var(--lg-surface-subtle);
+        color: var(--lg-text-secondary);
+      }
+
+      &.stat-live {
+        border-left: 4px solid #10b981 !important;
+        .stat-badge {
+          background: rgba(16, 185, 129, 0.14);
+          color: #047857;
+          border-color: rgba(16, 185, 129, 0.28);
+        }
+      }
+
+      &.stat-minutes {
+        border-left: 4px solid #0ea5e9 !important;
+        .stat-badge {
+          background: rgba(14, 165, 233, 0.14);
+          color: #0369a1;
+          border-color: rgba(14, 165, 233, 0.28);
+        }
+      }
+
+      &.stat-pending {
+        border-left: 4px solid #f59e0b !important;
+        .stat-badge {
+          background: rgba(245, 158, 11, 0.15);
+          color: #b45309;
+          border-color: rgba(245, 158, 11, 0.28);
+        }
+      }
+    }
+
+    .search-bar {
+      @include meeting-glass-panel(16px);
+    }
+
+    .title-cell {
+      .title-text {
+        color: var(--lg-text-primary);
+      }
+      .title-desc {
+        color: var(--lg-text-muted);
+      }
+    }
+
+    .meta-mono {
+      color: var(--lg-text-secondary);
+    }
+
+    .minutes-sync-cell .sync-hint {
+      color: var(--lg-text-muted);
+      &.is-warn {
+        color: #d97706;
+      }
+    }
+
+    .slider-wrap .slider-val {
+      color: var(--lg-text-primary);
+    }
+  }
+
+  /* --------------------------------------------------------------------------
+   * 2. 实时会议室 (views/meeting/room/index.vue)
+   * -------------------------------------------------------------------------- */
+  .meeting-room-shell {
+    background: transparent !important;
+    color: var(--lg-text-primary);
+
+    .room-topbar {
+      background: linear-gradient(
+        180deg,
+        rgba(15, 23, 42, 0.78) 0%,
+        rgba(15, 23, 42, 0.64) 100%
+      ) !important;
+      backdrop-filter: blur(26px) saturate(195%);
+      -webkit-backdrop-filter: blur(26px) saturate(195%);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.16) !important;
+      box-shadow:
+        0 8px 28px -8px rgba(4, 12, 32, 0.35),
+        inset 0 -1px 0 0 rgba(255, 255, 255, 0.08);
+
+      .back-btn {
+        background: rgba(255, 255, 255, 0.12) !important;
+        border-color: rgba(255, 255, 255, 0.22) !important;
+        color: #f1f5f9 !important;
+        box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.22);
+
+        &:hover {
+          background: rgba(255, 255, 255, 0.22) !important;
+          color: #ffffff !important;
+        }
+      }
+
+      .timer-pill {
+        background: rgba(255, 255, 255, 0.12);
+        border: 1px solid rgba(255, 255, 255, 0.2);
+        color: #e2e8f0;
+        backdrop-filter: blur(10px);
+      }
+    }
+
+    .barge-in-bar {
+      background: linear-gradient(
+        135deg,
+        rgba(254, 242, 242, 0.82) 0%,
+        rgba(255, 241, 242, 0.68) 100%
+      );
+      backdrop-filter: blur(18px) saturate(180%);
+      -webkit-backdrop-filter: blur(18px) saturate(180%);
+      border: 1px solid rgba(248, 113, 113, 0.48);
+      border-radius: 16px;
+      box-shadow:
+        0 10px 28px -8px rgba(239, 68, 68, 0.22),
+        inset 0 1px 0 0 rgba(255, 255, 255, 0.72);
+    }
+
+    .rolling-summary-box {
+      @include meeting-glass-panel(16px);
+
+      .rolling-summary-head:hover {
+        background: var(--lg-surface-hover);
+      }
+
+      .summary-preview {
+        color: var(--lg-text-secondary);
+      }
+
+      .rolling-summary-body {
+        background: var(--lg-surface-subtle);
+        border-top: 1px solid var(--lg-border-subtle);
+        color: var(--lg-text-secondary);
+      }
+    }
+
+    .transcript-card {
+      @include meeting-glass-panel(20px);
+
+      .card-head {
+        background: var(--lg-surface-subtle);
+        border-bottom: 1px solid var(--lg-border-subtle);
+      }
+
+      .card-title {
+        color: var(--lg-text-primary);
+      }
+
+      .count-pill {
+        background: var(--lg-surface-well);
+        border: 1px solid var(--lg-border-subtle);
+        color: var(--lg-text-secondary);
+      }
+    }
+
+    .speaker-filter-bar {
+      background: transparent;
+      border-bottom: 1px solid var(--lg-border-subtle);
+    }
+
+    .filter-chip {
+      background: var(--lg-surface-subtle);
+      border: 1px solid var(--lg-border);
+      color: var(--lg-text-secondary);
+      backdrop-filter: blur(10px);
+
+      &:hover {
+        background: var(--lg-surface-hover);
+        color: var(--lg-text-primary);
+      }
+
+      &.active {
+        background: rgba(14, 165, 233, 0.16);
+        border-color: rgba(56, 189, 248, 0.55);
+        color: #0369a1;
+        box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.55);
+      }
+    }
+
+    .transcript-group {
+      background: var(--lg-surface-subtle) !important;
+      backdrop-filter: blur(14px) saturate(160%);
+      -webkit-backdrop-filter: blur(14px) saturate(160%);
+      border-color: var(--lg-border-subtle);
+      border-radius: 14px;
+      box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.45);
+
+      .transcript-line .ts-content {
+        color: var(--lg-text-primary);
+      }
+
+      .group-time,
+      .transcript-line .ts-time {
+        color: var(--lg-text-muted);
+      }
+    }
+
+    .transcript-row {
+      background: var(--lg-surface-subtle);
+      border-radius: 12px;
+
+      &.is-interim {
+        background: rgba(14, 165, 233, 0.10);
+        border: 1px dashed rgba(56, 189, 248, 0.55);
+        color: #0369a1;
+      }
+
+      .ts-content {
+        color: var(--lg-text-primary);
+      }
+    }
+
+    .sim-input-bar,
+    .mic-status-bar,
+    .qa-input-bar,
+    .qa-quick-bar {
+      background: var(--lg-surface-subtle);
+      border-color: var(--lg-border-subtle);
+    }
+
+    .mic-bar-left {
+      color: var(--lg-text-secondary);
+    }
+
+    .right-column {
+      @include meeting-glass-panel(20px);
+    }
+
+    .right-tabs-header {
+      background: var(--lg-surface-subtle);
+      border-bottom: 1px solid var(--lg-border-subtle);
+
+      .tab-btn {
+        color: var(--lg-text-muted);
+
+        &:hover:not(.active) {
+          color: var(--lg-text-primary);
+          background: var(--lg-surface-hover);
+        }
+
+        &.active {
+          color: var(--lg-text-primary);
+          background: var(--lg-surface-solid);
+          border-bottom-color: #0ea5e9;
+          box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.55);
+        }
+      }
+    }
+
+    .insight-card {
+      @include meeting-glass-panel(16px);
+
+      &.sev-high {
+        border-left: 4px solid #ea580c !important;
+        background: linear-gradient(
+          160deg,
+          rgba(255, 247, 237, 0.78) 0%,
+          rgba(255, 255, 255, 0.52) 100%
+        ) !important;
+      }
+
+      &.sev-mid {
+        border-left: 4px solid #f59e0b !important;
+      }
+
+      &.sev-low {
+        border-left: 4px solid #0ea5e9 !important;
+      }
+
+      .insight-title {
+        color: var(--lg-text-primary);
+      }
+
+      .insight-quote {
+        background: var(--lg-surface-subtle);
+        border-left-color: rgba(148, 163, 184, 0.5);
+        color: var(--lg-text-secondary);
+      }
+
+      .insight-content {
+        color: var(--lg-text-secondary);
+      }
+
+      .insight-script {
+        background: rgba(14, 165, 233, 0.11);
+        border: 1px solid rgba(56, 189, 248, 0.22);
+        color: #0369a1;
+      }
+
+      .insight-footer {
+        border-top-color: var(--lg-border-subtle);
+      }
+    }
+
+    .qa-bubble {
+      border-radius: 16px;
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+
+      &.user {
+        background: linear-gradient(135deg, #0284c7 0%, #2563eb 100%);
+        color: #ffffff;
+        border: 1px solid rgba(255, 255, 255, 0.28);
+        box-shadow:
+          0 8px 20px -6px rgba(37, 99, 235, 0.45),
+          inset 0 1px 0 0 rgba(255, 255, 255, 0.42);
+      }
+
+      &.assistant {
+        background: var(--lg-surface-solid);
+        border: 1px solid var(--lg-border);
+        color: var(--lg-text-primary);
+        box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.55);
+      }
+    }
+  }
+
+  /* --------------------------------------------------------------------------
+   * 3. 小美虚拟人舞台 (components/MeetingAvatar/XiaoMeiAvatar.vue)
+   * -------------------------------------------------------------------------- */
+  .xiaomei-avatar-stage {
+    @include meeting-glass-panel(22px);
+    transition:
+      border-color 0.28s ease,
+      box-shadow 0.28s ease;
+
+    &.is-speaking {
+      border-color: rgba(56, 189, 248, 0.62) !important;
+      box-shadow:
+        0 12px 34px -8px rgba(14, 165, 233, 0.26),
+        var(--lg-specular-inset) !important;
+    }
+
+    &.is-alert {
+      border-color: rgba(249, 115, 22, 0.62) !important;
+      box-shadow:
+        0 12px 34px -8px rgba(234, 88, 12, 0.26),
+        var(--lg-specular-inset) !important;
+    }
+
+    &.is-followup {
+      border-color: rgba(16, 185, 129, 0.58) !important;
+      box-shadow:
+        0 12px 34px -8px rgba(16, 185, 129, 0.22),
+        var(--lg-specular-inset) !important;
+    }
+
+    .state-pill,
+    .renderer-tag {
+      backdrop-filter: blur(12px) saturate(165%);
+      -webkit-backdrop-filter: blur(12px) saturate(165%);
+      box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.55);
+    }
+
+    .renderer-tag {
+      background: var(--lg-surface-solid);
+      border-color: var(--lg-border);
+      color: var(--lg-text-muted);
+    }
+
+    .thinking-dots {
+      background: var(--lg-surface-overlay);
+      backdrop-filter: blur(14px);
+      border-color: rgba(56, 189, 248, 0.42);
+    }
+
+    .alert-bubble {
+      background: linear-gradient(
+        135deg,
+        rgba(255, 247, 237, 0.88) 0%,
+        rgba(255, 237, 213, 0.78) 100%
+      );
+      backdrop-filter: blur(16px);
+      border-color: rgba(251, 146, 60, 0.65);
+    }
+
+    .subtitle-strip {
+      background: rgba(15, 23, 42, 0.76);
+      backdrop-filter: blur(18px) saturate(180%);
+      -webkit-backdrop-filter: blur(18px) saturate(180%);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 13px;
+      box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.18);
+    }
+  }
+
+  /* --------------------------------------------------------------------------
+   * 4. 会议纪要页 (views/meeting/minutes/index.vue)
+   * -------------------------------------------------------------------------- */
+  .meeting-minutes-page {
+    .minutes-toolbar,
+    .empty-panel,
+    .editor-panel,
+    .side-card {
+      @include meeting-glass-panel(18px);
+    }
+
+    .meeting-heading {
+      .meeting-title {
+        color: var(--lg-text-primary);
+      }
+      .meeting-sub {
+        color: var(--lg-text-muted);
+      }
+    }
+
+    .panel-header {
+      background: var(--lg-surface-subtle);
+      border-bottom: 1px solid var(--lg-border-subtle);
+
+      .panel-title {
+        color: var(--lg-text-primary);
+      }
+    }
+
+    .md-source-pane {
+      border-right-color: var(--lg-border-subtle);
+
+      .el-textarea__inner {
+        background: transparent !important;
+        box-shadow: none !important;
+        border-radius: 0 !important;
+        color: var(--lg-text-primary) !important;
+      }
+    }
+
+    .markdown-body {
+      color: var(--lg-text-primary);
+
+      h1,
+      h2,
+      h3 {
+        color: var(--lg-text-primary);
+        border-bottom-color: var(--lg-border-subtle);
+      }
+
+      blockquote {
+        background: var(--lg-surface-subtle);
+        color: var(--lg-text-secondary);
+      }
+
+      code {
+        background: var(--lg-surface-subtle);
+        color: var(--lg-text-primary);
+      }
+
+      table {
+        th,
+        td {
+          border-color: var(--lg-border-subtle);
+        }
+        th {
+          background: var(--lg-surface-subtle);
+        }
+      }
+    }
+
+    .side-card-head .card-title {
+      color: var(--lg-text-primary);
+    }
+
+    .feishu-receipt-card {
+      background: linear-gradient(
+        135deg,
+        rgba(236, 253, 245, 0.78) 0%,
+        rgba(240, 249, 255, 0.72) 100%
+      ) !important;
+      border-color: rgba(52, 211, 153, 0.52) !important;
+    }
+
+    .point-section {
+      .point-label,
+      .point-list {
+        color: var(--lg-text-secondary);
+      }
+    }
+
+    .action-item-row {
+      background: var(--lg-surface-subtle);
+      border-color: var(--lg-border-subtle);
+      border-radius: 13px;
+
+      .action-title {
+        color: var(--lg-text-primary);
+      }
+
+      .action-row-meta {
+        color: var(--lg-text-muted);
+      }
+
+      .action-row-ops {
+        border-top-color: var(--lg-border-subtle);
+      }
+    }
+
+    .push-result-box {
+      background: rgba(16, 185, 129, 0.12);
+      border-color: rgba(52, 211, 153, 0.42);
+      backdrop-filter: blur(12px);
+    }
+  }
+
+  /* --------------------------------------------------------------------------
+   * 5. 待办事项页 (views/meeting/action/index.vue)
+   * -------------------------------------------------------------------------- */
+  .meeting-action-page {
+    .search-bar {
+      @include meeting-glass-panel(16px);
+    }
+
+    .task-cell {
+      .task-title {
+        color: var(--lg-text-primary);
+        &.is-done {
+          color: var(--lg-text-muted);
+        }
+      }
+      .task-detail {
+        color: var(--lg-text-muted);
+      }
+    }
+  }
+
+  /* --------------------------------------------------------------------------
+   * 6. AI 会议配置页 (views/meeting/config/index.vue)
+   * -------------------------------------------------------------------------- */
+  .meeting-config-page {
+    .config-header,
+    .config-footer {
+      @include meeting-glass-panel(18px);
+    }
+
+    .config-header {
+      .page-title {
+        color: var(--lg-text-primary);
+      }
+      .page-desc {
+        color: var(--lg-text-muted);
+      }
+    }
+
+    .config-card {
+      .card-title {
+        color: var(--lg-text-primary);
+      }
+      .card-sub,
+      .preset-btns .preset-label {
+        color: var(--lg-text-muted);
+      }
+    }
+
+    .slider-wrap .slider-val {
+      color: var(--lg-text-primary);
+    }
+  }
+
+  /* --------------------------------------------------------------------------
+   * 6. OpenMeeting 首页工作台 (views/dashboard/index.vue)
+   * -------------------------------------------------------------------------- */
+  .openmeeting-dashboard {
+    .hero-panel {
+      @include meeting-glass-panel(22px);
+    }
+
+    .kpi-card {
+      @include meeting-glass-panel(18px);
+
+      &:hover {
+        box-shadow: var(--lg-shadow-hover), var(--lg-specular-inset) !important;
+      }
+
+      .kpi-label,
+      .kpi-sub {
+        color: var(--lg-text-muted);
+      }
+
+      .kpi-value {
+        color: var(--lg-text-primary);
+      }
+
+      &.kpi-live {
+        border-left: 4px solid #10b981 !important;
+      }
+
+      &.kpi-total {
+        border-left: 4px solid #0ea5e9 !important;
+      }
+
+      &.kpi-actions {
+        border-left: 4px solid #f59e0b !important;
+      }
+
+      &.kpi-minutes {
+        border-left: 4px solid #6366f1 !important;
+      }
+    }
+
+    .glass-panel {
+      @include meeting-glass-panel(20px);
+    }
+
+    .meeting-row,
+    .workflow-card,
+    .action-row,
+    .engine-item {
+      background: var(--lg-surface-subtle) !important;
+      border-color: var(--lg-border-subtle) !important;
+
+      &:hover {
+        background: var(--lg-surface-hover) !important;
+      }
+    }
+
+    .meeting-row.is-live-row {
+      background: rgba(16, 185, 129, 0.09) !important;
+      border-color: rgba(16, 185, 129, 0.32) !important;
+    }
+
+    .hero-greeting,
+    .panel-title,
+    .meeting-row-title,
+    .workflow-card-title,
+    .action-title,
+    .engine-v {
+      color: var(--lg-text-primary);
+    }
+
+    .hero-subtitle,
+    .hero-date,
+    .companion-caption,
+    .meeting-row-desc,
+    .meta-chip,
+    .workflow-card-desc,
+    .action-meta-line,
+    .engine-k,
+    .engine-hint {
+      color: var(--lg-text-muted);
+    }
+
+    .filter-pill {
+      background: var(--lg-surface-subtle);
+      border-color: var(--lg-border-subtle);
+      color: var(--lg-text-secondary);
+
+      &.is-active {
+        background: var(--el-color-primary);
+        border-color: var(--el-color-primary);
+        color: #fff;
+      }
+    }
+  }
+}
+
+/* ============================================================================
+ * Dark Mode 专属精修（暗夜极光水晶：确保每个彩色徽章/卡片都有通透发光对比度）
+ * ============================================================================ */
+html.liquid-glass.dark {
+  .meeting-list-page {
+    .stat-card {
+      &.stat-live .stat-badge {
+        background: rgba(16, 185, 129, 0.18);
+        color: #6ee7b7;
+      }
+      &.stat-minutes .stat-badge {
+        background: rgba(14, 165, 233, 0.18);
+        color: #7dd3fc;
+      }
+      &.stat-pending .stat-badge {
+        background: rgba(245, 158, 11, 0.18);
+        color: #fcd34d;
+      }
+    }
+
+    .minutes-sync-cell .sync-hint.is-warn {
+      color: #fbbf24;
+    }
+  }
+
+  .meeting-room-shell {
+    .barge-in-bar {
+      background: linear-gradient(
+        135deg,
+        rgba(127, 29, 29, 0.56) 0%,
+        rgba(153, 27, 27, 0.42) 100%
+      );
+      border-color: rgba(248, 113, 113, 0.45);
+      box-shadow:
+        0 10px 30px -8px rgba(239, 68, 68, 0.32),
+        inset 0 1px 0 0 rgba(255, 255, 255, 0.16);
+
+      .barge-info {
+        color: #fecaca;
+      }
+    }
+
+    .rolling-summary-box {
+      .summary-badge {
+        background: rgba(14, 165, 233, 0.22);
+        color: #7dd3fc;
+      }
+      .summary-toggle {
+        color: #38bdf8;
+      }
+    }
+
+    .filter-chip.active {
+      background: rgba(14, 165, 233, 0.22);
+      border-color: rgba(56, 189, 248, 0.55);
+      color: #7dd3fc;
+      box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.18);
+    }
+
+    .transcript-group {
+      box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.08);
+    }
+
+    .transcript-row.is-interim {
+      background: rgba(14, 165, 233, 0.16);
+      color: #7dd3fc;
+
+      .speaker-chip.is-interim-chip {
+        background: rgba(56, 189, 248, 0.28);
+        color: #e0f2fe;
+      }
+    }
+
+    .right-tabs-header .tab-btn.active {
+      box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.14);
+    }
+
+    .insight-card {
+      &.sev-high {
+        background: linear-gradient(
+          160deg,
+          rgba(124, 45, 18, 0.36) 0%,
+          rgba(17, 26, 48, 0.62) 100%
+        ) !important;
+      }
+
+      .sev-badge {
+        &.high {
+          background: rgba(234, 88, 12, 0.24);
+          color: #fdba74;
+        }
+        &.mid {
+          background: rgba(245, 158, 11, 0.24);
+          color: #fcd34d;
+        }
+        &.low {
+          background: rgba(14, 165, 233, 0.24);
+          color: #7dd3fc;
+        }
+      }
+
+      .insight-script {
+        background: rgba(14, 165, 233, 0.16);
+        border-color: rgba(56, 189, 248, 0.28);
+        color: #bae6fd;
+      }
+
+      .fb-status.accepted {
+        color: #6ee7b7;
+      }
+    }
+
+    .qa-bubble.assistant {
+      box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.12);
+
+      .xm-name {
+        color: #38bdf8;
+      }
+      .latency-tag {
+        background: rgba(14, 165, 233, 0.22);
+        color: #7dd3fc;
+      }
+    }
+
+    .interrupted-banner {
+      background: rgba(153, 27, 27, 0.32);
+      border-color: rgba(248, 113, 113, 0.42);
+      color: #fca5a5;
+    }
+  }
+
+  .xiaomei-avatar-stage {
+    .state-pill {
+      box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.14);
+
+      &.pill-standby {
+        background: rgba(148, 163, 184, 0.16);
+        color: #cbd5e1;
+        border-color: rgba(148, 163, 184, 0.28);
+      }
+      &.pill-listening {
+        background: rgba(20, 184, 166, 0.18);
+        color: #5eead4;
+        border-color: rgba(45, 212, 191, 0.34);
+      }
+      &.pill-thinking {
+        background: rgba(59, 130, 246, 0.20);
+        color: #93c5fd;
+        border-color: rgba(96, 165, 250, 0.36);
+      }
+      &.pill-speaking {
+        background: rgba(14, 165, 233, 0.22);
+        color: #7dd3fc;
+        border-color: rgba(56, 189, 248, 0.38);
+      }
+      &.pill-alert {
+        background: rgba(234, 88, 12, 0.22);
+        color: #fdba74;
+        border-color: rgba(251, 146, 60, 0.42);
+      }
+      &.pill-followup {
+        background: rgba(16, 185, 129, 0.20);
+        color: #6ee7b7;
+        border-color: rgba(52, 211, 153, 0.38);
+      }
+    }
+
+    .alert-bubble {
+      background: linear-gradient(
+        135deg,
+        rgba(124, 45, 18, 0.82) 0%,
+        rgba(154, 52, 18, 0.74) 100%
+      );
+      border-color: rgba(251, 146, 60, 0.55);
+
+      .alert-bubble-head {
+        color: #fdba74;
+      }
+      .alert-bubble-title {
+        color: #ffedd5;
+      }
+    }
+  }
+
+  .meeting-minutes-page {
+    .panel-header .dirty-dot {
+      background: rgba(245, 158, 11, 0.22);
+      color: #fcd34d;
+    }
+
+    .feishu-receipt-card {
+      background: linear-gradient(
+        135deg,
+        rgba(6, 78, 59, 0.48) 0%,
+        rgba(12, 74, 110, 0.45) 100%
+      ) !important;
+      border-color: rgba(52, 211, 153, 0.36) !important;
+
+      .receipt-rows {
+        color: #cbd5e1;
+      }
+      .receipt-label {
+        color: #94a3b8;
+      }
+      .receipt-link {
+        color: #38bdf8;
+      }
+      .receipt-code {
+        background: rgba(15, 23, 42, 0.6);
+        color: #e2e8f0;
+      }
+    }
+
+    .point-section .point-label {
+      &.is-success {
+        color: #6ee7b7;
+      }
+      &.is-warn {
+        color: #fdba74;
+      }
+    }
+
+    .push-result-box {
+      background: rgba(6, 78, 59, 0.42);
+      border-color: rgba(52, 211, 153, 0.38);
+      color: #a7f3d0;
+
+      .push-result-item {
+        .k {
+          color: #6ee7b7;
+        }
+        a {
+          color: #38bdf8;
+        }
+        code {
+          background: rgba(15, 23, 42, 0.65);
+          color: #e2e8f0;
+        }
+      }
+    }
+  }
+
+  .openmeeting-dashboard {
+    .live-pill.is-live {
+      color: #6ee7b7;
+      background: rgba(16, 185, 129, 0.18);
+      border-color: rgba(52, 211, 153, 0.36);
+    }
+
+    .live-spotlight-bar {
+      background: rgba(16, 185, 129, 0.14);
+      border-color: rgba(52, 211, 153, 0.34);
+
+      .spotlight-title {
+        color: #f8fafc;
+      }
+    }
+
+    .kpi-card {
+      &.kpi-live .kpi-icon-wrap,
+      &.kpi-live .kpi-badge {
+        background: rgba(16, 185, 129, 0.18);
+        color: #6ee7b7;
+      }
+      &.kpi-total .kpi-icon-wrap {
+        background: rgba(14, 165, 233, 0.18);
+        color: #7dd3fc;
+      }
+      &.kpi-actions .kpi-icon-wrap {
+        background: rgba(245, 158, 11, 0.18);
+        color: #fcd34d;
+      }
+      &.kpi-minutes .kpi-icon-wrap,
+      &.kpi-minutes .kpi-badge {
+        background: rgba(99, 102, 241, 0.2);
+        color: #a5b4fc;
+      }
+    }
+
+    .engine-test-banner {
+      &.is-ok {
+        background: rgba(6, 78, 59, 0.42);
+        border-color: rgba(52, 211, 153, 0.36);
+        color: #a7f3d0;
+      }
+      &.is-warn {
+        background: rgba(120, 53, 15, 0.42);
+        border-color: rgba(251, 191, 36, 0.36);
+        color: #fde68a;
+      }
+    }
+  }
+}

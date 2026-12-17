@@ -39,17 +39,6 @@
         />
 
         <el-tooltip
-          :content="$t('layout:navbar.source')"
-          effect="dark"
-          placement="bottom"
-        >
-          <ruo-yi-git
-            id="ruoyi-git"
-            class="right-menu-item hover-effect"
-          />
-        </el-tooltip>
-
-        <el-tooltip
           :content="$t('layout:navbar.docs')"
           effect="dark"
           placement="bottom"
@@ -158,7 +147,6 @@ import Hamburger from '@/components/Hamburger/index.vue'
 import Screenfull from '@/components/Screenfull/index.vue'
 import SizeSelect from '@/components/SizeSelect/index.vue'
 import HeaderSearch from '@/components/HeaderSearch/index.vue'
-import RuoYiGit from '@/components/RuoYi/Git/index.vue'
 import RuoYiDoc from '@/components/RuoYi/Doc/index.vue'
 import useAppStore from '@/store/modules/app'
 import useUserStore from '@/store/modules/user'

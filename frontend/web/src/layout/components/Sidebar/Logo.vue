@@ -57,6 +57,9 @@ const sideTheme = computed(() => settingsStore.sideTheme)
 
 // 获取Logo背景色
 const getLogoBackground = computed(() => {
+  if (settingsStore.liquidGlass) {
+    return 'transparent'
+  }
   if (settingsStore.isDark) {
     return 'var(--sidebar-bg)'
   }
@@ -72,7 +75,10 @@ const getLogoTextColor = computed(() => {
     return 'var(--sidebar-logo-text)'
   }
   if (settingsStore.navType == 3) {
-    return variables.menuLightText
+    return settingsStore.liquidGlass ? '#0f172a' : variables.menuLightText
+  }
+  if (settingsStore.liquidGlass) {
+    return sideTheme.value === 'theme-dark' ? '#f8fafc' : '#0f172a'
   }
   return sideTheme.value === 'theme-dark' ? '#fff' : variables.menuLightText
 })
