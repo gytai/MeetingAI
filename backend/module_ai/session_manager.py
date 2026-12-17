@@ -1,0 +1,1279 @@
+"""
+实时会议室会话管理器（MeetingSessionManager）。
+
+统筹每场在线会议的 WebSocket 连接集合、数字人状态机、流式 ASR 协程、
+前台快对话脑协程（支持秒级语音打断与截断记忆）以及后台慢思考巡检循环。
+"""
+
+import asyncio
+import base64
+import json
+import time
+import uuid
+from dataclasses import dataclass, field
+from typing import Any
+
+from fastapi import WebSocket, WebSocketDisconnect
+from sqlalchemy import bindparam, text
+from starlette.websockets import WebSocketState
+
+from common.types import DbUtcDateTime
+from config.database import DataSourceRegistry
+from module_ai.fast_brain import ActiveTurn, FastBrain, append_recent_qa
+from module_ai.prompts import detect_wake_word, is_followup_exit
+from module_ai.providers.base import AIConfigBundle, TranscriptChunk
+from module_ai.providers.factory import AIProviderFactory
+from module_ai.slow_brain import SlowBrain
+from utils.log_util import logger
+from utils.time_util import TimezoneUtil
+
+_REDIS_STATE_TTL_SECONDS = 4 * 3600
+_RECENT_TURNS_MAX_ITEMS = 30
+
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+@dataclass
+class MeetingSession:
+    """单场在线会议的运行时上下文。"""
+
+    meeting_id: int
+    websockets: set[WebSocket] = field(default_factory=set)
+    state: str = 'LISTENING'  # LISTENING | THINKING | SPEAKING | ALERT | FOLLOWUP
+    active_fast_task: asyncio.Task[Any] | None = None
+    slow_loop_task: asyncio.Task[Any] | None = None
+    followup_timer_task: asyncio.Task[Any] | None = None
+    alert_reset_task: asyncio.Task[Any] | None = None
+    asr_task: asyncio.Task[Any] | None = None
+    audio_queue: asyncio.Queue[bytes | None] | None = None
+    active_turn: ActiveTurn | None = None
+    last_turn: ActiveTurn | None = None
+    last_qa_id: int | None = None
+    meeting_meta: dict[str, Any] = field(default_factory=dict)
+    seq_no: int = 0
+    started_epoch_ms: int = field(default_factory=_now_ms)
+    new_final_turns_since_slow: int = 0
+    last_speech_ts_ms: int = 0
+    redis: Any = None
+    slow_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    speaker_aliases: dict[str, str] = field(default_factory=dict)
+
+
+class MeetingSessionManager:
+    """全局在线会议室会话注册表与实时协议调度中枢。"""
+
+    def __init__(self) -> None:
+        self._sessions: dict[int, MeetingSession] = {}
+
+    def _get_or_create_session(self, meeting_id: int, redis: Any = None) -> MeetingSession:
+        session = self._sessions.get(meeting_id)
+        if session is None:
+            session = MeetingSession(meeting_id=meeting_id, redis=redis)
+            self._sessions[meeting_id] = session
+        elif redis is not None:
+            session.redis = redis
+        return session
+
+    # ------------------------------------------------------------------
+    # 对外暴露的会议生命周期与 WebSocket 入口
+    # ------------------------------------------------------------------
+
+    async def start_meeting_state(self, meeting_id: int, redis: Any) -> None:
+        """
+        开始会议时初始化 Redis 实时上下文与内存会话态。
+
+        :param meeting_id: 会议 ID
+        :param redis: 异步 Redis 客户端
+        """
+        session = self._get_or_create_session(meeting_id, redis=redis)
+        session.state = 'LISTENING'
+        session.started_epoch_ms = _now_ms()
+        session.new_final_turns_since_slow = 0
+        await self._load_meeting_meta(session)
+
+        if redis is not None:
+            try:
+                await redis.set(f'meeting:{meeting_id}:state', 'LISTENING', ex=_REDIS_STATE_TTL_SECONDS)
+                await redis.set(f'meeting:{meeting_id}:last_speech_ts', '0', ex=_REDIS_STATE_TTL_SECONDS)
+                if session.meeting_meta.get('rolling_summary'):
+                    await redis.set(
+                        f'meeting:{meeting_id}:rolling_summary',
+                        str(session.meeting_meta['rolling_summary']),
+                        ex=_REDIS_STATE_TTL_SECONDS,
+                    )
+            except Exception as exc:
+                logger.warning(f'初始化会议 {meeting_id} Redis 状态失败: {exc}')
+
+    async def stop_meeting(self, meeting_id: int, redis: Any) -> None:
+        """
+        结束会议时取消所有后台协程、关闭 ASR 流、通知在线前端并清理活跃态。
+
+        :param meeting_id: 会议 ID
+        :param redis: 异步 Redis 客户端
+        """
+        session = self._sessions.pop(meeting_id, None)
+        if session is not None:
+            await self._cancel_session_tasks(session)
+            for ws in list(session.websockets):
+                try:
+                    await self._send_ws(
+                        ws,
+                        'AVATAR_STATE',
+                        {
+                            'state': 'listening',
+                            'emotion': 'neutral',
+                            'reason': 'meeting_ended',
+                            'turnId': '',
+                            'followupRemainSec': 0,
+                        },
+                    )
+                except Exception:
+                    pass
+            session.websockets.clear()
+
+        if redis is not None:
+            try:
+                await redis.delete(
+                    f'meeting:{meeting_id}:state',
+                    f'meeting:{meeting_id}:cooldown',
+                )
+            except Exception as exc:
+                logger.debug(f'清理会议 {meeting_id} Redis 键失败: {exc}')
+
+    async def handle_websocket(
+        self,
+        meeting_id: int,
+        websocket: WebSocket,
+        user_info: dict[str, Any],
+        redis: Any,
+    ) -> None:
+        """
+        处理单条会议室 WebSocket 全双工连接，涵盖握手初始化、帧循环与断线清理。
+
+        :param meeting_id: 会议 ID
+        :param websocket: FastAPI WebSocket 实例
+        :param user_info: 鉴权解析后的当前用户信息字典
+        :param redis: 异步 Redis 客户端
+        """
+        if websocket.client_state == WebSocketState.CONNECTING:
+            await websocket.accept()
+
+        session = self._get_or_create_session(meeting_id, redis=redis)
+        meta = await self._load_meeting_meta(session)
+        if not meta:
+            await websocket.close(code=4004, reason='Meeting not found')
+            return
+
+        # 若会议处于“未开始(0)”，连接进入会议室后自动流转为“进行中(1)”
+        if str(meta.get('status') or '0') == '0':
+            await self._mark_meeting_in_progress(meeting_id)
+            meta['status'] = '1'
+            if not session.started_epoch_ms:
+                session.started_epoch_ms = _now_ms()
+
+        session.websockets.add(websocket)
+        cfg = await self._load_ai_config()
+
+        if redis is not None:
+            try:
+                await redis.set(f'meeting:{meeting_id}:state', session.state, ex=_REDIS_STATE_TTL_SECONDS)
+            except Exception:
+                pass
+
+        # 确保后台慢思考循环已启动
+        if session.slow_loop_task is None or session.slow_loop_task.done():
+            session.slow_loop_task = asyncio.create_task(self._slow_brain_loop(session))
+
+        # 握手成功 -> 立即下发 SESSION_READY
+        rolling_summary = await self._get_rolling_summary(session)
+        await self._send_ws(
+            websocket,
+            'SESSION_READY',
+            {
+                'meetingId': meeting_id,
+                'title': meta.get('title') or '',
+                'state': session.state,
+                'wakeWord': meta.get('wake_word') or '小美同学',
+                'interjectMode': str(meta.get('interject_mode') or '2'),
+                'providerMode': cfg.effective_mode,
+                'rollingSummary': rolling_summary,
+            },
+        )
+
+        default_asker = (
+            str(user_info.get('nick_name') or user_info.get('nickName') or user_info.get('user_name') or user_info.get('userName') or '参会人')
+            if isinstance(user_info, dict)
+            else '参会人'
+        )
+
+        try:
+            while True:
+                message = await websocket.receive()
+                msg_type = message.get('type')
+                if msg_type == 'websocket.disconnect':
+                    break
+
+                raw_bytes = message.get('bytes')
+                if raw_bytes is not None:
+                    await self._handle_binary_audio(session, raw_bytes)
+                    continue
+
+                raw_text = message.get('text')
+                if raw_text is None:
+                    continue
+
+                try:
+                    envelope = json.loads(raw_text)
+                except json.JSONDecodeError:
+                    await self._send_ws(
+                        websocket,
+                        'ERROR',
+                        {'code': 'INVALID_JSON', 'message': 'WebSocket 消息不是合法的 JSON 格式'},
+                    )
+                    continue
+
+                event_type = str(envelope.get('type') or '').upper()
+                payload = envelope.get('payload')
+                if not isinstance(payload, dict):
+                    payload = {}
+
+                if event_type == 'PING':
+                    await self._send_ws(websocket, 'PONG', {'ts': payload.get('ts') or _now_ms()})
+                elif event_type == 'AUDIO_CHUNK':
+                    await self._handle_audio_chunk(session, payload)
+                elif event_type == 'SIMULATE_SPEECH':
+                    await self._handle_simulate_speech(session, payload)
+                elif event_type == 'TEXT_QUERY':
+                    await self._handle_text_query(session, payload, default_asker=default_asker)
+                elif event_type == 'INTERRUPT':
+                    await self._handle_interrupt(session, payload)
+                elif event_type == 'CONTROL':
+                    await self._handle_control(session, payload)
+                else:
+                    await self._send_ws(
+                        websocket,
+                        'ERROR',
+                        {'code': 'UNKNOWN_EVENT', 'message': f'不支持的信令类型: {event_type}'},
+                    )
+        except WebSocketDisconnect:
+            pass
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning(f'会议 {meeting_id} WebSocket 循环异常: {type(exc).__name__}: {exc}')
+        finally:
+            session.websockets.discard(websocket)
+            # 若该会议室已无在线连接，释放实时后台协程避免空转泄漏
+            if not session.websockets:
+                await self._cancel_session_tasks(session)
+
+    # ------------------------------------------------------------------
+    # 上行事件处理器
+    # ------------------------------------------------------------------
+
+    async def _handle_binary_audio(self, session: MeetingSession, pcm_bytes: bytes) -> None:
+        if not pcm_bytes:
+            return
+        await self._ensure_asr_pipeline(session)
+        if session.audio_queue is not None:
+            if session.audio_queue.full():
+                try:
+                    session.audio_queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+            try:
+                session.audio_queue.put_nowait(pcm_bytes)
+            except asyncio.QueueFull:
+                pass
+
+    async def _handle_audio_chunk(self, session: MeetingSession, payload: dict[str, Any]) -> None:
+        is_speech = bool(payload.get('isSpeech', False))
+        rms = float(payload.get('rms') or 0.0)
+        if is_speech or rms >= 0.025:
+            await self._touch_last_speech_ts(session)
+
+        audio_b64 = payload.get('audioBase64')
+        if audio_b64:
+            try:
+                pcm_bytes = base64.b64decode(audio_b64)
+            except Exception:
+                pcm_bytes = b''
+            if pcm_bytes:
+                await self._ensure_asr_pipeline(session, sample_rate=int(payload.get('sampleRate') or 16000))
+                if session.audio_queue is not None:
+                    await session.audio_queue.put(pcm_bytes)
+
+    async def _handle_simulate_speech(self, session: MeetingSession, payload: dict[str, Any]) -> None:
+        speaker = str(payload.get('speaker') or 'Speaker_1').strip() or 'Speaker_1'
+        content = str(payload.get('text') or '').strip()
+        if not content:
+            return
+        is_final = bool(payload.get('isFinal', True))
+        trigger_slow_brain = bool(payload.get('triggerSlowBrain', False))
+
+        elapsed_ms = max(0, _now_ms() - session.started_epoch_ms)
+        chunk = TranscriptChunk(
+            speaker_label=speaker,
+            content=content,
+            start_ms=max(0, elapsed_ms - 1800),
+            end_ms=elapsed_ms,
+            is_final=is_final,
+            confidence=0.99,
+            source_type='simulated',
+        )
+        await self._ingest_transcript_chunk(session, chunk, trigger_slow_brain=trigger_slow_brain)
+
+    async def _handle_text_query(
+        self,
+        session: MeetingSession,
+        payload: dict[str, Any],
+        *,
+        default_asker: str,
+    ) -> None:
+        quick_action = str(payload.get('quickAction') or '').strip()
+        question = str(payload.get('question') or '').strip()
+        asker = str(payload.get('asker') or default_asker or '参会人').strip()
+
+        input_type = 'text'
+        if quick_action == 'summary_5min':
+            input_type = 'quick_summary'
+            if not question:
+                question = '请用简明口语帮大家总结一下刚才5分钟的核心讨论要点、已达成结论和待确认项'
+        elif quick_action == 'check_risks':
+            input_type = 'text'
+            if not question:
+                question = '请结合会前预设规则和刚才的发言，帮大家排查一下目前存在哪些预算、排期或合规风险'
+
+        if not question:
+            return
+
+        await self._launch_fast_brain_query(
+            session,
+            question=question,
+            asker=asker,
+            input_type=input_type,
+        )
+
+    async def _handle_interrupt(self, session: MeetingSession, payload: dict[str, Any]) -> None:
+        """
+        秒级语音打断急刹车：
+        1. 立刻 cancel 正在运行的快对话 LLM/TTS 任务；
+        2. 按 `spokenCharIndex`（或 `playedAudioMs` 兜底估算）精确截断 `full_answer`；
+        3. 将截断结果与 `[小美说到此处被参会人打断，后续内容未播报]` 写入 Redis `recent_qa`；
+        4. 落盘 `mt_qa_log(was_interrupted=1)`；
+        5. 切换至 `FOLLOWUP` 并下发 `INTERRUPTED_ACK` + `AVATAR_STATE(followup)`。
+        """
+        await self._cancel_followup_timer(session)
+
+        # 先快照正在播报/刚生成完的轮次，避免 cancel 触发 finally 清空 active_turn
+        req_turn_id = str(payload.get('turnId') or '')
+        turn = session.active_turn
+        if turn is None and session.last_turn is not None:
+            if not req_turn_id or session.last_turn.turn_id == req_turn_id:
+                turn = session.last_turn
+
+        # 1. 立即取消上游 LLM & TTS 协程
+        if session.active_fast_task is not None and not session.active_fast_task.done():
+            session.active_fast_task.cancel()
+            try:
+                await session.active_fast_task
+            except (asyncio.CancelledError, Exception):
+                pass
+        session.active_fast_task = None
+
+        req_turn_id = req_turn_id or (turn.turn_id if turn else '')
+        try:
+            spoken_char_idx = int(payload.get('spokenCharIndex') or 0)
+        except (TypeError, ValueError):
+            spoken_char_idx = 0
+        try:
+            played_audio_ms = int(payload.get('playedAudioMs') or 0)
+        except (TypeError, ValueError):
+            played_audio_ms = 0
+
+        full_answer = turn.full_answer if turn else ''
+        if spoken_char_idx > 0:
+            cut_idx = min(len(full_answer), spoken_char_idx)
+        elif played_audio_ms > 0:
+            estimated = int((played_audio_ms / 1000.0) * 4.5)
+            cut_idx = min(len(full_answer), max(1, estimated)) if full_answer else 0
+        else:
+            cut_idx = 0
+
+        spoken_answer = full_answer[:cut_idx]
+        discarded_chars = max(0, len(full_answer) - len(spoken_answer))
+
+        # 2. 写入截断后的记忆到 Redis recent_qa
+        if turn is not None:
+            truncated_memory = f'{spoken_answer}……[小美说到此处被参会人打断，后续内容未播报]'
+            await append_recent_qa(
+                session.redis,
+                session.meeting_id,
+                asker=turn.asker,
+                question=turn.question or '（主动提醒播报）',
+                assistant_text=truncated_memory,
+            )
+            # 3. 落盘或更新 mt_qa_log(was_interrupted=1)
+            await self._persist_or_update_interrupted_qa(
+                session,
+                turn=turn,
+                spoken_answer=spoken_answer,
+                interrupted_char_idx=cut_idx,
+                interrupted_audio_ms=played_audio_ms,
+            )
+
+        session.active_turn = None
+        cfg = await self._load_ai_config()
+
+        # 4. 切换至 FOLLOWUP 并广播确认信令
+        await self._set_state(
+            session,
+            'FOLLOWUP',
+            emotion='listening',
+            reason='interrupted_barge_in',
+            turn_id=req_turn_id,
+            followup_remain_sec=cfg.followup_window,
+            broadcast_avatar=False,
+        )
+        await self._broadcast(
+            session,
+            'INTERRUPTED_ACK',
+            {
+                'turnId': req_turn_id,
+                'spokenAnswer': spoken_answer,
+                'discardedChars': discarded_chars,
+                'state': 'FOLLOWUP',
+            },
+        )
+        await self._broadcast(
+            session,
+            'AVATAR_STATE',
+            {
+                'state': 'followup',
+                'emotion': 'listening',
+                'reason': 'interrupted_barge_in',
+                'turnId': req_turn_id,
+                'followupRemainSec': cfg.followup_window,
+            },
+        )
+        self._schedule_followup_timer(session, cfg.followup_window)
+
+    async def _handle_control(self, session: MeetingSession, payload: dict[str, Any]) -> None:
+        action = str(payload.get('action') or '').strip()
+        value = payload.get('value')
+
+        if action == 'set_interject_mode':
+            mode_val = str(value if value is not None else '2').strip()
+            if mode_val in {'0', '1', '2'}:
+                session.meeting_meta['interject_mode'] = mode_val
+                await self._update_meeting_field(session.meeting_id, 'interject_mode', mode_val)
+        elif action == 'set_wake_word':
+            wake_val = str(value or '').strip()
+            if wake_val:
+                session.meeting_meta['wake_word'] = wake_val[:32]
+                await self._update_meeting_field(session.meeting_id, 'wake_word', wake_val[:32])
+        elif action == 'trigger_slow_brain':
+            asyncio.create_task(self._run_slow_brain_once(session, force=True))
+        elif action == 'mute_avatar':
+            await self._cancel_followup_timer(session)
+            if session.active_fast_task is not None and not session.active_fast_task.done():
+                session.active_fast_task.cancel()
+                try:
+                    await session.active_fast_task
+                except (asyncio.CancelledError, Exception):
+                    pass
+            session.active_fast_task = None
+            session.active_turn = None
+            await self._set_state(
+                session,
+                'LISTENING',
+                emotion='neutral',
+                reason='muted_by_user',
+                turn_id='',
+                followup_remain_sec=0,
+            )
+        elif action == 'end_followup':
+            await self._cancel_followup_timer(session)
+            await self._set_state(
+                session,
+                'LISTENING',
+                emotion='neutral',
+                reason='followup_ended',
+                turn_id='',
+                followup_remain_sec=0,
+            )
+        elif action == 'rename_speaker':
+            old_speaker = str(payload.get('oldSpeaker') or '').strip()[:64]
+            new_speaker = str(payload.get('newSpeaker') or '').strip()[:64]
+            raw_tid = payload.get('transcriptId')
+            transcript_id = int(raw_tid) if raw_tid is not None and str(raw_tid).isdigit() else None
+            if new_speaker and (old_speaker or transcript_id):
+                await self._rename_speaker(
+                    session,
+                    old_speaker=old_speaker,
+                    new_speaker=new_speaker,
+                    transcript_id=transcript_id,
+                )
+
+    # ------------------------------------------------------------------
+    # 转写摄取、唤醒词 / 追问窗口检测、双脑调度
+    # ------------------------------------------------------------------
+
+    async def _ingest_transcript_chunk(
+        self,
+        session: MeetingSession,
+        chunk: TranscriptChunk,
+        *,
+        trigger_slow_brain: bool = False,
+    ) -> None:
+        await self._touch_last_speech_ts(session)
+
+        resolved_speaker = session.speaker_aliases.get(chunk.speaker_label, chunk.speaker_label)
+        chunk.speaker_label = resolved_speaker
+
+        transcript_id = 0
+        seq_no = session.seq_no
+        if chunk.is_final:
+            session.seq_no += 1
+            seq_no = session.seq_no
+            transcript_id = await self._persist_transcript(session.meeting_id, seq_no, chunk)
+            session.new_final_turns_since_slow += 1
+            await self._push_recent_turn_redis(session, seq_no, transcript_id, chunk)
+
+        await self._broadcast(
+            session,
+            'TRANSCRIPT_UPDATE',
+            {
+                'transcriptId': transcript_id,
+                'seqNo': seq_no,
+                'speakerLabel': chunk.speaker_label,
+                'content': chunk.content,
+                'startMs': chunk.start_ms,
+                'endMs': chunk.end_ms,
+                'isFinal': chunk.is_final,
+            },
+        )
+
+        if not chunk.is_final:
+            return
+
+        # 唤醒词检测与追问免唤醒窗口判定
+        wake_word = str(session.meeting_meta.get('wake_word') or '小美同学')
+        woke, extracted_question = detect_wake_word(chunk.content, wake_word)
+        if woke:
+            await self._launch_fast_brain_query(
+                session,
+                question=extracted_question,
+                asker=chunk.speaker_label,
+                input_type='voice',
+            )
+        elif session.state == 'FOLLOWUP':
+            if is_followup_exit(chunk.content):
+                await self._cancel_followup_timer(session)
+                await self._set_state(
+                    session,
+                    'LISTENING',
+                    emotion='neutral',
+                    reason='followup_exit_phrase',
+                    turn_id='',
+                    followup_remain_sec=0,
+                )
+            else:
+                await self._launch_fast_brain_query(
+                    session,
+                    question=chunk.content,
+                    asker=chunk.speaker_label,
+                    input_type='followup',
+                )
+
+        if trigger_slow_brain:
+            asyncio.create_task(self._run_slow_brain_once(session, force=True))
+
+    async def _launch_fast_brain_query(
+        self,
+        session: MeetingSession,
+        *,
+        question: str,
+        asker: str,
+        input_type: str,
+    ) -> None:
+        await self._cancel_followup_timer(session)
+        await self._cancel_alert_reset(session)
+
+        # 若上一轮仍在执行，先取消之
+        if session.active_fast_task is not None and not session.active_fast_task.done():
+            session.active_fast_task.cancel()
+            try:
+                await session.active_fast_task
+            except (asyncio.CancelledError, Exception):
+                pass
+
+        cfg = await self._load_ai_config()
+        llm_provider = AIProviderFactory.get_llm(cfg, role='fast')
+        tts_provider = AIProviderFactory.get_tts(cfg)
+
+        turn_id = f't_{uuid.uuid4().hex[:10]}'
+        active_turn = ActiveTurn(
+            turn_id=turn_id,
+            question=question,
+            asker=asker,
+            input_type=input_type,
+            start_ts=time.perf_counter(),
+        )
+        session.active_turn = active_turn
+        session.last_turn = active_turn
+
+        async def _runner() -> None:
+            try:
+                await FastBrain.answer_query(
+                    meeting_id=session.meeting_id,
+                    meeting_meta=session.meeting_meta,
+                    active_turn=active_turn,
+                    cfg=cfg,
+                    llm_provider=llm_provider,
+                    tts_provider=tts_provider,
+                    redis=session.redis,
+                    emit=lambda mtype, data: self._broadcast(session, mtype, data),
+                    set_state=lambda st, **kw: self._set_state(session, st, **kw),
+                    persist_qa=lambda t, spoken, interrupted, cidx, ams: self._persist_qa_log(
+                        session,
+                        turn=t,
+                        spoken_answer=spoken,
+                        was_interrupted=interrupted,
+                        interrupted_char_idx=cidx,
+                        interrupted_audio_ms=ams,
+                    ),
+                )
+                # 正常回答完毕进入 FOLLOWUP 窗口倒计时
+                self._schedule_followup_timer(session, cfg.followup_window)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.exception(f'快对话脑执行异常: meeting={session.meeting_id}: {exc}')
+                await self._broadcast(
+                    session,
+                    'ERROR',
+                    {'code': 'FAST_BRAIN_ERROR', 'message': f'小美回答时出现异常：{str(exc)[:120]}'},
+                )
+                await self._set_state(
+                    session,
+                    'LISTENING',
+                    emotion='neutral',
+                    reason='error_recovery',
+                    turn_id=turn_id,
+                    followup_remain_sec=0,
+                )
+            finally:
+                if session.active_turn is active_turn:
+                    session.active_turn = None
+
+        session.active_fast_task = asyncio.create_task(_runner())
+
+    async def _launch_proactive_voice(self, session: MeetingSession, insight: dict[str, Any]) -> None:
+        """为高危主动观点（notifyType='2'）启动可被打断的语音插话协程。"""
+        if session.active_fast_task is not None and not session.active_fast_task.done():
+            return
+
+        cfg = await self._load_ai_config()
+        tts_provider = AIProviderFactory.get_tts(cfg)
+        turn_id = f't_ins_{uuid.uuid4().hex[:8]}'
+        script = str(insight.get('spokenScript') or '').strip()
+        if not script:
+            return
+
+        active_turn = ActiveTurn(
+            turn_id=turn_id,
+            question=f'主动预警：{insight.get("title") or ""}',
+            asker='小美后台巡检',
+            input_type='voice',
+            start_ts=time.perf_counter(),
+            is_proactive=True,
+            insight_id=int(insight.get('insightId') or 0) or None,
+        )
+        session.active_turn = active_turn
+        session.last_turn = active_turn
+
+        async def _runner() -> None:
+            try:
+                await FastBrain.speak_proactive_script(
+                    script=script,
+                    active_turn=active_turn,
+                    tts_provider=tts_provider,
+                    emit=lambda mtype, data: self._broadcast(session, mtype, data),
+                    set_state=lambda st, **kw: self._set_state(session, st, **kw),
+                    followup_window=cfg.followup_window,
+                )
+                self._schedule_followup_timer(session, cfg.followup_window)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning(f'主动插话播报异常: {exc}')
+                await self._set_state(
+                    session,
+                    'LISTENING',
+                    emotion='neutral',
+                    reason='proactive_error',
+                    turn_id=turn_id,
+                    followup_remain_sec=0,
+                )
+            finally:
+                if session.active_turn is active_turn:
+                    session.active_turn = None
+
+        session.active_fast_task = asyncio.create_task(_runner())
+
+    async def _slow_brain_loop(self, session: MeetingSession) -> None:
+        """后台慢思考定时巡检协程：每 interval 秒且新增定稿发言 >= 2 句时触发一次。"""
+        try:
+            while session.websockets:
+                cfg = await self._load_ai_config()
+                await asyncio.sleep(max(5, cfg.slow_brain_interval))
+                if not session.websockets:
+                    break
+                if session.new_final_turns_since_slow >= 2:
+                    await self._run_slow_brain_once(session, force=False)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning(f'会议 {session.meeting_id} 慢思考循环异常退出: {exc}')
+
+    async def _run_slow_brain_once(self, session: MeetingSession, *, force: bool = False) -> None:
+        if session.slow_lock.locked() and not force:
+            return
+        async with session.slow_lock:
+            if not force and session.new_final_turns_since_slow < 2:
+                return
+            session.new_final_turns_since_slow = 0
+            cfg = await self._load_ai_config()
+            strong_llm = AIProviderFactory.get_llm(cfg, role='strong')
+            try:
+                outcome = await SlowBrain.inspect(
+                    meeting_id=session.meeting_id,
+                    meeting_meta=session.meeting_meta,
+                    cfg=cfg,
+                    llm_provider=strong_llm,
+                    redis=session.redis,
+                    emit=lambda mtype, data: self._broadcast(session, mtype, data),
+                    get_state=lambda: session.state,
+                    get_last_speech_ts_ms=lambda: session.last_speech_ts_ms,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning(f'慢思考单次巡检异常: meeting={session.meeting_id}: {exc}')
+                return
+
+            voice_interject = outcome.get('voice_interject')
+            insights = outcome.get('insights') or []
+            if voice_interject is not None:
+                await self._launch_proactive_voice(session, voice_interject)
+            elif any(str(item.get('notifyType')) == '1' for item in insights):
+                if session.state == 'LISTENING':
+                    await self._set_state(
+                        session,
+                        'ALERT',
+                        emotion='alert',
+                        reason='proactive_card_alert',
+                        turn_id='',
+                        followup_remain_sec=0,
+                    )
+                    self._schedule_alert_reset(session, delay_sec=5.0)
+
+    # ------------------------------------------------------------------
+    # ASR 流式监听管线
+    # ------------------------------------------------------------------
+
+    async def _ensure_asr_pipeline(self, session: MeetingSession, sample_rate: int = 16000) -> None:
+        if session.asr_task is not None and not session.asr_task.done():
+            return
+        cfg = await self._load_ai_config()
+        asr_provider = AIProviderFactory.get_asr(cfg)
+        session.audio_queue = asyncio.Queue(maxsize=200)
+
+        async def _asr_loop() -> None:
+            assert session.audio_queue is not None
+            try:
+                async for chunk in asr_provider.stream_transcribe(session.audio_queue, sample_rate=sample_rate):
+                    if chunk.content:
+                        await self._ingest_transcript_chunk(session, chunk, trigger_slow_brain=False)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning(f'会议 {session.meeting_id} ASR 流异常: {type(exc).__name__}: {exc}')
+
+        session.asr_task = asyncio.create_task(_asr_loop())
+
+    # ------------------------------------------------------------------
+    # 状态机与定时器辅助
+    # ------------------------------------------------------------------
+
+    async def _set_state(
+        self,
+        session: MeetingSession,
+        new_state: str,
+        *,
+        emotion: str = 'neutral',
+        reason: str = '',
+        turn_id: str = '',
+        followup_remain_sec: int = 0,
+        broadcast_avatar: bool = True,
+    ) -> None:
+        upper_state = new_state.upper()
+        session.state = upper_state
+        if session.redis is not None:
+            try:
+                await session.redis.set(f'meeting:{session.meeting_id}:state', upper_state, ex=_REDIS_STATE_TTL_SECONDS)
+            except Exception:
+                pass
+        if broadcast_avatar:
+            await self._broadcast(
+                session,
+                'AVATAR_STATE',
+                {
+                    'state': upper_state.lower(),
+                    'emotion': emotion,
+                    'reason': reason,
+                    'turnId': turn_id,
+                    'followupRemainSec': followup_remain_sec,
+                },
+            )
+
+    def _schedule_followup_timer(self, session: MeetingSession, seconds: int) -> None:
+        if session.followup_timer_task is not None and not session.followup_timer_task.done():
+            session.followup_timer_task.cancel()
+
+        async def _timer() -> None:
+            try:
+                await asyncio.sleep(max(3, seconds))
+                if session.state == 'FOLLOWUP':
+                    await self._set_state(
+                        session,
+                        'LISTENING',
+                        emotion='neutral',
+                        reason='followup_timeout',
+                        turn_id='',
+                        followup_remain_sec=0,
+                    )
+            except asyncio.CancelledError:
+                raise
+
+        session.followup_timer_task = asyncio.create_task(_timer())
+
+    async def _cancel_followup_timer(self, session: MeetingSession) -> None:
+        if session.followup_timer_task is not None and not session.followup_timer_task.done():
+            session.followup_timer_task.cancel()
+            try:
+                await session.followup_timer_task
+            except (asyncio.CancelledError, Exception):
+                pass
+        session.followup_timer_task = None
+
+    def _schedule_alert_reset(self, session: MeetingSession, delay_sec: float = 5.0) -> None:
+        if session.alert_reset_task is not None and not session.alert_reset_task.done():
+            session.alert_reset_task.cancel()
+
+        async def _reset() -> None:
+            try:
+                await asyncio.sleep(delay_sec)
+                if session.state == 'ALERT':
+                    await self._set_state(
+                        session,
+                        'LISTENING',
+                        emotion='neutral',
+                        reason='alert_reset',
+                        turn_id='',
+                        followup_remain_sec=0,
+                    )
+            except asyncio.CancelledError:
+                raise
+
+        session.alert_reset_task = asyncio.create_task(_reset())
+
+    async def _cancel_alert_reset(self, session: MeetingSession) -> None:
+        if session.alert_reset_task is not None and not session.alert_reset_task.done():
+            session.alert_reset_task.cancel()
+            try:
+                await session.alert_reset_task
+            except (asyncio.CancelledError, Exception):
+                pass
+        session.alert_reset_task = None
+
+    async def _cancel_session_tasks(self, session: MeetingSession) -> None:
+        if session.audio_queue is not None:
+            try:
+                session.audio_queue.put_nowait(None)
+            except Exception:
+                pass
+        tasks = [
+            session.active_fast_task,
+            session.slow_loop_task,
+            session.followup_timer_task,
+            session.alert_reset_task,
+            session.asr_task,
+        ]
+        for task in tasks:
+            if task is not None and not task.done():
+                task.cancel()
+        active_tasks = [t for t in tasks if t is not None]
+        if active_tasks:
+            await asyncio.gather(*active_tasks, return_exceptions=True)
+        session.active_fast_task = None
+        session.slow_loop_task = None
+        session.followup_timer_task = None
+        session.alert_reset_task = None
+        session.asr_task = None
+        session.audio_queue = None
+        session.active_turn = None
+
+    # ------------------------------------------------------------------
+    # WebSocket 发送与广播
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    async def _send_ws(websocket: WebSocket, msg_type: str, payload: dict[str, Any]) -> None:
+        envelope = {
+            'type': msg_type,
+            'ts': _now_ms(),
+            'payload': payload,
+        }
+        await websocket.send_text(json.dumps(envelope, ensure_ascii=False))
+
+    async def _broadcast(self, session: MeetingSession, msg_type: str, payload: dict[str, Any]) -> None:
+        dead: list[WebSocket] = []
+        for ws in list(session.websockets):
+            try:
+                await self._send_ws(ws, msg_type, payload)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            session.websockets.discard(ws)
+
+    # ------------------------------------------------------------------
+    # Redis 与数据库持久化（原生 SQLAlchemy text() 零循环依赖）
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    async def _load_ai_config() -> AIConfigBundle:
+        try:
+            async with DataSourceRegistry.session(log_sql=False) as db:
+                return await AIProviderFactory.load_config(db)
+        except Exception as exc:
+            logger.warning(f'读取 AI 配置失败，降级使用默认 mock 配置: {exc}')
+            return AIConfigBundle()
+
+    async def _load_meeting_meta(self, session: MeetingSession) -> dict[str, Any]:
+        async with DataSourceRegistry.session(log_sql=False) as db:
+            stmt = text(
+                'SELECT meeting_id, title, description, context_rules, status, wake_word, '
+                'interject_mode, severity_threshold, cooldown_seconds, feishu_chat_id, '
+                'host_user_name, rolling_summary, start_time '
+                'FROM mt_meeting WHERE meeting_id = :meeting_id AND del_flag = :del_flag LIMIT 1'
+            )
+            row = (await db.execute(stmt, {'meeting_id': session.meeting_id, 'del_flag': '0'})).mappings().first()
+            if row is None:
+                return {}
+            meta = dict(row)
+            session.meeting_meta = meta
+
+            seq_stmt = text('SELECT COALESCE(MAX(seq_no), 0) FROM mt_transcript WHERE meeting_id = :meeting_id')
+            max_seq = (await db.execute(seq_stmt, {'meeting_id': session.meeting_id})).scalar_one()
+            session.seq_no = max(session.seq_no, int(max_seq or 0))
+            return meta
+
+    @staticmethod
+    async def _mark_meeting_in_progress(meeting_id: int) -> None:
+        now = TimezoneUtil.utc_now()
+        try:
+            async with DataSourceRegistry.session(log_sql=False) as db:
+                stmt = text(
+                    "UPDATE mt_meeting SET status = '1', start_time = COALESCE(start_time, :now), update_time = :now "
+                    'WHERE meeting_id = :meeting_id'
+                ).bindparams(bindparam('now', type_=DbUtcDateTime()))
+                await db.execute(stmt, {'now': now, 'meeting_id': meeting_id})
+                await db.commit()
+        except Exception as exc:
+            logger.warning(f'自动更新会议 {meeting_id} 状态为进行中失败: {exc}')
+
+    @staticmethod
+    async def _update_meeting_field(meeting_id: int, field_name: str, field_value: Any) -> None:
+        if field_name not in {'interject_mode', 'wake_word'}:
+            return
+        now = TimezoneUtil.utc_now()
+        try:
+            async with DataSourceRegistry.session(log_sql=False) as db:
+                stmt = text(
+                    f'UPDATE mt_meeting SET {field_name} = :val, update_time = :now WHERE meeting_id = :meeting_id'
+                ).bindparams(bindparam('now', type_=DbUtcDateTime()))
+                await db.execute(stmt, {'val': field_value, 'now': now, 'meeting_id': meeting_id})
+                await db.commit()
+        except Exception as exc:
+            logger.warning(f'更新会议 {meeting_id} 字段 {field_name} 失败: {exc}')
+
+    async def _rename_speaker(
+        self,
+        session: MeetingSession,
+        *,
+        old_speaker: str,
+        new_speaker: str,
+        transcript_id: int | None = None,
+    ) -> None:
+        """支持会议中给说话人改名（全量或单条更正），同步数据库、Redis 缓存与在线客户端。"""
+        if transcript_id is None and old_speaker and old_speaker != new_speaker:
+            for raw_key, mapped_val in list(session.speaker_aliases.items()):
+                if mapped_val == old_speaker:
+                    session.speaker_aliases[raw_key] = new_speaker
+            session.speaker_aliases[old_speaker] = new_speaker
+
+        try:
+            async with DataSourceRegistry.session(log_sql=False) as db:
+                if transcript_id is not None:
+                    stmt = text(
+                        'UPDATE mt_transcript SET speaker_label = :new_speaker '
+                        'WHERE meeting_id = :meeting_id AND transcript_id = :transcript_id'
+                    )
+                    await db.execute(
+                        stmt,
+                        {
+                            'new_speaker': new_speaker,
+                            'meeting_id': session.meeting_id,
+                            'transcript_id': transcript_id,
+                        },
+                    )
+                else:
+                    stmt = text(
+                        'UPDATE mt_transcript SET speaker_label = :new_speaker '
+                        'WHERE meeting_id = :meeting_id AND speaker_label = :old_speaker'
+                    )
+                    await db.execute(
+                        stmt,
+                        {
+                            'new_speaker': new_speaker,
+                            'meeting_id': session.meeting_id,
+                            'old_speaker': old_speaker,
+                        },
+                    )
+                await db.commit()
+        except Exception as exc:
+            logger.warning(f'更新 mt_transcript 说话人名称失败: {exc}')
+
+        # 同步更新 Redis recent_turns 中的说话人标签
+        if session.redis is not None:
+            key = f'meeting:{session.meeting_id}:recent_turns'
+            try:
+                raw_items = await session.redis.lrange(key, 0, -1)
+                if raw_items:
+                    updated_items: list[str] = []
+                    changed = False
+                    for raw in raw_items:
+                        text_raw = raw.decode('utf-8') if isinstance(raw, (bytes, bytearray)) else str(raw)
+                        try:
+                            item = json.loads(text_raw)
+                            if transcript_id is not None:
+                                if int(item.get('transcriptId') or 0) == transcript_id:
+                                    item['speakerLabel'] = new_speaker
+                                    changed = True
+                            elif item.get('speakerLabel') == old_speaker:
+                                item['speakerLabel'] = new_speaker
+                                changed = True
+                            updated_items.append(json.dumps(item, ensure_ascii=False))
+                        except Exception:
+                            updated_items.append(text_raw)
+                    if changed:
+                        await session.redis.delete(key)
+                        await session.redis.rpush(key, *updated_items)
+                        await session.redis.expire(key, _REDIS_STATE_TTL_SECONDS)
+            except Exception as exc:
+                logger.debug(f'同步 Redis recent_turns 说话人失败: {exc}')
+
+        await self._broadcast(
+            session,
+            'SPEAKER_RENAMED',
+            {
+                'oldSpeaker': old_speaker,
+                'newSpeaker': new_speaker,
+                'transcriptId': transcript_id,
+            },
+        )
+
+    @staticmethod
+    async def _persist_transcript(meeting_id: int, seq_no: int, chunk: TranscriptChunk) -> int:
+        now = TimezoneUtil.utc_now()
+        try:
+            async with DataSourceRegistry.session(log_sql=False) as db:
+                stmt = text(
+                    'INSERT INTO mt_transcript ('
+                    'meeting_id, seq_no, speaker_label, content, start_ms, end_ms, '
+                    'is_final, source_type, confidence, create_time'
+                    ') VALUES ('
+                    ':meeting_id, :seq_no, :speaker_label, :content, :start_ms, :end_ms, '
+                    ':is_final, :source_type, :confidence, :now'
+                    ')'
+                ).bindparams(bindparam('now', type_=DbUtcDateTime()))
+                res = await db.execute(
+                    stmt,
+                    {
+                        'meeting_id': meeting_id,
+                        'seq_no': seq_no,
+                        'speaker_label': chunk.speaker_label[:64],
+                        'content': chunk.content,
+                        'start_ms': chunk.start_ms,
+                        'end_ms': chunk.end_ms,
+                        'is_final': 1 if chunk.is_final else 0,
+                        'source_type': chunk.source_type[:16],
+                        'confidence': chunk.confidence,
+                        'now': now,
+                    },
+                )
+                await db.commit()
+                return int(res.lastrowid or 0)
+        except Exception as exc:
+            logger.warning(f'落盘 mt_transcript 失败: {exc}')
+            return 0
+
+    @staticmethod
+    async def _persist_qa_log(
+        session: MeetingSession,
+        *,
+        turn: ActiveTurn,
+        spoken_answer: str,
+        was_interrupted: bool,
+        interrupted_char_idx: int | None,
+        interrupted_audio_ms: int | None,
+    ) -> int:
+        now = TimezoneUtil.utc_now()
+        try:
+            async with DataSourceRegistry.session(log_sql=False) as db:
+                stmt = text(
+                    'INSERT INTO mt_qa_log ('
+                    'meeting_id, turn_id, input_type, asker_label, question, full_answer, spoken_answer, '
+                    'was_interrupted, interrupted_char_idx, interrupted_audio_ms, first_token_ms, create_time'
+                    ') VALUES ('
+                    ':meeting_id, :turn_id, :input_type, :asker_label, :question, :full_answer, :spoken_answer, '
+                    ':was_interrupted, :interrupted_char_idx, :interrupted_audio_ms, :first_token_ms, :now'
+                    ')'
+                ).bindparams(bindparam('now', type_=DbUtcDateTime()))
+                res = await db.execute(
+                    stmt,
+                    {
+                        'meeting_id': session.meeting_id,
+                        'turn_id': turn.turn_id[:64],
+                        'input_type': turn.input_type[:16],
+                        'asker_label': turn.asker[:64],
+                        'question': turn.question or '（唤醒应答）',
+                        'full_answer': turn.full_answer,
+                        'spoken_answer': spoken_answer,
+                        'was_interrupted': 1 if was_interrupted else 0,
+                        'interrupted_char_idx': interrupted_char_idx,
+                        'interrupted_audio_ms': interrupted_audio_ms,
+                        'first_token_ms': turn.first_token_ms,
+                        'now': now,
+                    },
+                )
+                await db.commit()
+                qa_id = int(res.lastrowid or 0)
+                turn.persisted = True
+                session.last_qa_id = qa_id
+                return qa_id
+        except Exception as exc:
+            logger.warning(f'落盘 mt_qa_log 失败: {exc}')
+            return 0
+
+    async def _persist_or_update_interrupted_qa(
+        self,
+        session: MeetingSession,
+        *,
+        turn: ActiveTurn,
+        spoken_answer: str,
+        interrupted_char_idx: int,
+        interrupted_audio_ms: int,
+    ) -> int:
+        if not turn.persisted:
+            return await self._persist_qa_log(
+                session,
+                turn=turn,
+                spoken_answer=spoken_answer,
+                was_interrupted=True,
+                interrupted_char_idx=interrupted_char_idx,
+                interrupted_audio_ms=interrupted_audio_ms,
+            )
+        # 若 LLM 已刚落库，则按 turn_id 回补更新打断状态与已播报截断正文
+        try:
+            async with DataSourceRegistry.session(log_sql=False) as db:
+                stmt = text(
+                    'UPDATE mt_qa_log '
+                    'SET spoken_answer = :spoken_answer, was_interrupted = 1, '
+                    'interrupted_char_idx = :cidx, interrupted_audio_ms = :ams '
+                    'WHERE meeting_id = :meeting_id AND turn_id = :turn_id'
+                )
+                await db.execute(
+                    stmt,
+                    {
+                        'spoken_answer': spoken_answer,
+                        'cidx': interrupted_char_idx,
+                        'ams': interrupted_audio_ms,
+                        'meeting_id': session.meeting_id,
+                        'turn_id': turn.turn_id,
+                    },
+                )
+                await db.commit()
+        except Exception as exc:
+            logger.warning(f'更新 mt_qa_log 打断状态失败: {exc}')
+        return session.last_qa_id or 0
+
+    @staticmethod
+    async def _touch_last_speech_ts(session: MeetingSession) -> None:
+        now_ms = _now_ms()
+        session.last_speech_ts_ms = now_ms
+        if session.redis is not None:
+            try:
+                await session.redis.set(
+                    f'meeting:{session.meeting_id}:last_speech_ts',
+                    str(now_ms),
+                    ex=_REDIS_STATE_TTL_SECONDS,
+                )
+            except Exception:
+                pass
+
+    @staticmethod
+    async def _push_recent_turn_redis(
+        session: MeetingSession,
+        seq_no: int,
+        transcript_id: int,
+        chunk: TranscriptChunk,
+    ) -> None:
+        if session.redis is None:
+            return
+        key = f'meeting:{session.meeting_id}:recent_turns'
+        item = json.dumps(
+            {
+                'transcriptId': transcript_id,
+                'seqNo': seq_no,
+                'speakerLabel': chunk.speaker_label,
+                'content': chunk.content,
+                'startMs': chunk.start_ms,
+                'endMs': chunk.end_ms,
+            },
+            ensure_ascii=False,
+        )
+        try:
+            await session.redis.rpush(key, item)
+            await session.redis.ltrim(key, -_RECENT_TURNS_MAX_ITEMS, -1)
+            await session.redis.expire(key, _REDIS_STATE_TTL_SECONDS)
+        except Exception as exc:
+            logger.debug(f'写入 recent_turns Redis 失败: {exc}')
+
+    @staticmethod
+    async def _get_rolling_summary(session: MeetingSession) -> str:
+        if session.redis is not None:
+            try:
+                raw = await session.redis.get(f'meeting:{session.meeting_id}:rolling_summary')
+                if raw:
+                    return raw.decode('utf-8') if isinstance(raw, (bytes, bytearray)) else str(raw)
+            except Exception:
+                pass
+        return str(session.meeting_meta.get('rolling_summary') or '')
+
+
+meeting_session_manager = MeetingSessionManager()

@@ -120,6 +120,27 @@ export const constantRoutes: AppRouteRecord[] = [
       },
     ],
   },
+  {
+    path: '/meeting/room/:meetingId(\\d+)',
+    component: () => import('@/views/meeting/room/index.vue'),
+    name: 'MeetingRoom',
+    hidden: true,
+    meta: { title: '小美智能会议室', noCache: true, activeMenu: '/meeting/list' },
+  },
+  {
+    path: '/meeting/minutes',
+    component: Layout,
+    hidden: true,
+    redirect: 'noredirect',
+    children: [
+      {
+        path: ':meetingId(\\d+)',
+        component: () => import('@/views/meeting/minutes/index.vue'),
+        name: 'MeetingMinutes',
+        meta: { title: '会议纪要与飞书同步', noCache: true, activeMenu: '/meeting/list' },
+      },
+    ],
+  },
 ]
 
 // 动态路由，基于用户权限动态去加载

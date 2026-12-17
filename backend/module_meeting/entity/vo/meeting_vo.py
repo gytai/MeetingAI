@@ -1,0 +1,289 @@
+from datetime import date
+from typing import Any, Literal
+
+from pydantic import ConfigDict, Field, field_validator, model_validator
+
+from common.mixin import DateRangeQueryMixin
+from common.types import ApiUtcDateTime
+from common.vo import CamelModel
+
+
+class MeetingModel(CamelModel):
+    """智能会议主表对应 Pydantic 模型。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    meeting_id: int | None = Field(default=None, description='会议ID')
+    title: str | None = Field(default=None, max_length=128, description='会议主题')
+    description: str | None = Field(default=None, max_length=500, description='会议背景/议程说明')
+    context_rules: str | None = Field(default=None, description='会前预设规则/预算红线/参考资料摘要')
+    status: Literal['0', '1', '2', '3'] | None = Field(
+        default=None, description='会议状态（0未开始 1进行中 2已结束 3纪要已生成）'
+    )
+    wake_word: str | None = Field(default=None, max_length=32, description='语音唤醒词')
+    interject_mode: Literal['0', '1', '2'] | None = Field(
+        default=None, description='插话策略（0关闭主动提醒 1仅弹窗卡片 2允许主动语音插话）'
+    )
+    severity_threshold: int | None = Field(default=None, ge=1, le=10, description='主动语音插话最低严重度门槛（1-10）')
+    cooldown_seconds: int | None = Field(default=None, ge=0, description='主动语音插话冷却时间（秒）')
+    feishu_chat_id: str | None = Field(default=None, max_length=128, description='关联飞书群ID')
+    feishu_chat_name: str | None = Field(default=None, max_length=128, description='关联飞书群名称')
+    host_user_id: int | None = Field(default=None, description='主持人用户ID')
+    host_user_name: str | None = Field(default=None, max_length=64, description='主持人昵称/姓名快照')
+    dept_id: int | None = Field(default=None, description='归属部门ID')
+    rolling_summary: str | None = Field(default=None, description='慢思考脑维护的最新滚动摘要快照')
+    audio_file_path: str | None = Field(default=None, max_length=500, description='完整录音存储路径')
+    start_time: ApiUtcDateTime | None = Field(default=None, description='实际开始时间（UTC）')
+    end_time: ApiUtcDateTime | None = Field(default=None, description='实际结束时间（UTC）')
+    del_flag: Literal['0', '2'] | None = Field(default=None, description='删除标志（0存在 2删除）')
+    create_by: str | None = Field(default=None, description='创建者')
+    create_time: ApiUtcDateTime | None = Field(default=None, description='创建时间（UTC）')
+    update_by: str | None = Field(default=None, description='更新者')
+    update_time: ApiUtcDateTime | None = Field(default=None, description='更新时间（UTC）')
+    remark: str | None = Field(default=None, max_length=500, description='备注')
+    transcript_count: int = Field(default=0, description='定稿逐字稿数量')
+    qa_count: int = Field(default=0, description='问答记录数量')
+    latest_minutes_version: int = Field(default=0, description='最新纪要版本号')
+    minutes_sync_status: Literal['empty', 'missing', 'stale', 'synced', 'generating'] | None = Field(
+        default=None, description='纪要与聊天记录匹配状态（empty/missing/stale/synced/generating）'
+    )
+    needs_minutes_regenerate: bool = Field(default=False, description='是否需要生成或重新生成纪要')
+    pending_transcript_count: int = Field(default=0, description='尚未写入最新纪要的新增发言条数')
+    minutes_sync_hint: str | None = Field(default=None, description='纪要同步状态提示文案')
+
+
+class MeetingDetailModel(MeetingModel):
+    """会议详情模型（含关联计数与最新纪要版本）。"""
+
+    insight_count: int = Field(default=0, description='主动观点/预警数量')
+    action_count: int = Field(default=0, description='待办事项数量')
+    latest_minutes_id: int | None = Field(default=None, description='最新纪要ID')
+
+
+class MeetingPageQueryModel(DateRangeQueryMixin, CamelModel):
+    """会议分页查询模型。"""
+
+    title: str | None = Field(default=None, description='会议主题')
+    status: str | None = Field(default=None, description='会议状态（0未开始 1进行中 2已结束 3纪要已生成）')
+    host_user_name: str | None = Field(default=None, description='主持人姓名')
+    begin_time: str | None = Field(default=None, description='开始日期（YYYY-MM-DD）')
+    end_time: str | None = Field(default=None, description='结束日期（YYYY-MM-DD）')
+    page_num: int = Field(default=1, ge=1, description='当前页码')
+    page_size: int = Field(default=10, ge=1, le=200, description='每页记录数')
+
+
+class MeetingEndRequestModel(CamelModel):
+    """结束会议请求模型。"""
+
+    auto_generate_minutes: bool = Field(default=False, description='结束会议后是否自动生成纪要')
+
+
+class TranscriptModel(CamelModel):
+    """会议逐字稿模型。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    transcript_id: int | None = Field(default=None, description='逐字稿ID')
+    meeting_id: int | None = Field(default=None, description='会议ID')
+    seq_no: int | None = Field(default=None, description='会议内递增序号')
+    speaker_label: str | None = Field(default=None, description='说话人标签')
+    content: str | None = Field(default=None, description='转写文本内容')
+    start_ms: int | None = Field(default=None, description='相对会议开始起始毫秒')
+    end_ms: int | None = Field(default=None, description='相对会议开始结束毫秒')
+    is_final: bool | None = Field(default=None, description='是否最终定稿句')
+    source_type: str | None = Field(default=None, description='来源（realtime/offline/simulated）')
+    confidence: float | None = Field(default=None, description='ASR识别置信度')
+    create_time: ApiUtcDateTime | None = Field(default=None, description='入库时间（UTC）')
+
+
+class InsightModel(CamelModel):
+    """慢思考脑主动观点/挑错预警模型。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    insight_id: int | None = Field(default=None, description='观点ID')
+    meeting_id: int | None = Field(default=None, description='会议ID')
+    category: str | None = Field(default=None, description='观点类型')
+    severity: int | None = Field(default=None, description='严重度打分（1-10）')
+    title: str | None = Field(default=None, description='观点简短标题')
+    content: str | None = Field(default=None, description='完整分析与建议')
+    spoken_script: str | None = Field(default=None, description='精简口播话术')
+    trigger_quote: str | None = Field(default=None, description='触发提醒的原话摘录')
+    notify_type: Literal['0', '1', '2'] | None = Field(default=None, description='触达方式（0侧边栏 1弹窗 2语音插话）')
+    user_feedback: Literal['0', '1', '2'] | None = Field(default=None, description='参会人反馈（0未处理 1已采纳 2已忽略）')
+    create_time: ApiUtcDateTime | None = Field(default=None, description='生成时间（UTC）')
+    update_time: ApiUtcDateTime | None = Field(default=None, description='反馈更新时间（UTC）')
+
+
+class InsightFeedbackModel(CamelModel):
+    """观点反馈更新请求模型。"""
+
+    user_feedback: Literal['0', '1', '2'] = Field(description='参会人反馈（0未处理 1已采纳 2已忽略）')
+
+
+class QaLogModel(CamelModel):
+    """前台快对话问答与打断记录模型。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    qa_id: int | None = Field(default=None, description='问答记录ID')
+    meeting_id: int | None = Field(default=None, description='会议ID')
+    turn_id: str | None = Field(default=None, description='本轮对话唯一标识')
+    input_type: str | None = Field(default=None, description='触发方式（voice/followup/text/quick_summary）')
+    asker_label: str | None = Field(default=None, description='提问人标签')
+    question: str | None = Field(default=None, description='参会人提问原文')
+    full_answer: str | None = Field(default=None, description='大模型完整生成的回答内容')
+    spoken_answer: str | None = Field(default=None, description='实际播报给参会人的回答')
+    was_interrupted: bool | None = Field(default=None, description='是否被打断')
+    interrupted_char_idx: int | None = Field(default=None, description='被打断时已播报字符偏移量')
+    interrupted_audio_ms: int | None = Field(default=None, description='被打断时已播放音频毫秒数')
+    first_token_ms: int | None = Field(default=None, description='首字响应延迟（毫秒）')
+    create_time: ApiUtcDateTime | None = Field(default=None, description='提问时间（UTC）')
+
+
+class MinutesModel(CamelModel):
+    """结构化会议纪要模型。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    minutes_id: int | None = Field(default=None, description='纪要ID')
+    meeting_id: int | None = Field(default=None, description='会议ID')
+    version: int | None = Field(default=None, description='版本号')
+    summary_md: str | None = Field(default=None, description='会议纪要 Markdown 正文')
+    structured_json: dict[str, Any] | None = Field(default=None, description='结构化摘要JSON')
+    feishu_doc_token: str | None = Field(default=None, description='飞书云文档 document_id')
+    feishu_doc_url: str | None = Field(default=None, description='飞书云文档访问链接')
+    feishu_msg_id: str | None = Field(default=None, description='飞书群卡片 message_id')
+    push_status: Literal['0', '1', '2'] | None = Field(default=None, description='飞书同步状态（0未推送 1已推飞书 2推送失败）')
+    push_time: ApiUtcDateTime | None = Field(default=None, description='最近一次推送飞书时间（UTC）')
+    create_by: str | None = Field(default=None, description='创建/生成者')
+    create_time: ApiUtcDateTime | None = Field(default=None, description='创建时间（UTC）')
+    update_by: str | None = Field(default=None, description='修改者')
+    update_time: ApiUtcDateTime | None = Field(default=None, description='更新时间（UTC）')
+
+
+class MinutesUpdateModel(CamelModel):
+    """会议纪要在线编辑请求模型。"""
+
+    summary_md: str = Field(description='会议纪要 Markdown 正文')
+    structured_json: dict[str, Any] | None = Field(default=None, description='结构化摘要JSON')
+    create_new_version: bool = Field(default=False, description='是否另存为新版本')
+
+
+class PushFeishuRequestModel(CamelModel):
+    """一键同步飞书请求模型。"""
+
+    feishu_chat_id: str | None = Field(default=None, description='目标飞书群ID')
+    sync_doc: bool = Field(default=True, description='是否创建/同步飞书云文档')
+    send_card: bool = Field(default=True, description='是否发送飞书群纪要卡片')
+    sync_actions: bool = Field(default=True, description='是否同步关联待办为飞书任务')
+
+
+class ActionItemModel(CamelModel):
+    """会议行动项/待办任务模型。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    action_id: int | None = Field(default=None, description='待办ID')
+    meeting_id: int | None = Field(default=None, description='会议ID')
+    meeting_title: str | None = Field(default=None, description='所属会议主题（列表查询展示用）')
+    minutes_id: int | None = Field(default=None, description='关联纪要版本ID')
+    task_title: str | None = Field(default=None, max_length=255, description='待办事项标题/内容')
+    task_detail: str | None = Field(default=None, max_length=1000, description='待办补充说明与验收标准')
+    assignee_name: str | None = Field(default=None, max_length=64, description='负责人姓名')
+    assignee_user_id: int | None = Field(default=None, description='负责人系统用户ID')
+    feishu_open_id: str | None = Field(default=None, max_length=128, description='负责人飞书 OpenID')
+    priority: Literal['1', '2', '3'] | None = Field(default=None, description='优先级（1高 2中 3低）')
+    due_date: date | None = Field(default=None, description='截止日期（YYYY-MM-DD）')
+    feishu_task_guid: str | None = Field(default=None, max_length=128, description='同步后的飞书任务 GUID')
+    status: Literal['0', '1', '2', '3'] | None = Field(
+        default=None, description='待办状态（0待处理 1进行中 2已完成 3已取消）'
+    )
+    create_by: str | None = Field(default=None, description='创建者')
+    create_time: ApiUtcDateTime | None = Field(default=None, description='创建时间（UTC）')
+    update_by: str | None = Field(default=None, description='更新者')
+    update_time: ApiUtcDateTime | None = Field(default=None, description='更新时间（UTC）')
+
+    @field_validator('due_date', mode='before')
+    @classmethod
+    def normalize_due_date(cls, value: Any) -> Any:
+        """将空字符串转换为 None，兼容表单清空日期。"""
+        if value is None or value == '':
+            return None
+        if isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return None
+            return date.fromisoformat(text[:10])
+        return value
+
+
+class ActionItemPageQueryModel(CamelModel):
+    """会议待办分页查询模型。"""
+
+    meeting_id: int | None = Field(default=None, description='会议ID')
+    status: str | None = Field(default=None, description='待办状态（0待处理 1进行中 2已完成 3已取消）')
+    assignee_name: str | None = Field(default=None, description='负责人姓名')
+    priority: str | None = Field(default=None, description='优先级（1高 2中 3低）')
+    task_title: str | None = Field(default=None, description='待办标题关键字')
+    page_num: int = Field(default=1, ge=1, description='当前页码')
+    page_size: int = Field(default=10, ge=1, le=200, description='每页记录数')
+
+
+class MeetingAIConfigModel(CamelModel):
+    """可插拔 AI 引擎与飞书联动配置模型（对应 sys_config 中 meeting.% 参数）。"""
+
+    mode: str = Field(default='auto', description='AI运行模式（auto/mock/cloud）')
+    effective_mode: str | None = Field(default=None, description='当前实际生效运行模式（cloud/mock）')
+    llm_provider: str = Field(default='openai_compat', description='大模型供应商')
+    llm_base_url: str = Field(
+        default='https://dashscope.aliyuncs.com/compatible-mode/v1',
+        description='大模型 OpenAI 兼容 BaseURL',
+    )
+    llm_api_key: str = Field(default='', description='大模型 APIKey（查询时脱敏返回，空串或 ****** 不覆盖原值）')
+    llm_fast_model: str = Field(default='qwen-turbo', description='快对话模型名称')
+    llm_strong_model: str = Field(default='qwen-plus', description='慢思考与纪要模型名称')
+    llm_fallback_model: str = Field(default='qwen-turbo', description='备用兜底大模型名称')
+    asr_provider: str = Field(default='aliyun_paraformer', description='ASR语音识别供应商')
+    asr_model: str = Field(default='paraformer-realtime-v2', description='ASR模型名称')
+    tts_provider: str = Field(default='aliyun_cosyvoice', description='TTS语音合成供应商')
+    tts_voice: str = Field(default='cosyvoice-v3-flash:longxiaochun', description='TTS模型与音色')
+    slow_brain_interval: int = Field(default=25, ge=5, le=600, description='慢思考触发间隔（秒）')
+    slow_brain_threshold: int = Field(default=8, ge=1, le=10, description='默认插话严重度门槛（1-10）')
+    slow_brain_cooldown: int = Field(default=180, ge=0, le=3600, description='默认主动插话冷却时长（秒）')
+    followup_window: int = Field(default=10, ge=0, le=120, description='追问免唤醒窗口（秒）')
+    feishu_mode: str = Field(default='mock', description='飞书同步模式（mock/real）')
+    feishu_app_id: str = Field(default='', description='飞书自建应用 App ID')
+    feishu_app_secret: str = Field(
+        default='', description='飞书自建应用 App Secret（查询时脱敏返回，空串或 ****** 不覆盖原值）'
+    )
+    feishu_default_chat_id: str = Field(default='oc_demo_product_group', description='默认飞书纪要接收群ID')
+    llm_api_key_configured: bool = Field(default=False, description='是否已配置大模型 APIKey')
+    feishu_app_secret_configured: bool = Field(default=False, description='是否已配置飞书 AppSecret')
+
+    @model_validator(mode='before')
+    @classmethod
+    def normalize_aliases(cls, data: Any) -> Any:
+        """统一兼容 llmApiKey/apiKey、llmFastModel/fastModel 等多种命名，优先保留非空值。"""
+        if not isinstance(data, dict):
+            return data
+        copied = dict(data)
+        alias_pairs = (
+            ('llmApiKey', 'llm_api_key', ('apiKey', 'api_key')),
+            ('llmFastModel', 'llm_fast_model', ('fastModel', 'fast_model')),
+            ('llmStrongModel', 'llm_strong_model', ('strongModel', 'strong_model')),
+            ('llmFallbackModel', 'llm_fallback_model', ('fallbackModel', 'fallback_model')),
+            ('llmApiKeyConfigured', 'llm_api_key_configured', ('hasApiKey', 'has_api_key')),
+            ('feishuAppSecretConfigured', 'feishu_app_secret_configured', ('hasFeishuAppSecret', 'has_feishu_app_secret')),
+        )
+        for camel_primary, snake_primary, fallbacks in alias_pairs:
+            primary_val = copied.get(camel_primary)
+            if primary_val is None or primary_val == '':
+                primary_val = copied.get(snake_primary)
+            if primary_val is None or primary_val == '':
+                for fb in fallbacks:
+                    fb_val = copied.get(fb)
+                    if fb_val is not None and fb_val != '':
+                        copied[camel_primary] = fb_val
+                        break
+        return copied

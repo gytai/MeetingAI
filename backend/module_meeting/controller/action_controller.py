@@ -1,0 +1,123 @@
+from typing import Annotated, Any
+
+from fastapi import Path, Query, Request, Response
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from common.annotation.log_annotation import Log
+from common.aspect.db_session import DBSessionDependency
+from common.aspect.interface_auth import UserInterfaceAuthDependency
+from common.aspect.pre_auth import CurrentUserDependency, PreAuthDependency
+from common.enums import BusinessType
+from common.router import APIRouterPro
+from common.vo import DataResponseModel, PageResponseModel, ResponseBaseModel
+from module_admin.entity.vo.user_vo import CurrentUserModel
+from module_meeting.entity.vo.meeting_vo import ActionItemModel, ActionItemPageQueryModel
+from module_meeting.service.action_service import ActionService
+from utils.log_util import logger
+from utils.response_util import ResponseUtil
+
+action_controller = APIRouterPro(
+    prefix='/meeting/action',
+    order_num=22,
+    tags=['智能会议-待办任务管理'],
+    dependencies=[PreAuthDependency()],
+)
+
+
+@action_controller.get(
+    '/list',
+    summary='获取会议待办分页列表',
+    description='支持按 meetingId、status、assigneeName、priority、taskTitle 筛选会议待办',
+    response_model=PageResponseModel[ActionItemModel],
+    dependencies=[UserInterfaceAuthDependency('meeting:action:list')],
+)
+async def get_action_list(
+    request: Request,
+    action_page_query: Annotated[ActionItemPageQueryModel, Query()],
+    query_db: Annotated[AsyncSession, DBSessionDependency()],
+) -> Response:
+    result = await ActionService.get_action_list_services(query_db, action_page_query, is_page=True)
+    logger.info('获取会议待办分页列表成功')
+    return ResponseUtil.success(model_content=result)
+
+
+@action_controller.post(
+    '',
+    summary='新增会议待办',
+    description='手动新增一条会议行动项/待办任务',
+    response_model=DataResponseModel[dict[str, Any]],
+    dependencies=[UserInterfaceAuthDependency('meeting:action:add')],
+)
+@Log(title='会议待办', business_type=BusinessType.INSERT)
+async def add_action_item(
+    request: Request,
+    add_action: ActionItemModel,
+    query_db: Annotated[AsyncSession, DBSessionDependency()],
+    current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
+) -> Response:
+    add_action.create_by = current_user.user.user_name
+    add_action.update_by = current_user.user.user_name
+    created = await ActionService.add_action_services(query_db, add_action)
+    logger.info(f'新增会议待办成功: actionId={created.get("actionId")}')
+    return ResponseUtil.success(msg='新增成功', data=created)
+
+
+@action_controller.put(
+    '',
+    summary='编辑会议待办',
+    description='修改待办标题、负责人、截止日期、优先级、状态等信息',
+    response_model=ResponseBaseModel,
+    dependencies=[UserInterfaceAuthDependency('meeting:action:edit')],
+)
+@Log(title='会议待办', business_type=BusinessType.UPDATE)
+async def edit_action_item(
+    request: Request,
+    edit_action: ActionItemModel,
+    query_db: Annotated[AsyncSession, DBSessionDependency()],
+    current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
+) -> Response:
+    edit_action.update_by = current_user.user.user_name
+    result = await ActionService.edit_action_services(query_db, edit_action)
+    logger.info(result.message)
+    return ResponseUtil.success(msg=result.message)
+
+
+@action_controller.delete(
+    '/{action_ids}',
+    summary='批量删除会议待办',
+    description='按逗号分隔的待办ID批量删除待办事项',
+    response_model=ResponseBaseModel,
+    dependencies=[UserInterfaceAuthDependency('meeting:action:remove')],
+)
+@Log(title='会议待办', business_type=BusinessType.DELETE)
+async def delete_action_items(
+    request: Request,
+    action_ids: Annotated[str, Path(description='逗号分隔的待办ID')],
+    query_db: Annotated[AsyncSession, DBSessionDependency()],
+) -> Response:
+    result = await ActionService.delete_action_services(query_db, action_ids)
+    logger.info(result.message)
+    return ResponseUtil.success(msg=result.message)
+
+
+@action_controller.post(
+    '/{action_id}/sync-feishu',
+    summary='单条待办同步到飞书任务',
+    description='将单条会议待办同步为飞书任务并返回 feishuTaskGuid',
+    response_model=DataResponseModel[dict[str, Any]],
+    dependencies=[UserInterfaceAuthDependency('meeting:feishu:push')],
+)
+@Log(title='待办同步飞书', business_type=BusinessType.OTHER)
+async def sync_action_to_feishu(
+    request: Request,
+    action_id: Annotated[int, Path(description='待办ID')],
+    query_db: Annotated[AsyncSession, DBSessionDependency()],
+    current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
+) -> Response:
+    result = await ActionService.sync_action_to_feishu_services(
+        query_db,
+        action_id,
+        operator_name=current_user.user.user_name,
+    )
+    logger.info(f'待办 {action_id} 同步飞书成功')
+    return ResponseUtil.success(msg='同步飞书任务成功', data=result)

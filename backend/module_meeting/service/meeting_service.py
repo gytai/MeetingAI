@@ -1,0 +1,461 @@
+from decimal import Decimal
+from typing import Any, Literal, overload
+
+from redis import asyncio as aioredis
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from common.vo import CrudResponseModel, PageModel
+from exceptions.exception import ServiceException
+from module_meeting.dao.meeting_dao import MeetingDao
+from module_meeting.entity.vo.meeting_vo import (
+    InsightFeedbackModel,
+    MeetingDetailModel,
+    MeetingEndRequestModel,
+    MeetingModel,
+    MeetingPageQueryModel,
+)
+from utils.common_util import CamelCaseUtil, SqlalchemyUtil
+from utils.log_util import logger
+from utils.time_util import TimezoneUtil
+
+
+class MeetingService:
+    """智能会议核心业务服务层。"""
+
+    @staticmethod
+    def parse_ids(raw_ids: str, label: str = '会议ID') -> list[int]:
+        """
+        解析逗号分隔的主键ID字符串。
+
+        :param raw_ids: 逗号分隔的ID字符串
+        :param label: 错误提示中的字段名称
+        :return: 去重后的整数ID列表
+        :raises ServiceException: ID为空或格式非法
+        """
+        if not raw_ids or not raw_ids.strip():
+            raise ServiceException(message=f'传入{label}为空')
+        try:
+            ids = list(dict.fromkeys(int(item.strip()) for item in raw_ids.split(',') if item.strip()))
+        except ValueError as exc:
+            raise ServiceException(message=f'{label}格式不正确') from exc
+        if not ids:
+            raise ServiceException(message=f'传入{label}为空')
+        return ids
+
+    @staticmethod
+    def _serialize_model(obj: Any) -> dict[str, Any]:
+        """将 ORM 实体转换为 camelCase 字典，并将 Decimal 转为 float。"""
+        data = CamelCaseUtil.transform_result(obj)
+        if isinstance(data, dict):
+            for key, value in list(data.items()):
+                if isinstance(value, Decimal):
+                    data[key] = float(value)
+        return data
+
+    @classmethod
+    @overload
+    async def get_meeting_list_services(
+        cls, query_db: AsyncSession, query_object: MeetingPageQueryModel, is_page: Literal[True] = True
+    ) -> PageModel[dict[str, Any]]: ...
+
+    @classmethod
+    @overload
+    async def get_meeting_list_services(
+        cls, query_db: AsyncSession, query_object: MeetingPageQueryModel, is_page: Literal[False]
+    ) -> list[dict[str, Any]]: ...
+
+    @classmethod
+    async def get_meeting_list_services(
+        cls, query_db: AsyncSession, query_object: MeetingPageQueryModel, is_page: bool = True
+    ) -> PageModel[dict[str, Any]] | list[dict[str, Any]]:
+        """
+        分页查询会议列表，并附带每场会议的聊天记录与纪要匹配状态（是否需要生成/重新生成纪要）。
+
+        :param query_db: 异步数据库会话
+        :param query_object: 查询条件
+        :param is_page: 是否分页
+        :return: 分页对象或会议字典列表
+        """
+        from module_meeting.service.minutes_service import MinutesService  # noqa: PLC0415
+
+        result = await MeetingDao.get_meeting_list(query_db, query_object, is_page=is_page)
+        rows = result.rows if isinstance(result, PageModel) else result
+        meeting_ids = [
+            int(row['meetingId'])
+            for row in rows
+            if isinstance(row, dict) and row.get('meetingId') is not None
+        ]
+        if meeting_ids:
+            generating_ids = {mid for mid in meeting_ids if MinutesService.is_generating(mid)}
+            sync_map = await MeetingDao.get_meetings_minutes_sync_map(
+                query_db, meeting_ids, generating_ids=generating_ids
+            )
+            for row in rows:
+                if not isinstance(row, dict) or row.get('meetingId') is None:
+                    continue
+                sync = sync_map.get(int(row['meetingId']))
+                if sync:
+                    row.update(
+                        {
+                            'transcriptCount': sync['transcript_count'],
+                            'qaCount': sync['qa_count'],
+                            'latestMinutesVersion': sync['latest_minutes_version'],
+                            'minutesSyncStatus': sync['minutes_sync_status'],
+                            'needsMinutesRegenerate': sync['needs_minutes_regenerate'],
+                            'pendingTranscriptCount': sync['pending_transcript_count'],
+                            'minutesSyncHint': sync['minutes_sync_hint'],
+                        }
+                    )
+        return result
+
+    @classmethod
+    async def get_meeting_detail_services(cls, query_db: AsyncSession, meeting_id: int) -> MeetingDetailModel:
+        """
+        获取会议详情及关联统计计数。
+
+        :param query_db: 异步数据库会话
+        :param meeting_id: 会议ID
+        :return: 会议详情模型
+        :raises ServiceException: 会议不存在
+        """
+        from module_meeting.service.minutes_service import MinutesService  # noqa: PLC0415
+
+        meeting = await MeetingDao.get_meeting_by_id(query_db, meeting_id)
+        if not meeting:
+            raise ServiceException(message='会议不存在或已被删除')
+        counts = await MeetingDao.get_meeting_counts(query_db, meeting_id)
+        sync_map = await MeetingDao.get_meetings_minutes_sync_map(
+            query_db,
+            [meeting_id],
+            generating_ids={meeting_id} if MinutesService.is_generating(meeting_id) else set(),
+        )
+        base_dict = SqlalchemyUtil.base_to_dict(meeting, 'no_case')
+        base_dict.update(counts)
+        if meeting_id in sync_map:
+            base_dict.update(sync_map[meeting_id])
+        return MeetingDetailModel(**base_dict)
+
+    @classmethod
+    async def add_meeting_services(cls, query_db: AsyncSession, meeting_model: MeetingModel) -> dict[str, Any]:
+        """
+        创建新会议。
+
+        :param query_db: 异步数据库会话
+        :param meeting_model: 会议入参模型
+        :return: 创建后的会议 camelCase 字典
+        :raises ServiceException: 标题为空
+        """
+        title = (meeting_model.title or '').strip()
+        if not title:
+            raise ServiceException(message='会议主题不能为空')
+
+        payload: dict[str, Any] = {
+            'title': title,
+            'description': meeting_model.description or '',
+            'context_rules': meeting_model.context_rules,
+            'status': '0',
+            'wake_word': (meeting_model.wake_word or '小美同学').strip() or '小美同学',
+            'interject_mode': meeting_model.interject_mode or '2',
+            'severity_threshold': meeting_model.severity_threshold if meeting_model.severity_threshold is not None else 8,
+            'cooldown_seconds': meeting_model.cooldown_seconds if meeting_model.cooldown_seconds is not None else 180,
+            'feishu_chat_id': meeting_model.feishu_chat_id or '',
+            'feishu_chat_name': meeting_model.feishu_chat_name or '',
+            'host_user_id': meeting_model.host_user_id,
+            'host_user_name': meeting_model.host_user_name or '',
+            'dept_id': meeting_model.dept_id,
+            'del_flag': '0',
+            'create_by': meeting_model.create_by or '',
+            'update_by': meeting_model.update_by or '',
+            'remark': meeting_model.remark,
+        }
+        try:
+            db_meeting = await MeetingDao.add_meeting_dao(query_db, payload)
+            await query_db.commit()
+            await query_db.refresh(db_meeting)
+            return cls._serialize_model(db_meeting)
+        except Exception as exc:
+            await query_db.rollback()
+            raise exc
+
+    @classmethod
+    async def edit_meeting_services(cls, query_db: AsyncSession, meeting_model: MeetingModel) -> CrudResponseModel:
+        """
+        修改会议配置。
+
+        :param query_db: 异步数据库会话
+        :param meeting_model: 会议编辑模型
+        :return: 操作结果
+        :raises ServiceException: 会议ID为空或会议不存在
+        """
+        if not meeting_model.meeting_id:
+            raise ServiceException(message='会议ID不能为空')
+        existing = await MeetingDao.get_meeting_by_id(query_db, meeting_model.meeting_id)
+        if not existing:
+            raise ServiceException(message='会议不存在或已被删除')
+
+        allowed_fields = {
+            'title',
+            'description',
+            'context_rules',
+            'wake_word',
+            'interject_mode',
+            'severity_threshold',
+            'cooldown_seconds',
+            'feishu_chat_id',
+            'feishu_chat_name',
+            'remark',
+            'update_by',
+        }
+        update_data = {
+            k: v
+            for k, v in meeting_model.model_dump(exclude_unset=True).items()
+            if k in allowed_fields and v is not None
+        }
+        if 'title' in update_data:
+            title = str(update_data['title']).strip()
+            if not title:
+                raise ServiceException(message='会议主题不能为空')
+            update_data['title'] = title
+        if 'wake_word' in update_data:
+            wake_word = str(update_data['wake_word']).strip()
+            if wake_word:
+                update_data['wake_word'] = wake_word
+
+        try:
+            await MeetingDao.edit_meeting_dao(query_db, meeting_model.meeting_id, update_data)
+            await query_db.commit()
+            return CrudResponseModel(is_success=True, message='修改成功')
+        except Exception as exc:
+            await query_db.rollback()
+            raise exc
+
+    @classmethod
+    async def delete_meeting_services(
+        cls, query_db: AsyncSession, meeting_ids: str, update_by: str = ''
+    ) -> CrudResponseModel:
+        """
+        批量逻辑删除会议。
+
+        :param query_db: 异步数据库会话
+        :param meeting_ids: 逗号分隔的会议ID
+        :param update_by: 操作人
+        :return: 操作结果
+        """
+        id_list = cls.parse_ids(meeting_ids, '会议ID')
+        try:
+            await MeetingDao.soft_delete_meetings_dao(query_db, id_list, update_by=update_by)
+            await query_db.commit()
+            return CrudResponseModel(is_success=True, message='删除成功')
+        except Exception as exc:
+            await query_db.rollback()
+            raise exc
+
+    @classmethod
+    async def start_meeting_services(
+        cls,
+        query_db: AsyncSession,
+        meeting_id: int,
+        redis: aioredis.Redis,
+        operator_name: str = '',
+    ) -> MeetingDetailModel:
+        """
+        开始会议：将状态置为 1、写入 start_time、初始化 Redis 实时会话态。
+
+        :param query_db: 异步数据库会话
+        :param meeting_id: 会议ID
+        :param redis: Redis 客户端
+        :param operator_name: 操作人用户名
+        :return: 更新后的会议详情模型
+        """
+        from module_ai.session_manager import meeting_session_manager  # noqa: PLC0415
+
+        meeting = await MeetingDao.get_meeting_by_id(query_db, meeting_id)
+        if not meeting:
+            raise ServiceException(message='会议不存在或已被删除')
+
+        start_time = meeting.start_time or TimezoneUtil.utc_now()
+        try:
+            await MeetingDao.update_meeting_status_dao(
+                query_db,
+                meeting_id,
+                '1',
+                start_time=start_time,
+                update_by=operator_name,
+            )
+            await query_db.commit()
+        except Exception as exc:
+            await query_db.rollback()
+            raise exc
+
+        await meeting_session_manager.start_meeting_state(meeting_id, redis)
+        return await cls.get_meeting_detail_services(query_db, meeting_id)
+
+    @classmethod
+    async def end_meeting_services(
+        cls,
+        query_db: AsyncSession,
+        meeting_id: int,
+        end_request: MeetingEndRequestModel,
+        redis: aioredis.Redis,
+        operator_name: str = '',
+    ) -> tuple[str, dict[str, Any]]:
+        """
+        结束会议：停止实时会话、将状态置为 2 并写入 end_time；
+        若 auto_generate_minutes=True 则自动生成纪要并将状态置为 3。
+
+        :param query_db: 异步数据库会话
+        :param meeting_id: 会议ID
+        :param end_request: 结束会议选项
+        :param redis: Redis 客户端
+        :param operator_name: 操作人用户名
+        :return: (提示消息, 结束会议回执数据)
+        """
+        from module_ai.session_manager import meeting_session_manager  # noqa: PLC0415
+        from module_meeting.service.minutes_service import MinutesService  # noqa: PLC0415
+
+        meeting = await MeetingDao.get_meeting_by_id(query_db, meeting_id)
+        if not meeting:
+            raise ServiceException(message='会议不存在或已被删除')
+
+        try:
+            await meeting_session_manager.stop_meeting(meeting_id, redis)
+        except Exception as exc:
+            logger.warning(f'停止会议实时会话失败(meeting_id={meeting_id}): {exc}')
+
+        try:
+            await MeetingDao.update_meeting_status_dao(
+                query_db,
+                meeting_id,
+                '2',
+                end_time=TimezoneUtil.utc_now(),
+                update_by=operator_name,
+            )
+            await query_db.commit()
+        except Exception as exc:
+            await query_db.rollback()
+            raise exc
+
+        result_data: dict[str, Any] = {
+            'meetingId': meeting_id,
+            'status': '2',
+            'minutesId': None,
+            'minutesVersion': None,
+            'actionCount': 0,
+        }
+        msg = '会议已结束'
+
+        if end_request.auto_generate_minutes:
+            minutes_result = await MinutesService.generate_minutes_services(
+                query_db, meeting_id, operator_name=operator_name
+            )
+            result_data.update(
+                {
+                    'status': '3',
+                    'minutesId': minutes_result.get('minutesId'),
+                    'minutesVersion': minutes_result.get('version'),
+                    'actionCount': minutes_result.get('actionCount', 0),
+                }
+            )
+            msg = '会议已结束，结构化纪要已生成'
+
+        return msg, result_data
+
+    @classmethod
+    async def get_transcripts_services(
+        cls,
+        query_db: AsyncSession,
+        meeting_id: int,
+        *,
+        is_final: bool | None = None,
+        speaker_label: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """
+        获取会议逐字稿列表。
+
+        :param query_db: 异步数据库会话
+        :param meeting_id: 会议ID
+        :param is_final: 是否仅定稿句过滤
+        :param speaker_label: 说话人标签过滤
+        :return: 逐字稿字典列表
+        """
+        meeting = await MeetingDao.get_meeting_by_id(query_db, meeting_id)
+        if not meeting:
+            raise ServiceException(message='会议不存在或已被删除')
+        transcripts = await MeetingDao.get_transcripts_by_meeting(
+            query_db, meeting_id, is_final=is_final, speaker_label=speaker_label
+        )
+        return [cls._serialize_model(item) for item in transcripts]
+
+    @classmethod
+    async def get_insights_services(
+        cls,
+        query_db: AsyncSession,
+        meeting_id: int,
+        *,
+        category: str | None = None,
+        min_severity: int | None = None,
+        user_feedback: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """
+        获取慢思考脑主动观点/预警列表。
+
+        :param query_db: 异步数据库会话
+        :param meeting_id: 会议ID
+        :param category: 类型过滤
+        :param min_severity: 最低严重度过滤
+        :param user_feedback: 反馈状态过滤
+        :return: 观点字典列表
+        """
+        meeting = await MeetingDao.get_meeting_by_id(query_db, meeting_id)
+        if not meeting:
+            raise ServiceException(message='会议不存在或已被删除')
+        insights = await MeetingDao.get_insights_by_meeting(
+            query_db,
+            meeting_id,
+            category=category,
+            min_severity=min_severity,
+            user_feedback=user_feedback,
+        )
+        return [cls._serialize_model(item) for item in insights]
+
+    @classmethod
+    async def update_insight_feedback_services(
+        cls,
+        query_db: AsyncSession,
+        insight_id: int,
+        feedback_model: InsightFeedbackModel,
+    ) -> CrudResponseModel:
+        """
+        更新参会人对小美观点的反馈（采纳/忽略）。
+
+        :param query_db: 异步数据库会话
+        :param insight_id: 观点ID
+        :param feedback_model: 反馈请求模型
+        :return: 操作结果
+        :raises ServiceException: 观点记录不存在
+        """
+        insight = await MeetingDao.get_insight_by_id(query_db, insight_id)
+        if not insight:
+            raise ServiceException(message='观点预警记录不存在')
+        try:
+            await MeetingDao.update_insight_feedback_dao(query_db, insight_id, feedback_model.user_feedback)
+            await query_db.commit()
+            return CrudResponseModel(is_success=True, message='反馈已记录')
+        except Exception as exc:
+            await query_db.rollback()
+            raise exc
+
+    @classmethod
+    async def get_qa_logs_services(cls, query_db: AsyncSession, meeting_id: int) -> list[dict[str, Any]]:
+        """
+        获取小美前台快对话问答历史记录。
+
+        :param query_db: 异步数据库会话
+        :param meeting_id: 会议ID
+        :return: 问答记录字典列表
+        """
+        meeting = await MeetingDao.get_meeting_by_id(query_db, meeting_id)
+        if not meeting:
+            raise ServiceException(message='会议不存在或已被删除')
+        qa_logs = await MeetingDao.get_qa_logs_by_meeting(query_db, meeting_id)
+        return [cls._serialize_model(item) for item in qa_logs]

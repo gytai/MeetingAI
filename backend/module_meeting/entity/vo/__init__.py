@@ -1,0 +1,33 @@
+from module_meeting.entity.vo.meeting_vo import (
+    ActionItemModel,
+    ActionItemPageQueryModel,
+    InsightFeedbackModel,
+    InsightModel,
+    MeetingAIConfigModel,
+    MeetingDetailModel,
+    MeetingEndRequestModel,
+    MeetingModel,
+    MeetingPageQueryModel,
+    MinutesModel,
+    MinutesUpdateModel,
+    PushFeishuRequestModel,
+    QaLogModel,
+    TranscriptModel,
+)
+
+__all__ = [
+    'ActionItemModel',
+    'ActionItemPageQueryModel',
+    'InsightFeedbackModel',
+    'InsightModel',
+    'MeetingAIConfigModel',
+    'MeetingDetailModel',
+    'MeetingEndRequestModel',
+    'MeetingModel',
+    'MeetingPageQueryModel',
+    'MinutesModel',
+    'MinutesUpdateModel',
+    'PushFeishuRequestModel',
+    'QaLogModel',
+    'TranscriptModel',
+]
