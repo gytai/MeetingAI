@@ -1,0 +1,671 @@
+import asyncio
+import inspect
+import sys
+from collections.abc import Callable
+from typing import Any
+from unittest.mock import Mock
+
+from cli.context import CliContext
+from cli.core import CliContextFactory, CliExecutionService
+from cli.exit_codes import ARGUMENT_ERROR, DEPENDENCY_ERROR, RUNTIME_ERROR
+from cli.groups.plugin.controller import PluginCommandController
+from cli.groups.plugin.options import (
+    PluginDependencyAllowlistExampleCommandOptions,
+    PluginDependencyInstallCommandOptions,
+    PluginDependencyLockCommandOptions,
+)
+from cli.runtime.plugin.service import CliPluginRuntimeService
+from plugins.core.runtime.service import PluginRuntimeService
+
+
+class FakeContextFactory(CliContextFactory):
+    """测试用 CLI 上下文工厂。"""
+
+    def build_dangerous(
+        self,
+        env: str,
+        output: str,
+        allow_prod: bool,
+        yes: bool,
+        dry_run: bool,
+        *,
+        command_name: str,
+    ) -> CliContext:
+        """
+        构造危险命令上下文。
+
+        :param env: 当前运行环境
+        :param output: 命令或操作的输出
+        :param allow_prod: 是否允许生产环境危险命令
+        :param yes: 是否跳过交互确认
+        :param dry_run: 是否只预览操作结果
+        :param command_name: 命令唯一标识
+        :return: 危险命令上下文
+        """
+        return self.build_regular(env, output, allow_prod, yes, dry_run)
+
+    def build_regular(
+        self,
+        env: str,
+        output: str,
+        allow_prod: bool,
+        yes: bool,
+        dry_run: bool,
+    ) -> CliContext:
+        """
+        构造普通命令上下文。
+
+        :param env: 当前运行环境
+        :param output: 命令或操作的输出
+        :param allow_prod: 是否允许生产环境危险命令
+        :param yes: 是否跳过交互确认
+        :param dry_run: 是否只预览操作结果
+        :return: 普通命令上下文
+        """
+        assert output in {'text', 'json'}
+        return CliContext(env=env, output=output, allow_prod=allow_prod, yes=yes, dry_run=dry_run)
+
+    def build_readonly(self, env: str, output: str) -> CliContext:
+        """
+        构造只读命令上下文。
+
+        :param env: 当前运行环境
+        :param output: 命令或操作的输出
+        :return: 只读命令上下文
+        """
+        return self.build_regular(env, output, False, False, False)
+
+
+class FakeExecutionService(CliExecutionService):
+    """
+    测试用 CLI 执行服务。
+
+    :ivar completed_payload: 命令成功结束时返回的结果
+    :ivar default_exit_code: 默认退出码
+    """
+
+    def __init__(self) -> None:
+        """初始化测试执行服务。"""
+        self.completed_payload: dict[str, Any] | None = None
+        self.default_exit_code: int | None = None
+
+    def run_async(self, coroutine: Any) -> Any:
+        """
+        直接返回测试中的 awaitable 结果。
+
+        :param coroutine: 待处理的输入值
+        :return: 可等待对象执行完毕后的值
+        """
+        if inspect.isawaitable(coroutine):
+            return asyncio.run(coroutine)
+        return coroutine
+
+    def complete_payload_with_text(
+        self,
+        ctx: CliContext,
+        payload: dict[str, Any],
+        *,
+        text_builder: Callable[[dict[str, Any]], Any],
+        default_exit_code: int = 0,
+        text_condition: Callable[[dict[str, Any]], bool] | None = None,
+    ) -> None:
+        """
+        记录完成参数。
+
+        :param ctx: 当前命令的执行上下文
+        :param payload: 随调用传入或返回的结构化数据
+        :param text_builder: 文本结果构建函数
+        :param text_condition: 判断是否生成文本输出的回调
+        :param default_exit_code: 默认退出码
+        """
+        self.completed_payload = payload
+        self.default_exit_code = default_exit_code
+
+
+class FakeCoreRuntime:
+    """
+    测试用核心插件运行时。
+
+    :ivar dependency_install_calls: 记录 ``dependency_install`` 的调用情况
+    :ivar config_set_calls: 记录 ``config_set`` 的调用情况
+    :ivar list_with_state_called: 记录 ``list_with_state`` 的调用情况
+    """
+
+    def __init__(self) -> None:
+        """初始化测试用核心插件运行时。"""
+        self.dependency_install_calls: list[dict[str, Any]] = []
+        self.config_set_calls: list[dict[str, Any]] = []
+        self.list_with_state_called = False
+
+    async def list_plugins_with_state(self) -> dict[str, Any]:
+        """
+        返回合并状态后的插件列表。
+
+        :return: 合并状态后的插件列表
+        """
+        self.list_with_state_called = True
+        return {
+            'ok': True,
+            'count': 1,
+            'databaseAvailable': True,
+            'databaseError': None,
+            'plugins': [
+                {
+                    'pluginId': 'demo',
+                    'enabled': True,
+                    'status': 'installed',
+                }
+            ],
+        }
+
+    async def install_plugin(self, plugin_id: str, *, dry_run: bool = False) -> dict[str, Any]:
+        """
+        返回失败安装结果。
+
+        :param plugin_id: 插件清单中的唯一标识
+        :param dry_run: 是否只预览操作结果
+        :return: 失败安装结果
+        """
+        return {'ok': False, 'message': '插件安装失败', 'pluginId': plugin_id}
+
+    @staticmethod
+    def check_plugin(plugin_id: str | None = None) -> dict[str, Any]:
+        """
+        返回缺失 ok 字段的检查结果。
+
+        :param plugin_id: 插件清单中的唯一标识
+        :return: 缺失 ok 字段的检查结果
+        """
+        return {'message': '插件检查结果缺失 ok', 'pluginId': plugin_id}
+
+    async def set_plugin_config(self, plugin_id: str, values: dict[str, Any]) -> dict[str, Any]:
+        """
+        返回失败配置更新结果。
+
+        :param plugin_id: 插件清单中的唯一标识
+        :param values: 当前处理的值集合
+        :return: 失败配置更新结果
+        """
+        self.config_set_calls.append({'plugin_id': plugin_id, 'values': values})
+        return {'ok': False, 'message': '插件配置更新失败', 'pluginId': plugin_id, 'values': values}
+
+    def install_plugin_dependencies_from_cli(
+        self,
+        plugin_id: str,
+        *,
+        dry_run: bool = False,
+        policy_config: object | None = None,
+        confirmed: bool = False,
+        output_callback: object | None = None,
+    ) -> dict[str, Any]:
+        """
+        返回 CLI 依赖安装测试结果。
+
+        :param plugin_id: 插件清单中的唯一标识
+        :param dry_run: 是否只预览操作结果
+        :param policy_config: 依赖安装策略配置
+        :param confirmed: 是否已确认该操作
+        :param output_callback: 依赖安装实时输出回调
+        :return: CLI 依赖安装测试结果
+        """
+        self.dependency_install_calls.append(
+            {
+                'plugin_id': plugin_id,
+                'dry_run': dry_run,
+                'policy_config': policy_config,
+                'confirmed': confirmed,
+                'output_callback': output_callback,
+            }
+        )
+        return {
+            'ok': True,
+            'message': '插件依赖安装演练完成',
+            'pluginId': plugin_id,
+            'dryRun': dry_run,
+            'policyConfig': policy_config,
+            'confirmed': confirmed,
+        }
+
+
+class FakePluginRuntime(CliPluginRuntimeService):
+    """
+    测试用插件 CLI 运行时。
+
+    :ivar recorded_core: 记录插件命令调用的测试替身
+    :ivar _core_runtime: 使用核心运行时接口约束的模拟对象
+    :ivar dependency_lock_calls: 记录 ``dependency_lock`` 的调用情况
+    :ivar dependency_allowlist_example_calls: 记录 ``dependency_allowlist_example`` 的调用情况
+    """
+
+    def __init__(self) -> None:
+        """初始化测试用插件 CLI 运行时。"""
+        super().__init__()
+        self.recorded_core = FakeCoreRuntime()
+        self._core_runtime = Mock(spec_set=PluginRuntimeService, wraps=self.recorded_core)
+        self.dependency_lock_calls: list[dict[str, Any]] = []
+        self.dependency_allowlist_example_calls: list[dict[str, Any]] = []
+
+    def lock_plugin_dependencies(
+        self,
+        plugin_id: str,
+        *,
+        output_path: str = '',
+        offline_dir: str = '',
+        dry_run: bool = False,
+        overwrite: bool = False,
+    ) -> dict[str, Any]:
+        """
+        返回依赖锁文件测试结果。
+
+        :param plugin_id: 插件清单中的唯一标识
+        :param output_path: 写入命令结果的目标路径
+        :param offline_dir: 保存离线依赖包的目录
+        :param dry_run: 是否只预览操作结果
+        :param overwrite: 是否允许替换已有文件
+        :return: 依赖锁文件测试结果
+        """
+        self.dependency_lock_calls.append(
+            {
+                'plugin_id': plugin_id,
+                'output_path': output_path,
+                'offline_dir': offline_dir,
+                'dry_run': dry_run,
+                'overwrite': overwrite,
+            }
+        )
+        return {
+            'ok': True,
+            'message': '插件依赖锁文件模板生成完成',
+            'pluginId': plugin_id,
+            'outputFile': output_path,
+            'offlineDir': offline_dir,
+            'dryRun': dry_run,
+            'overwrite': overwrite,
+        }
+
+    def generate_plugin_dependency_allowlist_example(
+        self,
+        *,
+        output_path: str = '',
+        dry_run: bool = False,
+        overwrite: bool = False,
+    ) -> dict[str, Any]:
+        """
+        返回允许列表示例测试结果。
+
+        :param output_path: 写入命令结果的目标路径
+        :param dry_run: 是否只预览操作结果
+        :param overwrite: 是否允许替换已有文件
+        :return: 允许列表示例测试结果
+        """
+        self.dependency_allowlist_example_calls.append(
+            {
+                'output_path': output_path,
+                'dry_run': dry_run,
+                'overwrite': overwrite,
+            }
+        )
+        return {
+            'ok': True,
+            'message': '插件依赖允许列表示例生成完成',
+            'outputFile': output_path,
+            'dryRun': dry_run,
+            'overwrite': overwrite,
+        }
+
+
+def test_list_plugins_uses_database_state_aware_query() -> None:
+    """校验插件列表 CLI 使用合并数据库状态的查询入口。"""
+    execution_service = FakeExecutionService()
+    plugin_runtime = FakePluginRuntime()
+    controller = PluginCommandController(
+        context_factory=FakeContextFactory(),
+        execution_service=execution_service,
+        plugin_runtime=plugin_runtime,
+    )
+
+    controller.list_plugins('dev', 'json')
+
+    assert plugin_runtime.recorded_core.list_with_state_called is True
+    assert execution_service.completed_payload is not None
+    assert execution_service.completed_payload['plugins'][0]['runtimeEnabled'] is True
+    assert 'enabled' not in execution_service.completed_payload['plugins'][0]
+    assert execution_service.completed_payload['plugins'][0]['status'] == 'installed'
+
+
+def test_install_plugin_uses_failure_exit_code_when_payload_is_not_ok() -> None:
+    """校验插件安装失败时 CLI 使用失败退出码。"""
+    execution_service = FakeExecutionService()
+    controller = PluginCommandController(
+        context_factory=FakeContextFactory(),
+        execution_service=execution_service,
+        plugin_runtime=FakePluginRuntime(),
+    )
+
+    controller.install_plugin('demo', 'dev', 'text', allow_prod=False, yes=True, dry_run=False)
+
+    assert execution_service.completed_payload is not None
+    assert execution_service.completed_payload['ok'] is False
+    assert execution_service.default_exit_code == DEPENDENCY_ERROR
+
+
+def test_check_plugin_uses_failure_exit_code_when_payload_has_no_ok() -> None:
+    """校验插件检查结果缺失 ok 时 CLI 使用失败退出码。"""
+    execution_service = FakeExecutionService()
+    controller = PluginCommandController(
+        context_factory=FakeContextFactory(),
+        execution_service=execution_service,
+        plugin_runtime=FakePluginRuntime(),
+    )
+
+    controller.check_plugin('demo', 'dev', 'text')
+
+    assert execution_service.completed_payload is not None
+    assert 'ok' not in execution_service.completed_payload
+    assert execution_service.default_exit_code == DEPENDENCY_ERROR
+
+
+def test_plugin_config_set_uses_failure_exit_code_when_payload_is_not_ok() -> None:
+    """校验插件配置更新失败时 CLI 使用失败退出码。"""
+    execution_service = FakeExecutionService()
+    controller = PluginCommandController(
+        context_factory=FakeContextFactory(),
+        execution_service=execution_service,
+        plugin_runtime=FakePluginRuntime(),
+    )
+
+    controller.plugin_config(
+        'demo',
+        'set',
+        ['provider="openai"', 'options={"limits":[3,null],"enabled":true}'],
+        'dev',
+        'text',
+        allow_prod=False,
+        yes=True,
+    )
+
+    assert execution_service.completed_payload is not None
+    assert execution_service.completed_payload['ok'] is False
+    assert execution_service.completed_payload['values'] == {
+        'provider': 'openai',
+        'options': {'limits': [3, None], 'enabled': True},
+    }
+    assert execution_service.default_exit_code == DEPENDENCY_ERROR
+
+
+def test_plugin_config_set_argument_error_uses_structured_payload() -> None:
+    """校验插件配置参数格式错误时 CLI 走统一 payload 输出。"""
+    execution_service = FakeExecutionService()
+    plugin_runtime = FakePluginRuntime()
+    controller = PluginCommandController(
+        context_factory=FakeContextFactory(),
+        execution_service=execution_service,
+        plugin_runtime=plugin_runtime,
+    )
+
+    controller.plugin_config(
+        'demo',
+        'set',
+        ['badpair'],
+        'dev',
+        'text',
+        allow_prod=False,
+        yes=True,
+    )
+
+    assert plugin_runtime.recorded_core.config_set_calls == []
+    assert execution_service.completed_payload is not None
+    assert execution_service.completed_payload['ok'] is False
+    assert execution_service.completed_payload['message'] == '配置参数必须使用 key=value 格式：badpair'
+    assert execution_service.default_exit_code == ARGUMENT_ERROR
+
+
+def test_plugin_payload_with_error_uses_runtime_error_exit_code() -> None:
+    """校验带 error 的插件运行时异常负载由 CLI 映射为运行时错误退出码。"""
+    payload = {'ok': False, 'message': '插件配置导入失败', 'error': 'database unavailable'}
+
+    exit_code = PluginCommandController._resolve_plugin_exit_code(
+        payload,
+        success_exit_code=0,
+        failure_exit_code=DEPENDENCY_ERROR,
+    )
+
+    assert exit_code == RUNTIME_ERROR
+
+
+def test_install_plugin_dependencies_passes_policy_config_to_runtime() -> None:
+    """校验 CLI install-deps 将策略参数收口后传给运行时。"""
+    execution_service = FakeExecutionService()
+    plugin_runtime = FakePluginRuntime()
+    controller = PluginCommandController(
+        context_factory=FakeContextFactory(),
+        execution_service=execution_service,
+        plugin_runtime=plugin_runtime,
+    )
+
+    controller.install_plugin_dependencies(
+        'demo',
+        'stage',
+        'text',
+        options=PluginDependencyInstallCommandOptions(
+            allow_prod=True,
+            yes=True,
+            dry_run=False,
+            policy_mode='locked',
+            allow_unlisted=True,
+            lockfile='plugins/demo/plugin.lock.yaml',
+            allowlist='config/plugin_dependency_allowlist.yaml',
+            offline_dir='artifacts/plugin-dependencies',
+            require_lockfile=True,
+        ),
+    )
+
+    assert execution_service.completed_payload is not None
+    policy_config = execution_service.completed_payload['policyConfig']
+    assert execution_service.completed_payload['confirmed'] is True
+    assert policy_config.mode == 'locked'
+    assert policy_config.env == 'stage'
+    assert policy_config.allow_prod is True
+    assert policy_config.allow_prod_install is True
+    assert policy_config.require_yes is True
+    assert policy_config.allow_unlisted is True
+    assert policy_config.require_allowlist is False
+    assert str(policy_config.lockfile_path) == 'plugins/demo/plugin.lock.yaml'
+    assert str(policy_config.allowlist_path) == 'config/plugin_dependency_allowlist.yaml'
+    assert str(policy_config.offline_dir) == 'artifacts/plugin-dependencies'
+    assert policy_config.require_lockfile is True
+    assert len(plugin_runtime.recorded_core.dependency_install_calls) == 1
+    assert callable(plugin_runtime.recorded_core.dependency_install_calls[0]['output_callback'])
+
+
+def test_install_plugin_dependencies_json_output_disables_live_progress() -> None:
+    """校验 JSON 输出不会注入依赖安装进度文本。"""
+    execution_service = FakeExecutionService()
+    plugin_runtime = FakePluginRuntime()
+    controller = PluginCommandController(
+        context_factory=FakeContextFactory(),
+        execution_service=execution_service,
+        plugin_runtime=plugin_runtime,
+    )
+
+    controller.install_plugin_dependencies(
+        'demo',
+        'dev',
+        'json',
+        options=PluginDependencyInstallCommandOptions(yes=True),
+    )
+
+    assert plugin_runtime.recorded_core.dependency_install_calls[0]['output_callback'] is None
+
+
+def test_dependency_install_output_callback_routes_stderr_separately(monkeypatch: Any) -> None:
+    """校验依赖安装实时输出保留 stdout 和 stderr 通道。"""
+    emitted: list[tuple[str, bool]] = []
+    monkeypatch.setattr(
+        'typer.echo',
+        lambda text, *, nl, err: emitted.append((text, err)),
+    )
+    ctx = CliContext(output='text')
+
+    output_callback = PluginCommandController._build_dependency_install_output_callback(ctx)
+
+    assert output_callback is not None
+    output_callback('status', '[1/1] 开始安装\n')
+    output_callback('stdout', 'downloading\n')
+    output_callback('stderr', 'warning\n')
+    assert emitted == [
+        ('[1/1] 开始安装\n', False),
+        ('downloading\n', False),
+        ('warning\n', True),
+    ]
+
+
+def test_install_plugin_dependencies_tty_confirm_previews_then_executes(
+    monkeypatch: Any,
+) -> None:
+    """校验 TTY 交互安装会先生成预览，确认后再执行真实安装。"""
+    execution_service = FakeExecutionService()
+    plugin_runtime = FakePluginRuntime()
+    controller = PluginCommandController(
+        context_factory=FakeContextFactory(),
+        execution_service=execution_service,
+        plugin_runtime=plugin_runtime,
+    )
+    monkeypatch.setattr(sys.stdin, 'isatty', lambda: True)
+    monkeypatch.setattr('typer.confirm', lambda *args, **kwargs: True)
+    emitted_lines: list[str] = []
+    monkeypatch.setattr('typer.echo', emitted_lines.append)
+
+    controller.install_plugin_dependencies(
+        'demo',
+        'dev',
+        'text',
+        options=PluginDependencyInstallCommandOptions(dry_run=False, yes=False),
+    )
+
+    assert [call['dry_run'] for call in plugin_runtime.recorded_core.dependency_install_calls] == [True, False]
+    assert [call['confirmed'] for call in plugin_runtime.recorded_core.dependency_install_calls] == [True, True]
+    assert emitted_lines
+    assert execution_service.completed_payload is not None
+    assert execution_service.completed_payload['dryRun'] is False
+    assert execution_service.completed_payload['confirmed'] is True
+
+
+def test_install_plugin_dependencies_tty_decline_does_not_execute_real_install(
+    monkeypatch: Any,
+) -> None:
+    """校验 TTY 交互拒绝后不会执行真实依赖安装。"""
+    execution_service = FakeExecutionService()
+    plugin_runtime = FakePluginRuntime()
+    controller = PluginCommandController(
+        context_factory=FakeContextFactory(),
+        execution_service=execution_service,
+        plugin_runtime=plugin_runtime,
+    )
+    monkeypatch.setattr(sys.stdin, 'isatty', lambda: True)
+    monkeypatch.setattr('typer.confirm', lambda *args, **kwargs: False)
+    monkeypatch.setattr('typer.echo', lambda _: None)
+
+    controller.install_plugin_dependencies(
+        'demo',
+        'dev',
+        'text',
+        options=PluginDependencyInstallCommandOptions(dry_run=False, yes=False),
+    )
+
+    assert [call['dry_run'] for call in plugin_runtime.recorded_core.dependency_install_calls] == [True]
+    assert execution_service.completed_payload is not None
+    assert execution_service.completed_payload['ok'] is False
+    assert execution_service.completed_payload['message'] == '已取消插件依赖安装'
+
+
+def test_install_plugin_dependencies_non_tty_without_yes_does_not_preview(
+    monkeypatch: Any,
+) -> None:
+    """校验非 TTY 未传 --yes 时不进入交互预览，交给策略返回确认阻断。"""
+    execution_service = FakeExecutionService()
+    plugin_runtime = FakePluginRuntime()
+    controller = PluginCommandController(
+        context_factory=FakeContextFactory(),
+        execution_service=execution_service,
+        plugin_runtime=plugin_runtime,
+    )
+    monkeypatch.setattr(sys.stdin, 'isatty', lambda: False)
+
+    controller.install_plugin_dependencies(
+        'demo',
+        'dev',
+        'text',
+        options=PluginDependencyInstallCommandOptions(dry_run=False, yes=False),
+    )
+
+    assert [call['dry_run'] for call in plugin_runtime.recorded_core.dependency_install_calls] == [False]
+    assert plugin_runtime.recorded_core.dependency_install_calls[0]['confirmed'] is False
+
+
+def test_lock_plugin_dependencies_passes_options_to_runtime() -> None:
+    """校验 CLI lock-deps 将锁文件参数收口后传给运行时。"""
+    execution_service = FakeExecutionService()
+    plugin_runtime = FakePluginRuntime()
+    controller = PluginCommandController(
+        context_factory=FakeContextFactory(),
+        execution_service=execution_service,
+        plugin_runtime=plugin_runtime,
+    )
+
+    controller.lock_plugin_dependencies(
+        'demo',
+        'dev',
+        'text',
+        options=PluginDependencyLockCommandOptions(
+            output_path='plugins/demo/plugin.lock.yaml',
+            offline_dir='artifacts/plugin-dependencies',
+            dry_run=True,
+            overwrite=True,
+        ),
+    )
+
+    assert execution_service.completed_payload is not None
+    assert execution_service.completed_payload['dryRun'] is True
+    assert execution_service.completed_payload['overwrite'] is True
+    assert plugin_runtime.dependency_lock_calls == [
+        {
+            'plugin_id': 'demo',
+            'output_path': 'plugins/demo/plugin.lock.yaml',
+            'offline_dir': 'artifacts/plugin-dependencies',
+            'dry_run': True,
+            'overwrite': True,
+        }
+    ]
+
+
+def test_generate_plugin_dependency_allowlist_example_passes_options_to_runtime() -> None:
+    """校验 CLI allowlist-example 将参数收口后传给运行时。"""
+    execution_service = FakeExecutionService()
+    plugin_runtime = FakePluginRuntime()
+    controller = PluginCommandController(
+        context_factory=FakeContextFactory(),
+        execution_service=execution_service,
+        plugin_runtime=plugin_runtime,
+    )
+
+    controller.generate_plugin_dependency_allowlist_example(
+        'dev',
+        'text',
+        options=PluginDependencyAllowlistExampleCommandOptions(
+            output_path='config/plugin_dependency_allowlist.yaml',
+            dry_run=True,
+            overwrite=True,
+        ),
+    )
+
+    assert execution_service.completed_payload is not None
+    assert execution_service.completed_payload['dryRun'] is True
+    assert execution_service.completed_payload['overwrite'] is True
+    assert plugin_runtime.dependency_allowlist_example_calls == [
+        {
+            'output_path': 'config/plugin_dependency_allowlist.yaml',
+            'dry_run': True,
+            'overwrite': True,
+        }
+    ]

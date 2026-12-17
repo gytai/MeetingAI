@@ -1,0 +1,53 @@
+{% macro control(column, query=False) -%}
+{% set comment = column.column_comment.split('（')[0] %}
+{% if column.python_type.startswith('dict') or column.python_type.startswith('list') %}
+<Input.TextArea autoSize placeholder={t('{{ i18nFieldKey(column, "input") }}')} />
+{% elif column.python_type == 'bool' %}
+<Radio.Group options={[{ value: true, label: t('common:yes') }, { value: false, label: t('common:no') }]} />
+{% elif column.time_kind == 'instant' %}
+<BusinessDateTimePicker label={ t('{{ i18nFieldKey(column) }}') } />
+{% elif column.time_kind == 'date' %}
+<Input type="date" />
+{% elif column.time_kind == 'time' %}
+<Input type="time" step="0.001" />
+{% elif column.html_type == 'textarea' %}
+<Input.TextArea rows={3} placeholder={t('{{ i18nFieldKey(column, "input") }}')} />
+{% elif column.html_type == 'editor' and not query %}
+<Editor />
+{% elif column.html_type == 'imageUpload' and not query %}
+<ImageUpload />
+{% elif column.html_type == 'fileUpload' and not query %}
+<FileUpload />
+{% elif column.dict_type and column.html_type in ['select', 'radio', 'checkbox'] %}
+{% if column.html_type == 'checkbox' and not query %}
+<Checkbox.Group options={dicts[{{ column.dict_type | tojson }}] || []} />
+{% elif column.html_type == 'radio' and not query %}
+<Radio.Group options={(dicts[{{ column.dict_type | tojson }}] || []){% if column.python_type == 'int' %}.map(option => ({ ...option, value: Number(option.value) })){% endif %}} />
+{% else %}
+<Select placeholder={ t('{{ i18nFieldKey(column, "select") }}') } allowClear options={(dicts[{{ column.dict_type | tojson }}] || []){% if column.python_type == 'int' %}.map(option => ({ ...option, value: Number(option.value) })){% endif %}} className="w100" />
+{% endif %}
+{% elif column.python_type in ['int', 'float', 'Decimal'] %}
+<InputNumber placeholder={ t('{{ i18nFieldKey(column, "input") }}') } className="w100" {% if column.python_type == 'Decimal' %}stringMode{% endif %} />
+{% else %}
+<Input placeholder={ t('{{ i18nFieldKey(column, "input") }}') } allowClear />
+{% endif %}
+{%- endmacro %}
+{% macro display(column, value='value') -%}
+{% if column.python_type.startswith('dict') or column.python_type.startswith('list') %}
+{{ value }} == null ? '-' : JSON.stringify({{ value }})
+{% elif column.python_type == 'bool' %}
+{{ value }} == null ? '-' : t({{ value }} ? 'common:yes' : 'common:no')
+{% elif column.dict_type %}
+<DictTag options={dicts[{{ column.dict_type | tojson }}] || []} value={ {{  value  }} } />
+{% elif column.time_kind == 'instant' %}
+formatBusinessTime({{ value }})
+{% elif column.html_type == 'imageUpload' %}
+<ImagePreview src={ {{ value }} ?? undefined } />
+{% elif column.html_type == 'fileUpload' %}
+<FileUpload value={ {{  value  }} } disabled />
+{% elif column.html_type == 'editor' %}
+<div dangerouslySetInnerHTML={ { __html: DOMPurify.sanitize({{ value }} || '') } } />
+{% else %}
+{{ value }} ?? '-'
+{% endif %}
+{%- endmacro %}

@@ -1,0 +1,285 @@
+{% set pk_field = pkColumn.python_field | camel_to_snake %}
+{% set pkParentheseIndex = pkColumn.column_comment.find("（") %}
+{% set pk_field_comment = pkColumn.column_comment[:pkParentheseIndex] if pkParentheseIndex != -1 else pkColumn.column_comment %}
+{% set add_exclude_fields = namespace(fields=[]) %}
+{% if table.sub %}
+{% set add_exclude_fields.fields = add_exclude_fields.fields + [subclassName ~ '_list'] %}
+{% endif %}
+{% for column in columns %}
+{% if column.column_name in ["create_time", "update_time"] %}
+{% set add_exclude_fields.fields = add_exclude_fields.fields + [column.python_field | camel_to_snake] %}
+{% elif not column.insert and column.column_name not in column_not_add_show + column_not_edit_show %}
+{% set add_exclude_fields.fields = add_exclude_fields.fields + [column.python_field | camel_to_snake] %}
+{% endif %}
+{% endfor %}
+{% set edit_audit_fields = namespace(fields=[]) %}
+{% for column in columns %}
+{% if column.column_name in ["create_time", "update_time"] %}
+{% set edit_audit_fields.fields = edit_audit_fields.fields + [column.python_field | camel_to_snake] %}
+{% endif %}
+{% endfor %}
+{% set sub_edit_audit_fields = namespace(fields=[]) %}
+{% if table.sub %}
+{% for column in subTable.columns %}
+{% if column.column_name in ["create_time", "update_time"] %}
+{% set sub_edit_audit_fields.fields = sub_edit_audit_fields.fields + [column.python_field | camel_to_snake] %}
+{% endif %}
+{% endfor %}
+{% endif %}
+{% set has_datetime_range = namespace(value=False) %}
+{% for column in columns %}
+{% if column.query and column.time_kind == "instant" and column.query_type == "BETWEEN" %}
+{% set has_datetime_range.value = True %}
+{% endif %}
+{% endfor %}
+from typing import Any
+
+{% set filters = namespace(used=false, pg_json=[]) %}
+{% for column in columns if column.unique or (column.query and (column.query_type in ['EQ', 'NE', 'GT', 'GTE', 'LT', 'LTE', 'LIKE'] or (column.time_kind and column.query_type == 'BETWEEN'))) %}
+{% set filters.used = true %}
+{% if dbType == 'postgresql' and column.column_type | trim | lower == 'json' and (column.unique or column.query_type in ['EQ', 'NE']) %}
+{% set filters.pg_json = filters.pg_json + [column.column_name] %}
+{% endif %}
+{% endfor %}
+{% macro equality_column(column) -%}
+{%- set field = ClassName ~ '.' ~ (column.python_field | camel_to_snake) -%}
+{{- 'cast(' ~ field ~ ', JSONB)' if column.column_name in filters.pg_json else field -}}
+{%- endmacro %}
+from sqlalchemy import {% if filters.pg_json %}cast, {% endif %}delete, select, {% if filters.used %}true, {% endif %}update
+{% if filters.pg_json %}
+from sqlalchemy.dialects.postgresql import JSONB
+{% endif %}
+from sqlalchemy.ext.asyncio import AsyncSession
+{% if table.sub %}
+from sqlalchemy.orm import selectinload
+{% endif %}
+
+{% set project_imports %}
+from common.vo import PageModel
+{% if table.sub %}
+from {{ packageName }}.entity.do.{{ businessName }}_do import {{ [ClassName, subClassName] | sort | join(', ') }}
+from {{ packageName }}.entity.vo.{{ businessName }}_vo import {{ [BusinessName ~ 'Key', BusinessName ~ 'Model', BusinessName ~ 'PageQueryModel', (subTable.business_name | capitalize) ~ 'Model'] | sort | join(', ') }}
+{% else %}
+from {{ packageName }}.entity.do.{{ businessName }}_do import {{ ClassName }}
+from {{ packageName }}.entity.vo.{{ businessName }}_vo import {{ BusinessName }}Key, {{ BusinessName }}Model, {{ BusinessName }}PageQueryModel
+{% endif %}
+from utils.page_util import PageUtil
+{% if has_datetime_range.value %}
+from utils.time_util import TimezoneUtil
+{% endif %}
+{% endset %}
+{{ project_imports.strip().splitlines() | sort | join("\n") }}
+
+
+class {{ BusinessName }}Dao:
+    """{{ functionName }}模块数据库操作层。"""
+
+    @classmethod
+    async def get_{{ businessName }}_detail_by_id(cls, db: AsyncSession, {{ pk_field }}: {{ BusinessName }}Key) -> {{ ClassName }} | None:
+        """
+        根据{{ pk_field_comment }}获取{{ functionName }}详细信息。
+
+        :param db: orm对象
+        :param {{ pk_field }}: 待查询的主键（{{ pk_field_comment }}）
+        :return: {{ functionName }}信息对象
+        """
+        {{ businessName }}_info = (
+            (
+                await db.execute(
+                    {% if table.sub %}
+                    select({{ ClassName }})
+                    .options(selectinload({{ ClassName }}.{{ subclassName }}_list))
+                    {% else %}
+                    select({{ ClassName }})
+                    {% endif %}
+                    .where(
+                        {{ ClassName }}.{{ pk_field }} == {{ pk_field }}
+                    )
+                )
+            )
+            .scalars()
+            .first()
+        )
+
+        return {{ businessName }}_info
+
+    @classmethod
+    async def get_{{ businessName }}_detail_by_info(cls, db: AsyncSession, {{ businessName }}: {{ BusinessName }}Model) -> {{ ClassName }} | None:
+        """
+        根据{{ functionName }}参数获取{{ functionName }}信息。
+
+        :param db: orm对象
+        :param {{ businessName }}: {{ functionName }}参数对象
+        :return: {{ functionName }}信息对象
+        """
+        {{ businessName }}_info = (
+            (
+                await db.execute(
+                    select({{ ClassName }}).where(
+                        {% for column in columns %}
+                        {% if column.unique %}
+                        {{ equality_column(column) }} == {{ businessName }}.{{ column.python_field | camel_to_snake }} if {{ businessName }}.{{ column.python_field | camel_to_snake }}{% if column.column_name in filters.pg_json %} is not None{% endif %} else true(),
+                        {% endif %}
+                        {% endfor %}
+                    )
+                )
+            )
+            .scalars()
+            .first()
+        )
+
+        return {{ businessName }}_info
+
+    @classmethod
+    async def get_{{ businessName }}_list(
+        cls, db: AsyncSession, query_object: {{ BusinessName }}PageQueryModel, is_page: bool = False
+    ) -> PageModel[dict[str, Any]] | list[dict[str, Any]]:
+        """
+        根据查询参数获取{{ functionName }}列表信息。
+
+        :param db: orm对象
+        :param query_object: 查询参数对象
+        :param is_page: 是否开启分页
+        :return: {{ functionName }}列表信息对象
+        """
+        {% for column in columns %}
+        {% if column.query and column.time_kind == "instant" and column.query_type == "BETWEEN" %}
+        {{ column.python_field | camel_to_snake }}_range = TimezoneUtil.local_date_strings_to_utc(
+            query_object.begin_{{ column.python_field | camel_to_snake }}, query_object.end_{{ column.python_field | camel_to_snake }},
+            timezone_name=TimezoneUtil.get_request_timezone(),
+        )
+        {% endif %}
+        {% endfor %}
+        query = (
+            {% if table.sub %}
+            select({{ ClassName }})
+            .options(selectinload({{ ClassName }}.{{ subclassName }}_list))
+            {% else %}
+            select({{ ClassName }})
+            {% endif %}
+            .where(
+                {% for column in columns %}
+                {% set field = column.python_field | camel_to_snake %}
+                {% set query_guard = 'query_object.' ~ field ~ (' is not None' if column.python_type in ('bool', 'int', 'float', 'Decimal', 'timedelta') or column.python_type.startswith(('dict', 'list')) else '') %}
+                {% if column.query %}
+                {% if column.query_type == "EQ" %}
+                {{ equality_column(column) }} == query_object.{{ field }} if {{ query_guard }} else true(),
+                {% elif column.query_type == "NE" %}
+                {{ equality_column(column) }} != query_object.{{ field }} if {{ query_guard }} else true(),
+                {% elif column.query_type == "GT" %}
+                {{ ClassName }}.{{ field }} > query_object.{{ field }} if {{ query_guard }} else true(),
+                {% elif column.query_type == "GTE" %}
+                {{ ClassName }}.{{ field }} >= query_object.{{ field }} if {{ query_guard }} else true(),
+                {% elif column.query_type == "LT" %}
+                {{ ClassName }}.{{ field }} < query_object.{{ field }} if {{ query_guard }} else true(),
+                {% elif column.query_type == "LTE" %}
+                {{ ClassName }}.{{ field }} <= query_object.{{ field }} if {{ query_guard }} else true(),
+                {% elif column.query_type == "LIKE" %}
+                {{ ClassName }}.{{ field }}.like(f'%{% raw %}{{% endraw %}query_object.{{ field }}{% raw %}}{% endraw %}%') if {{ query_guard }} else true(),
+                {% elif column.time_kind in ['date', 'time'] and column.query_type == "BETWEEN" %}
+                {{ ClassName }}.{{ field }} >= query_object.begin_{{ column.python_field | camel_to_snake }} if query_object.begin_{{ column.python_field | camel_to_snake }} is not None else true(),
+                {{ ClassName }}.{{ field }} <= query_object.end_{{ column.python_field | camel_to_snake }} if query_object.end_{{ column.python_field | camel_to_snake }} is not None else true(),
+                {% elif column.time_kind == "instant" and column.query_type == "BETWEEN" %}
+                {{ ClassName }}.{{ field }} >= {{ column.python_field | camel_to_snake }}_range[0] if {{ column.python_field | camel_to_snake }}_range and {{ column.python_field | camel_to_snake }}_range[0] is not None else true(),
+                {{ ClassName }}.{{ field }} < {{ column.python_field | camel_to_snake }}_range[1] if {{ column.python_field | camel_to_snake }}_range and {{ column.python_field | camel_to_snake }}_range[1] is not None else true(),
+                {% endif %}
+                {% endif %}
+                {% endfor %}
+            )
+            .order_by({{ ClassName }}.{{ pk_field }})
+        )
+        {{ businessName }}_list: PageModel[dict[str, Any]] | list[dict[str, Any]] = await PageUtil.paginate(
+            db, query, query_object.page_num, query_object.page_size, is_page
+        )
+
+        return {{ businessName }}_list
+
+    @classmethod
+    async def add_{{ businessName }}_dao(cls, db: AsyncSession, {{ businessName }}: {{ BusinessName }}Model) -> {{ ClassName }}:
+        """
+        新增{{ functionName }}数据库操作。
+
+        :param db: orm对象
+        :param {{ businessName }}: {{ functionName }}对象
+        :return: 新增的{{ functionName }}记录
+        """
+        db_{{ businessName }} = {{ ClassName }}(**{{ businessName }}.model_dump({% if add_exclude_fields.fields %}exclude={{ '{' }}{{ add_exclude_fields.fields | map('python_literal') | join(', ') }}{{ '}' }}{% endif %}))
+        db.add(db_{{ businessName }})
+        await db.flush()
+
+        return db_{{ businessName }}
+
+    @classmethod
+    async def edit_{{ businessName }}_dao(cls, db: AsyncSession, {{ businessName }}: dict[str, Any]) -> None:
+        """
+        编辑{{ functionName }}数据库操作。
+
+        :param db: orm对象
+        :param {{ businessName }}: 需要更新的{{ functionName }}字典
+        """
+        {% if edit_audit_fields.fields %}
+        safe_{{ businessName }} = {
+            key: value
+            for key, value in {{ businessName }}.items()
+            if key not in {{ "{" }}{{ edit_audit_fields.fields | map('python_literal') | join(', ') }}{{ "}" }}
+        }
+        await db.execute(update({{ ClassName }}), [safe_{{ businessName }}])
+        {% else %}
+        await db.execute(update({{ ClassName }}), [{{ businessName }}])
+        {% endif %}
+
+    @classmethod
+    async def delete_{{ businessName }}_dao(cls, db: AsyncSession, {{ businessName }}: {{ BusinessName }}Model) -> None:
+        """
+        删除{{ functionName }}数据库操作。
+
+        :param db: orm对象
+        :param {{ businessName }}: {{ functionName }}对象
+        """
+        await db.execute(delete({{ ClassName }}).where({{ ClassName }}.{{ pk_field }}.in_([{{ businessName }}.{{ pk_field }}])))
+
+    {% if table.sub %}
+    @classmethod
+    async def add_{{ subTable.business_name }}_dao(cls, db: AsyncSession, {{ subTable.business_name }}: {{ subTable.business_name | capitalize }}Model) -> {{ subClassName }}:
+        """
+        新增{{ subTable.function_name }}数据库操作。
+
+        :param db: orm对象
+        :param {{ subTable.business_name }}: {{ subTable.function_name }}对象
+        :return: 新增的{{ subTable.function_name }}记录
+        """
+        db_{{ subTable.business_name }} = {{ subClassName }}(**{{ subTable.business_name }}.model_dump({% if sub_edit_audit_fields.fields %}exclude={{ '{' }}{{ sub_edit_audit_fields.fields | map('python_literal') | join(', ') }}{{ '}' }}{% endif %}))
+        db.add(db_{{ subTable.business_name }})
+        await db.flush()
+
+        return db_{{ subTable.business_name }}
+
+    @classmethod
+    async def edit_{{ subTable.business_name }}_dao(cls, db: AsyncSession, {{ subTable.business_name }}: dict[str, Any]) -> None:
+        """
+        编辑{{ subTable.function_name }}数据库操作。
+
+        :param db: orm对象
+        :param {{ subTable.business_name }}: 需要更新的{{ subTable.function_name }}字典
+        """
+        {% if sub_edit_audit_fields.fields %}
+        safe_{{ subTable.business_name }} = {
+            key: value
+            for key, value in {{ subTable.business_name }}.items()
+            if key not in {{ "{" }}{{ sub_edit_audit_fields.fields | map('python_literal') | join(', ') }}{{ "}" }}
+        }
+        await db.execute(update({{ subClassName }}), [safe_{{ subTable.business_name }}])
+        {% else %}
+        await db.execute(update({{ subClassName }}), [{{ subTable.business_name }}])
+        {% endif %}
+
+    @classmethod
+    async def delete_{{ subTable.business_name }}_dao(cls, db: AsyncSession, {{ subTable.business_name }}: {{ subTable.business_name | capitalize }}Model) -> None:
+        """
+        删除{{ subTable.function_name }}数据库操作。
+
+        :param db: orm对象
+        :param {{ subTable.business_name }}: {{ subTable.function_name }}对象
+        """
+        await db.execute(delete({{ subClassName }}).where({{ subClassName }}.{{ subTable.pk_column.python_field | camel_to_snake }}.in_([{{ subTable.business_name }}.{{ subTable.pk_column.python_field | camel_to_snake }}])))
+    {% endif %}

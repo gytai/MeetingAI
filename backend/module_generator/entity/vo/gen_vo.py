@@ -1,0 +1,350 @@
+from typing import Literal, Optional
+
+from pydantic import ConfigDict, Field, model_validator
+from pydantic_validation_decorator import NotBlank
+
+from common.constant import GenConstant
+from common.mixin import DateRangeQueryMixin
+from common.types import ApiUtcDateTime
+from common.vo import CamelModel
+from i18n.message import I18nMessage
+from utils.string_util import StringUtil
+
+
+class GenTableBaseModel(CamelModel):
+    """代码生成业务表对应pydantic模型。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    table_id: int | None = Field(default=None, description='编号')
+    table_name: str | None = Field(default=None, description='表名称')
+    table_comment: str | None = Field(default=None, description='表描述')
+    data_source_name: str | None = Field(default=None, description='目标数据源名称')
+    sub_table_name: str | None = Field(default=None, description='关联子表的表名')
+    sub_table_fk_name: str | None = Field(default=None, description='子表关联的外键名')
+    class_name: str | None = Field(default=None, description='实体类名称')
+    tpl_category: str | None = Field(default=None, description='使用的模板（crud单表操作 tree树表操作）')
+    tpl_web_type: str | None = Field(default=None, description='前端模板类型（element-ui、element-plus、react-antd）')
+    package_name: str | None = Field(default=None, description='生成包路径')
+    module_name: str | None = Field(default=None, description='生成模块名')
+    business_name: str | None = Field(default=None, description='生成业务名')
+    function_name: str | None = Field(default=None, description='生成功能名')
+    function_author: str | None = Field(default=None, description='生成功能作者')
+    form_col_num: Literal[1, 2, 3] = Field(default=1, description='表单布局（单列 双列 三列）')
+    gen_type: Literal['0', '1'] | None = Field(default=None, description='生成代码方式（0zip压缩包 1自定义路径）')
+    gen_path: str | None = Field(default=None, description='生成路径（不填默认项目路径）')
+    options: str | None = Field(default=None, description='其它生成选项')
+    create_by: str | None = Field(default=None, description='创建者')
+    create_time: ApiUtcDateTime | None = Field(default=None, description='创建时间')
+    update_by: str | None = Field(default=None, description='更新者')
+    update_time: ApiUtcDateTime | None = Field(default=None, description='更新时间')
+    remark: str | None = Field(default=None, description='备注')
+
+    @NotBlank(field_name='table_name', message=I18nMessage('表名称不能为空', msg_key='validation.tableNameRequired'))
+    def get_table_name(self) -> str | None:
+        """
+        校验并返回表名称。
+
+        :return: 表名称
+        """
+        return self.table_name
+
+    @NotBlank(
+        field_name='table_comment', message=I18nMessage('表描述不能为空', msg_key='validation.tableCommentRequired')
+    )
+    def get_table_comment(self) -> str | None:
+        """
+        校验并返回表描述。
+
+        :return: 表描述
+        """
+        return self.table_comment
+
+    @NotBlank(
+        field_name='class_name', message=I18nMessage('实体类名称不能为空', msg_key='validation.classNameRequired')
+    )
+    def get_class_name(self) -> str | None:
+        """
+        校验并返回实体类名称。
+
+        :return: 实体类名称
+        """
+        return self.class_name
+
+    @NotBlank(
+        field_name='package_name', message=I18nMessage('生成包路径不能为空', msg_key='validation.packageNameRequired')
+    )
+    def get_package_name(self) -> str | None:
+        """
+        校验并返回生成包路径。
+
+        :return: 生成包路径
+        """
+        return self.package_name
+
+    @NotBlank(
+        field_name='module_name', message=I18nMessage('生成模块名不能为空', msg_key='validation.moduleNameRequired')
+    )
+    def get_module_name(self) -> str | None:
+        """
+        校验并返回生成模块名。
+
+        :return: 生成模块名
+        """
+        return self.module_name
+
+    @NotBlank(
+        field_name='business_name', message=I18nMessage('生成业务名不能为空', msg_key='validation.businessNameRequired')
+    )
+    def get_business_name(self) -> str | None:
+        """
+        校验并返回生成业务名。
+
+        :return: 生成业务名
+        """
+        return self.business_name
+
+    @NotBlank(
+        field_name='function_name', message=I18nMessage('生成功能名不能为空', msg_key='validation.functionNameRequired')
+    )
+    def get_function_name(self) -> str | None:
+        """
+        校验并返回生成功能名。
+
+        :return: 生成功能名
+        """
+        return self.function_name
+
+    @NotBlank(
+        field_name='function_author', message=I18nMessage('生成功能作者不能为空', msg_key='validation.authorRequired')
+    )
+    def get_function_author(self) -> str | None:
+        """
+        校验并返回生成功能作者。
+
+        :return: 生成功能作者
+        """
+        return self.function_author
+
+    def validate_fields(self) -> None:
+        """校验代码生成所需的表名、模型命名、包名和作者等字段。"""
+        self.get_table_name()
+        self.get_table_comment()
+        self.get_class_name()
+        self.get_package_name()
+        self.get_module_name()
+        self.get_business_name()
+        self.get_function_name()
+        self.get_function_author()
+
+
+class GenTableRowModel(GenTableBaseModel):
+    """代码生成业务表行数据模型。"""
+
+    columns: list['GenTableColumnBaseModel'] | None = Field(default=None, description='表列信息')
+
+
+class GenTableDbRowModel(CamelModel):
+    """代码生成业务表数据库行数据模型。"""
+
+    table_name: str | None = Field(default=None, description='表名称')
+    table_comment: str | None = Field(default=None, description='表描述')
+    create_time: ApiUtcDateTime | None = Field(default=None, description='创建时间')
+    update_time: ApiUtcDateTime | None = Field(default=None, description='更新时间')
+
+
+class GenDataSourceModel(CamelModel):
+    """代码生成数据源选项模型。"""
+
+    name: str = Field(description='数据源名称')
+    db_type: str = Field(description='数据库类型')
+    is_default: bool = Field(default=False, description='是否为默认数据源')
+
+
+class GenTableModel(GenTableBaseModel):
+    """代码生成业务表模型。"""
+
+    pk_column: Optional['GenTableColumnModel'] = Field(default=None, description='主键信息')
+    sub_table: Optional['GenTableModel'] = Field(default=None, description='子表信息')
+    columns: list['GenTableColumnModel'] | None = Field(default=None, description='表列信息')
+    tree_code: str | None = Field(default=None, description='树编码字段')
+    tree_parent_code: str | None = Field(default=None, description='树父编码字段')
+    tree_name: str | None = Field(default=None, description='树名称字段')
+    parent_menu_id: int | None = Field(default=None, description='上级菜单ID字段')
+    parent_menu_name: str | None = Field(default=None, description='上级菜单名称字段')
+    view: bool = Field(default=False, description='是否生成详情页')
+    sub: bool | None = Field(default=None, description='是否为子表')
+    tree: bool | None = Field(default=None, description='是否为树表')
+    crud: bool | None = Field(default=None, description='是否为单表')
+
+    @model_validator(mode='after')
+    def check_some_is(self) -> 'GenTableModel':
+        """
+        按模板类别补全生成表的主子表和树表标志。
+
+        :return: 当前实例
+        """
+        self.sub = bool(self.tpl_category and self.tpl_category == GenConstant.TPL_SUB)
+        self.tree = bool(self.tpl_category and self.tpl_category == GenConstant.TPL_TREE)
+        self.crud = bool(self.tpl_category and self.tpl_category == GenConstant.TPL_CRUD)
+        return self
+
+
+class EditGenTableModel(GenTableModel):
+    """修改代码生成业务表模型。"""
+
+    params: Optional['GenTableParamsModel'] = Field(default=None, description='业务表参数')
+
+
+class GenTableParamsModel(CamelModel):
+    """代码生成业务表参数模型。"""
+
+    tree_code: str | None = Field(default=None, description='树编码字段')
+    tree_parent_code: str | None = Field(default=None, description='树父编码字段')
+    tree_name: str | None = Field(default=None, description='树名称字段')
+    parent_menu_id: int | None = Field(default=None, description='上级菜单ID字段')
+    gen_view: bool = Field(default=False, description='是否生成详情页')
+    i18n_source_locale: str | None = Field(
+        default=None, alias='i18nSourceLocale', description='与目标应用一致的基准语言'
+    )
+    i18n_locales: list[str] | None = Field(default=None, alias='i18nLocales', description='本次生成的目标语言列表')
+    i18n_translations: dict[str, dict[str, str]] | None = Field(
+        default=None, alias='i18nTranslations', description='按稳定模块路径提供的译文'
+    )
+
+
+class GenTableQueryModel(DateRangeQueryMixin, GenTableBaseModel):
+    """代码生成业务表不分页查询模型。"""
+
+    begin_time: str | None = Field(default=None, description='开始时间')
+    end_time: str | None = Field(default=None, description='结束时间')
+
+
+class GenTablePageQueryModel(GenTableQueryModel):
+    """代码生成业务表分页查询模型。"""
+
+    page_num: int = Field(default=1, description='当前页码')
+    page_size: int = Field(default=10, description='每页记录数')
+
+
+class GenTableDetailModel(CamelModel):
+    """代码生成业务表详情模型。"""
+
+    info: GenTableModel | None = Field(default=None, description='业务表信息')
+    rows: list['GenTableColumnModel'] | None = Field(default=None, description='表列信息')
+    tables: list['GenTableModel'] | None = Field(default=None, description='所有业务表信息')
+
+
+class DeleteGenTableModel(CamelModel):
+    """删除代码生成业务表模型。"""
+
+    table_ids: str = Field(description='需要删除的代码生成业务表ID')
+
+
+class GenTableColumnBaseModel(CamelModel):
+    """代码生成业务表字段对应pydantic模型。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    column_id: int | None = Field(default=None, description='编号')
+    table_id: int | None = Field(default=None, description='归属表编号')
+    column_name: str | None = Field(default=None, description='列名称')
+    column_comment: str | None = Field(default=None, description='列描述')
+    column_type: str | None = Field(default=None, description='列类型')
+    python_type: str | None = Field(default=None, description='PYTHON类型')
+    python_field: str | None = Field(default=None, description='PYTHON字段名')
+    is_pk: str | None = Field(default=None, description='是否主键（1是）')
+    is_increment: str | None = Field(default=None, description='是否自增（1是）')
+    is_required: str | None = Field(default=None, description='是否必填（1是）')
+    is_unique: str | None = Field(default=None, description='是否唯一（1是）')
+    is_insert: str | None = Field(default=None, description='是否为插入字段（1是）')
+    is_edit: str | None = Field(default=None, description='是否编辑字段（1是）')
+    is_list: str | None = Field(default=None, description='是否列表字段（1是）')
+    is_query: str | None = Field(default=None, description='是否查询字段（1是）')
+    query_type: str | None = Field(default=None, description='查询方式（等于、不等于、大于、小于、范围）')
+    html_type: str | None = Field(
+        default=None, description='显示类型（文本框、文本域、下拉框、复选框、单选框、日期控件）'
+    )
+    dict_type: str | None = Field(default=None, description='字典类型')
+    sort: int | None = Field(default=None, description='排序')
+    create_by: str | None = Field(default=None, description='创建者')
+    create_time: ApiUtcDateTime | None = Field(default=None, description='创建时间')
+    update_by: str | None = Field(default=None, description='更新者')
+    update_time: ApiUtcDateTime | None = Field(default=None, description='更新时间')
+
+    @NotBlank(
+        field_name='python_field', message=I18nMessage('Python属性不能为空', msg_key='validation.pythonFieldRequired')
+    )
+    def get_python_field(self) -> str | None:
+        """
+        校验并返回PYTHON字段名。
+
+        :return: PYTHON字段名
+        """
+        return self.python_field
+
+    def validate_fields(self) -> None:
+        """校验PYTHON字段名。"""
+        self.get_python_field()
+
+
+class GenTableColumnModel(GenTableColumnBaseModel):
+    """代码生成业务表字段模型。"""
+
+    cap_python_field: str | None = Field(default=None, description='字段大写形式')
+    pk: bool | None = Field(default=None, description='是否主键')
+    increment: bool | None = Field(default=None, description='是否自增')
+    required: bool | None = Field(default=None, description='是否必填')
+    unique: bool | None = Field(default=None, description='是否唯一')
+    insert: bool | None = Field(default=None, description='是否为插入字段')
+    edit: bool | None = Field(default=None, description='是否编辑字段')
+    list: bool | None = Field(default=None, description='是否列表字段')
+    query: bool | None = Field(default=None, description='是否查询字段')
+    super_column: bool | None = Field(default=None, description='是否为基类字段')
+    usable_column: bool | None = Field(default=None, description='是否为基类字段白名单')
+    time_kind: str | None = Field(default=None, exclude=True, description='列表示的时间语义')
+    vo_type: str | None = Field(default=None, exclude=True, description='生成的 Pydantic 模型使用的字段类型')
+
+    @model_validator(mode='after')
+    def check_some_is(self) -> 'GenTableColumnModel':
+        """
+        根据数据库列配置计算生成模板使用的字段标志。
+
+        :return: 当前实例
+        """
+        self.cap_python_field = self.python_field[0].upper() + self.python_field[1:] if self.python_field else None
+        self.pk = self.is_pk == '1' if self.is_pk is not None else None
+        self.increment = bool(self.is_increment and self.is_increment == '1')
+        self.required = bool(self.is_required and self.is_required == '1')
+        self.unique = bool(self.is_unique and self.is_unique == '1')
+        self.insert = bool(self.is_insert and self.is_insert == '1')
+        self.edit = bool(self.is_edit and self.is_edit == '1')
+        self.list = bool(self.is_list and self.is_list == '1')
+        self.query = bool(self.is_query and self.is_query == '1')
+        self.super_column = bool(
+            StringUtil.equals_any_ignore_case(self.python_field, GenConstant.TREE_ENTITY + GenConstant.BASE_ENTITY)
+        )
+        self.usable_column = bool(
+            StringUtil.equals_any_ignore_case(self.python_field, ['parentId', 'orderNum', 'remark'])
+        )
+        return self
+
+
+class GenTableColumnQueryModel(DateRangeQueryMixin, GenTableColumnBaseModel):
+    """代码生成业务表字段不分页查询模型。"""
+
+    begin_time: str | None = Field(default=None, description='开始时间')
+    end_time: str | None = Field(default=None, description='结束时间')
+
+
+class GenTableColumnPageQueryModel(GenTableColumnQueryModel):
+    """代码生成业务表字段分页查询模型。"""
+
+    page_num: int = Field(default=1, description='当前页码')
+    page_size: int = Field(default=10, description='每页记录数')
+
+
+class DeleteGenTableColumnModel(CamelModel):
+    """删除代码生成业务表字段模型。"""
+
+    column_ids: str = Field(description='需要删除的代码生成业务表字段ID')

@@ -1,0 +1,151 @@
+{% macro orm_column(column, foreign_key=false) %}
+{% set field = column.python_field | camel_to_snake %}
+    {{ field }}: Mapped[{{ column.python_type }}{% if not (column.pk or column.required) %} | None{% endif %}] = mapped_column(
+        {% if field != column.column_name %}
+        {{ column.column_name | python_literal }},
+        {% endif %}
+        {{ 'DbUtcDateTime()' if column.time_kind == 'instant' else column.column_type | get_sqlalchemy_type(dataSourceName) }},
+        {% if foreign_key %}
+        ForeignKey('{{ tableName }}.{{ pkColumn.column_name }}'),
+        {% endif %}
+        {% if column.column_name in ['create_time', 'update_time'] and column.time_kind == 'instant' %}
+        default=TimezoneUtil.utc_now,
+        {% if column.column_name == 'update_time' %}
+        onupdate=TimezoneUtil.utc_now,
+        {% endif %}
+        {% endif %}
+        {% if column.pk %}
+        primary_key=True,
+        {% endif %}
+        {% if column.increment %}
+        autoincrement=True,
+        {% endif %}
+        nullable={{ 'False' if column.required or column.pk else 'True' }},
+        comment={{ column.column_comment | model_field_label | python_literal }},
+    )
+{%- endmacro %}
+{% set main_time = namespace(create=None, update=None) %}
+{% for column in columns %}
+{% if column.column_name == "create_time" and column.python_field == "createTime" and column.time_kind == "instant" %}
+{% set main_time.create = column %}
+{% elif column.column_name == "update_time" and column.python_field == "updateTime" and column.time_kind == "instant" %}
+{% set main_time.update = column %}
+{% endif %}
+{% endfor %}
+{% set sub_time = namespace(create=None, update=None) %}
+{% if table.sub %}
+{% for column in subTable.columns %}
+{% if column.column_name == "create_time" and column.python_field == "createTime" and column.time_kind == "instant" %}
+{% set sub_time.create = column %}
+{% elif column.column_name == "update_time" and column.python_field == "updateTime" and column.time_kind == "instant" %}
+{% set sub_time.update = column %}
+{% endif %}
+{% endfor %}
+{% endif %}
+{% set time_mixin_imports = namespace(names=[]) %}
+{% if (main_time.create and main_time.update) or (sub_time.create and sub_time.update) %}
+{% set time_mixin_imports.names = time_mixin_imports.names + ['AuditTimeMixin'] %}
+{% endif %}
+{% if (main_time.create and not main_time.update) or (sub_time.create and not sub_time.update) %}
+{% set time_mixin_imports.names = time_mixin_imports.names + ['CreateTimeMixin'] %}
+{% endif %}
+{% if (main_time.update and not main_time.create) or (sub_time.update and not sub_time.create) %}
+{% set time_mixin_imports.names = time_mixin_imports.names + ['UpdateTimeMixin'] %}
+{% endif %}
+{% for stmt in doImportList if stmt.startswith(('from datetime ', 'from decimal ')) %}
+{{ stmt }}
+{% if loop.last and dataSourceName == defaultDataSourceName %}
+
+{% endif %}
+{% endfor %}
+{% if dataSourceName != defaultDataSourceName %}
+from typing import TYPE_CHECKING
+
+{% endif %}
+{% for stmt in doImportList if stmt.startswith(('from geoalchemy2 ', 'from sqlalchemy')) %}
+{{ stmt }}
+{% endfor %}
+from sqlalchemy.orm import Mapped, mapped_column{{ ', relationship' if table.sub else '' }}
+
+{% if time_mixin_imports.names %}
+from common.mixin import {{ time_mixin_imports.names | join(', ') }}
+{% endif %}
+{% for do_import in doImportList %}
+{% if do_import.startswith('from common.') %}
+{{ do_import }}
+{% endif %}
+{% endfor %}
+{% if dataSourceName == defaultDataSourceName %}
+from config.database import Base
+{% endif %}
+{% if 'from utils.time_util import TimezoneUtil' in doImportList %}
+from utils.time_util import TimezoneUtil
+{% endif %}
+{% if dataSourceName != defaultDataSourceName %}
+
+if TYPE_CHECKING:
+    from sqlalchemy.orm import DeclarativeBase as DataSourceBase
+else:
+    from config.database import get_data_source_base
+
+    DataSourceBase = get_data_source_base({{ dataSourceName | python_literal }})
+{% endif %}
+
+
+class {{ ClassName }}({% if main_time.create and main_time.update %}AuditTimeMixin, {% elif main_time.create %}CreateTimeMixin, {% elif main_time.update %}UpdateTimeMixin, {% endif %}{% if dataSourceName == defaultDataSourceName %}Base{% else %}DataSourceBase{% endif %}):
+    """{{ functionName }}表。"""
+
+    __tablename__ = '{{ tableName }}'
+    __table_args__ = {'comment': {{ (tableComment or '') | python_literal }}}
+    {% if main_time.create and (main_time.create.required or main_time.create.pk) %}
+    __create_time_nullable__ = False
+    {% endif %}
+    {% if main_time.create and main_time.create.column_comment != '创建时间' %}
+    __create_time_comment__ = {{ main_time.create.column_comment | model_field_label | python_literal }}
+    {% endif %}
+    {% if main_time.update and (main_time.update.required or main_time.update.pk) %}
+    __update_time_nullable__ = False
+    {% endif %}
+    {% if main_time.update and main_time.update.column_comment != '更新时间' %}
+    __update_time_comment__ = {{ main_time.update.column_comment | model_field_label | python_literal }}
+    {% endif %}
+
+    {% for column in columns %}
+    {% if column != main_time.create and column != main_time.update %}
+{{ orm_column(column) }}
+    {% endif %}
+    {% endfor %}
+
+    {% if table.sub %}
+    {{ subclassName }}_list: Mapped[list['{{ subClassName }}']] = relationship('{{ subClassName }}', back_populates='{{ businessName }}')
+    {% endif %}
+
+
+{% if table.sub %}
+class {{ subClassName }}({% if sub_time.create and sub_time.update %}AuditTimeMixin, {% elif sub_time.create %}CreateTimeMixin, {% elif sub_time.update %}UpdateTimeMixin, {% endif %}{% if dataSourceName == defaultDataSourceName %}Base{% else %}DataSourceBase{% endif %}):
+    """{{ subTable.function_name }}表。"""
+
+    __tablename__ = '{{ subTableName }}'
+    {% if sub_time.create and (sub_time.create.required or sub_time.create.pk) %}
+    __create_time_nullable__ = False
+    {% endif %}
+    {% if sub_time.create and sub_time.create.column_comment != '创建时间' %}
+    __create_time_comment__ = {{ sub_time.create.column_comment | model_field_label | python_literal }}
+    {% endif %}
+    {% if sub_time.update and (sub_time.update.required or sub_time.update.pk) %}
+    __update_time_nullable__ = False
+    {% endif %}
+    {% if sub_time.update and sub_time.update.column_comment != '更新时间' %}
+    __update_time_comment__ = {{ sub_time.update.column_comment | model_field_label | python_literal }}
+    {% endif %}
+
+    {% for column in subTable.columns %}
+    {% if column != sub_time.create and column != sub_time.update %}
+{{ orm_column(column, column.column_name == subTableFkName) }}
+    {% endif %}
+    {% endfor %}
+
+    {% if table.sub %}
+    {{ businessName }}: Mapped[{{ ClassName }}{% if not (subTable.columns | selectattr('column_name', 'equalto', subTableFkName) | selectattr('required') | list) %} | None{% endif %}] = relationship('{{ ClassName }}', back_populates='{{ subclassName }}_list')
+    {% endif %}
+{% endif %}

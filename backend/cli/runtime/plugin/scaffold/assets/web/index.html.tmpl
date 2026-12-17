@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>__PLUGIN_ID__</title>
+  </head>
+  <body>
+    <main id="workspace" aria-busy="true">
+      <header>
+        <div><p class="eyebrow" id="application"></p><h1>__PLUGIN_ID__</h1></div>
+        <button id="refresh" type="button" disabled ></button>
+      </header>
+      <p id="notice" role="status" aria-live="polite"></p>
+      <dl>
+        <div><dt id="plugin-label"></dt><dd id="plugin-id"></dd></div>
+        <div><dt id="time-label"></dt><dd id="server-time"></dd></div>
+      </dl>
+    </main>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

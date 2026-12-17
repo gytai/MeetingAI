@@ -1,0 +1,19 @@
+ARG PYTHON_VERSION=3.11
+FROM python:${PYTHON_VERSION}
+ENV TZ=UTC
+WORKDIR /app
+ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+
+# 复制源代码
+COPY . .
+
+# 安装依赖
+RUN pip install --no-cache-dir -r requirements-pg.txt -i ${PIP_INDEX_URL}
+
+RUN python scripts/compile_i18n.py
+
+# 暴露端口
+EXPOSE 9099
+
+# 启动命令
+CMD ["ruoyi", "app", "run", "--env=dockerpg"]

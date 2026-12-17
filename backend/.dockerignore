@@ -1,0 +1,14 @@
+.git
+.venv
+venv
+__pycache__
+*.pyc
+.pytest_cache
+.ruff_cache
+.cache
+target
+logs
+*.log
+*.egg-info
+
+.x18n

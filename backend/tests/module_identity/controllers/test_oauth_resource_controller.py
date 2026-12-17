@@ -1,0 +1,214 @@
+from collections.abc import Callable
+from http import HTTPStatus
+from types import SimpleNamespace
+from urllib.parse import quote
+
+import pytest
+from fastapi import APIRouter
+from fastapi.routing import APIRoute
+from httpx import AsyncClient
+
+from common.context import RequestContext
+from module_admin.service.log_service import LogQueueService
+from module_identity.controller.oauth_resource_controller import (
+    get_system_oauth_resource_list,
+    get_system_oauth_scope_list,
+    oauth_resource_controller,
+    oauth_scope_controller,
+)
+from module_identity.entity.vo.oauth_resource_vo import ResourcePageQueryModel, ScopePageQueryModel
+from module_identity.service.oauth_management_service import (
+    OAuthClientManagementError,
+    OAuthResourceManagementService,
+)
+from tests.module_identity.support.sessions import RecordingSession
+
+
+@pytest.fixture(autouse=True)
+def _request_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    为日志装饰器提供当前用户上下文。
+
+    :param monkeypatch: 用于临时替换环境变量、模块或对象属性的 pytest 夹具
+    """
+    monkeypatch.setattr(RequestContext, 'get_current_user', staticmethod(_user))
+
+    async def enqueue_operation_log(*args: object, **kwargs: object) -> None:
+        """
+        完成无需返回值的回调。
+
+        :param args: 传给被调用对象的位置参数
+        :param kwargs: 传给被调用对象的关键字参数
+        """
+        return
+
+    monkeypatch.setattr(LogQueueService, 'enqueue_operation_log', enqueue_operation_log)
+
+
+def _user() -> SimpleNamespace:
+    """
+    构造最小当前用户对象。
+
+    :return: 最小当前用户对象
+    """
+    return SimpleNamespace(user=SimpleNamespace(user_name='admin', dept=SimpleNamespace(dept_name='测试部门')))
+
+
+def _route_map(router: APIRouter) -> dict[tuple[str, str], APIRoute]:
+    """
+    构造路由路径和方法索引。
+
+    :param router: 注册端点所用的路由器
+    :return: 路由路径和方法索引
+    """
+    routes = [route for route in router.routes if isinstance(route, APIRoute)]
+    return {(route.path, method): route for route in routes for method in route.methods or ()}
+
+
+def _assert_routes(router: APIRouter, expected: dict[tuple[str, str], str]) -> None:
+    """
+    断言路由路径、方法和权限依赖。
+
+    :param router: 注册端点所用的路由器
+    :param expected: 断言使用的预期结果
+    """
+    routes = _route_map(router)
+    assert set(routes) == set(expected)
+    for key, permission in expected.items():
+        dependency_calls = [getattr(item.call, 'perm', None) for item in routes[key].dependant.dependencies]
+        assert permission in dependency_calls
+    assert router.dependencies
+    assert router.dependencies[0].dependency.__class__.__name__ == 'PreAuth'
+
+
+def test_resource_and_scope_router_paths_methods_permissions_and_pre_auth() -> None:
+    """Resource 与 Scope 路由必须完整覆盖规范并隔离权限前缀。"""
+    _assert_routes(
+        oauth_resource_controller,
+        {
+            ('/system/oauth/resource/list', 'GET'): 'system:oauthResource:list',
+            ('/system/oauth/resource/{resource_id}', 'GET'): 'system:oauthResource:list',
+            ('/system/oauth/resource', 'POST'): 'system:oauthResource:add',
+            ('/system/oauth/resource', 'PUT'): 'system:oauthResource:edit',
+            ('/system/oauth/resource/{resource_ids}', 'DELETE'): 'system:oauthResource:remove',
+            ('/system/oauth/resource/changeStatus', 'PUT'): 'system:oauthResource:edit',
+        },
+    )
+    _assert_routes(
+        oauth_scope_controller,
+        {
+            ('/system/oauth/scope/list', 'GET'): 'system:oauthScope:list',
+            ('/system/oauth/scope/{scope_code}', 'GET'): 'system:oauthScope:list',
+            ('/system/oauth/scope', 'POST'): 'system:oauthScope:add',
+            ('/system/oauth/scope', 'PUT'): 'system:oauthScope:edit',
+            ('/system/oauth/scope/{scope_codes}', 'DELETE'): 'system:oauthScope:remove',
+            ('/system/oauth/scope/changeStatus', 'PUT'): 'system:oauthScope:edit',
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_resource_batch_failure_rolls_back_without_partial_commit(
+    monkeypatch: pytest.MonkeyPatch,
+    oauth_management_client: Callable[[APIRouter, object, object], AsyncClient],
+) -> None:
+    """Resource 批量停用任一项失败时整体回滚。"""
+    session = RecordingSession()
+    calls: list[str] = []
+
+    async def fake_disable(*args: object, **kwargs: object) -> object:
+        """
+        模拟批量禁用客户端时的逐项结果。
+
+        :param args: 传给被调用对象的位置参数
+        :param kwargs: 传给被调用对象的关键字参数
+        :raises OAuthClientManagementError: 模拟待停用的资源不存在
+        :return: ``SimpleNamespace`` 实例
+        """
+        resource_id = args[1]
+        assert isinstance(resource_id, str)
+        calls.append(resource_id)
+        if resource_id == 'resource-bad':
+            raise OAuthClientManagementError('resource not found')
+        return SimpleNamespace()
+
+    monkeypatch.setattr(OAuthResourceManagementService, '_soft_disable_resource', fake_disable)
+    async with oauth_management_client(oauth_resource_controller, session, _user()) as client:
+        response = await client.delete('/system/oauth/resource/resource-good,resource-bad')
+    assert response.status_code == HTTPStatus.OK
+    assert response.json()['success'] is False
+    assert response.json()['msg'] == 'resource not found'
+    assert calls == ['resource-good', 'resource-bad']
+    assert session.commits == 0
+    assert session.rollbacks == 1
+
+
+@pytest.mark.asyncio
+async def test_scope_batch_rejects_empty_duplicate_and_invalid_encoding(
+    oauth_management_client: Callable[[APIRouter, object, object], AsyncClient],
+) -> None:
+    """Scope 批量路径拒绝空项、重复项和未解析的百分号编码。"""
+    session = RecordingSession()
+    user = _user()
+    async with oauth_management_client(oauth_scope_controller, session, user) as client:
+        for value, message in (
+            ('scope-a,,scope-b', 'scope_codes 参数无效'),
+            ('scope-a,scope-a', 'scope_codes 参数重复'),
+            ('scope-a%2Fb', 'scope_codes 参数无效'),
+        ):
+            # 编码百分号，确保路由解码后仍将未解析的编码传给批量参数校验。
+            response = await client.delete(f'/system/oauth/scope/{quote(value, safe=",")}')
+            assert response.status_code == HTTPStatus.OK
+            assert response.json()['success'] is False
+            assert response.json()['msg'] == message
+    assert session.commits == 0
+    assert session.rollbacks == 0
+
+
+@pytest.mark.asyncio
+async def test_resource_scope_lists_use_real_total_and_actor_failure_is_mapped(
+    monkeypatch: pytest.MonkeyPatch,
+    oauth_management_client: Callable[[APIRouter, object, object], AsyncClient],
+) -> None:
+    """Resource/Scope 列表使用真实全量计数，缺少 actor 时不逃逸异常。"""
+    session = RecordingSession()
+
+    async def fake_rows(*args: object, **kwargs: object) -> list[str]:
+        """
+        返回查询使用的固定测试行。
+
+        :param args: 传给被调用对象的位置参数
+        :param kwargs: 传给被调用对象的关键字参数
+        :return: 查询使用的固定测试行
+        """
+        return ['row-1', 'row-2']
+
+    async def fake_count(*args: object, **kwargs: object) -> int:
+        """
+        返回固定值 ``37``。
+
+        :param args: 传给被调用对象的位置参数
+        :param kwargs: 传给被调用对象的关键字参数
+        :return: 此分支的固定值 ``37``
+        """
+        return 37
+
+    monkeypatch.setattr(OAuthResourceManagementService, 'list_resources', fake_rows)
+    monkeypatch.setattr(OAuthResourceManagementService, 'count_resources', fake_count)
+    resource_response = await get_system_oauth_resource_list(ResourcePageQueryModel(), session)
+    assert b'"total":37' in resource_response.body
+    assert b'"rows":["row-1","row-2"]' in resource_response.body
+
+    monkeypatch.setattr(OAuthResourceManagementService, 'list_scopes', fake_rows)
+    monkeypatch.setattr(OAuthResourceManagementService, 'count_scopes', fake_count)
+    scope_response = await get_system_oauth_scope_list(ScopePageQueryModel(), session)
+    assert b'"total":37' in scope_response.body
+    assert b'"rows":["row-1","row-2"]' in scope_response.body
+
+    async with oauth_management_client(oauth_resource_controller, session, SimpleNamespace(user=None)) as client:
+        failed = await client.delete('/system/oauth/resource/resource-a')
+    assert failed.status_code == HTTPStatus.OK
+    assert failed.json()['success'] is False
+    assert failed.json()['msg'] == '当前操作者不可用'
+    assert b'actor' not in failed.content
+    assert session.rollbacks == 0
