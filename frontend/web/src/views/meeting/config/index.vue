@@ -598,6 +598,62 @@
       </el-card>
     </el-form>
 
+      <!-- 卡片 5：推送通道开关（飞书 / 企业微信） -->
+      <el-card
+        shadow="never"
+        class="config-card"
+      >
+        <template #header>
+          <div class="card-head">
+            <span class="card-title">5. 推送通道（纪要推送 / 待办催办）</span>
+          </div>
+        </template>
+        <el-form-item label="飞书通道">
+          <el-switch
+            v-model="form.pushFeishuEnabled"
+            active-value="1"
+            inactive-value="0"
+          />
+          <span class="form-tip" style="margin-left: 12px">关闭后纪要推送与催办不再走飞书（飞书联动配置仍保留）</span>
+        </el-form-item>
+        <el-form-item label="企微通道">
+          <el-switch
+            v-model="form.pushWecomEnabled"
+            active-value="1"
+            inactive-value="0"
+          />
+          <span class="form-tip" style="margin-left: 12px">企微 real 接入待选型后补，当前未填 Webhook 时走 mock 稳定回执</span>
+        </el-form-item>
+        <el-form-item label="企微 Webhook">
+          <el-input
+            v-model="form.pushWecomWebhookUrl"
+            placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxxx"
+          />
+        </el-form-item>
+        <el-form-item label="企微签名密钥">
+          <el-input
+            v-model="form.pushWecomSecret"
+            type="password"
+            show-password
+            placeholder="可选：群机器人「签名校验」密钥；留空保持不变"
+          />
+          <span
+            v-if="form.pushWecomSecretConfigured"
+            class="form-tip"
+          >
+            已配置密钥，留空即不覆盖
+          </span>
+        </el-form-item>
+        <el-form-item>
+          <el-button
+            :loading="testingWecom"
+            @click="handleTestWecom"
+          >
+            测试企微连通
+          </el-button>
+        </el-form-item>
+      </el-card>
+
     <!-- 飞书扫码一键绑定弹窗 -->
     <el-dialog
       v-model="qrDialogOpen"
@@ -754,6 +810,7 @@ import {
   pollFeishuQrBind,
   startFeishuQrBind,
   testFeishuWebhook,
+  testWecomWebhook,
   testMeetingAIConfig,
   unbindFeishuConfig,
   unwrapListResponse,
@@ -768,6 +825,7 @@ const loading = ref(false)
 const saving = ref(false)
 const testing = ref(false)
 const testingWebhook = ref(false)
+const testingWecom = ref(false)
 const loadingChats = ref(false)
 const unbinding = ref(false)
 const testResult = ref<AIConfigTestResult | null>(null)
@@ -819,6 +877,11 @@ const form = reactive<MeetingAIConfig>({
   feishuWebhookUrl: '',
   feishuWebhookSecret: '',
   feishuWebhookSecretConfigured: false,
+  pushFeishuEnabled: '1',
+  pushWecomEnabled: '0',
+  pushWecomWebhookUrl: '',
+  pushWecomSecret: '',
+  pushWecomSecretConfigured: false,
 })
 
 const effectiveModeLabel = computed(() => {
@@ -1172,6 +1235,19 @@ async function handleTestWebhook() {
     modal.msgSuccess(`${res.data?.message || '测试卡片已发送'}（${latency}ms）`)
   } finally {
     testingWebhook.value = false
+  }
+}
+
+async function handleTestWecom() {
+  testingWecom.value = true
+  try {
+    const res = await testWecomWebhook({
+      webhookUrl: (form.pushWecomWebhookUrl || '').trim() || undefined,
+      webhookSecret: form.pushWecomSecret || undefined,
+    })
+    modal.msgSuccess(res.data?.message || '企微测试消息已发送')
+  } finally {
+    testingWecom.value = false
   }
 }
 

@@ -884,3 +884,55 @@ class MeetingDao:
             .where(MtActionItem.action_id == action_id)
             .values(feishu_task_guid=feishu_task_guid, update_by=update_by, update_time=TimezoneUtil.utc_now())
         )
+
+    @classmethod
+    async def get_series_pending_actions(
+        cls, db: AsyncSession, series_key: str, exclude_meeting_id: int | None = None
+    ) -> list[dict[str, Any]]:
+        """
+        带出同系列最近一次会议的未完成待办（复盘用）。
+
+        :param db: 异步数据库会话
+        :param series_key: 系列归属键
+        :param exclude_meeting_id: 排除的会议ID（当前新建会议）
+        :return: 未完成待办 camelCase 友好字典列表
+        """
+        key = (series_key or '').strip()
+        if not key:
+            return []
+        stmt = (
+            select(MtMeeting)
+            .where(MtMeeting.series_key == key, MtMeeting.del_flag == '0')
+            .order_by(MtMeeting.meeting_id.desc())
+        )
+        if exclude_meeting_id is not None:
+            stmt = stmt.where(MtMeeting.meeting_id != exclude_meeting_id)
+        previous_meeting = (await db.execute(stmt.limit(1))).scalars().first()
+        if not previous_meeting:
+            return []
+        actions = (
+            (
+                await db.execute(
+                    select(MtActionItem).where(
+                        MtActionItem.meeting_id == previous_meeting.meeting_id,
+                        MtActionItem.status != '2',
+                        MtActionItem.status != '3',
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        return [
+            {
+                'action_id': a.action_id,
+                'meeting_id': previous_meeting.meeting_id,
+                'meeting_title': previous_meeting.title,
+                'task_title': a.task_title,
+                'assignee_name': a.assignee_name or '',
+                'priority': a.priority,
+                'due_date': a.due_date.isoformat() if a.due_date else None,
+                'status': a.status,
+            }
+            for a in actions
+        ]

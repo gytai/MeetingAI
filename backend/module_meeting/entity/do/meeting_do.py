@@ -129,6 +129,9 @@ class MtMeeting(Base):
         comment='更新时间（UTC）',
     )
     remark: Mapped[str | None] = mapped_column(String(500), nullable=True, comment='备注')
+    series_key: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, server_default="''", default='', comment='会议系列归属键（同系列复盘带出未完成待办）'
+    )
 
 
 class MtTranscript(Base):
@@ -556,4 +559,37 @@ class MtMeetingRecording(Base):
         default=TimezoneUtil.utc_now,
         onupdate=TimezoneUtil.utc_now,
         comment='更新时间（UTC）',
+    )
+
+
+class MtActionReminder(Base):
+    """会议待办催办记录表（记录每次催办的通道、时间与结果）。"""
+
+    __tablename__ = 'mt_action_reminder'
+    __table_args__ = (
+        Index('idx_mt_reminder_action', 'action_id'),
+        {'comment': '会议待办催办记录表'},
+    )
+
+    reminder_id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, 'sqlite'),
+        primary_key=True,
+        nullable=False,
+        autoincrement=True,
+        comment='催办记录ID',
+    )
+    action_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey('mt_action_item.action_id', ondelete='CASCADE'),
+        nullable=False,
+        comment='待办ID',
+    )
+    channel: Mapped[str] = mapped_column(String(16), nullable=False, comment='推送通道（feishu/wecom）')
+    target: Mapped[str | None] = mapped_column(String(128), nullable=True, comment='推送目标标识（msgId/mode）')
+    remind_status: Mapped[str] = mapped_column(
+        CHAR(1), nullable=False, server_default='1', default='1', comment='催办结果（1已发送 2失败）'
+    )
+    error_msg: Mapped[str | None] = mapped_column(String(500), nullable=True, comment='失败原因')
+    create_time: Mapped[datetime | None] = mapped_column(
+        DbUtcDateTime(), nullable=True, default=TimezoneUtil.utc_now, comment='催办时间（UTC）'
     )

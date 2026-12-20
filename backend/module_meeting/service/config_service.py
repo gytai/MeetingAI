@@ -51,6 +51,10 @@ class MeetingConfigService:
         ('feishu_bot_avatar', 'meeting.feishu.bot_avatar', '飞书联动-机器人头像', '', False),
         ('feishu_webhook_url', 'meeting.feishu.webhook_url', '飞书联动-群机器人Webhook地址', '', False),
         ('feishu_webhook_secret', 'meeting.feishu.webhook_secret', '飞书联动-群机器人签名密钥', '', True),
+        ('push_feishu_enabled', 'meeting.push.feishu.enabled', '推送通道-飞书开关', '1', False),
+        ('push_wecom_enabled', 'meeting.push.wecom.enabled', '推送通道-企微开关', '0', False),
+        ('push_wecom_webhook_url', 'meeting.push.wecom.webhook_url', '推送通道-企微机器人Webhook地址', '', False),
+        ('push_wecom_secret', 'meeting.push.wecom.secret', '推送通道-企微签名密钥', '', True),
     )
 
     INT_FIELDS = {'slow_brain_interval', 'slow_brain_threshold', 'slow_brain_cooldown', 'followup_window'}
@@ -110,6 +114,8 @@ class MeetingConfigService:
                     data['feishu_app_secret_configured'] = bool(raw_val.strip())
                 elif field_name == 'feishu_webhook_secret':
                     data['feishu_webhook_secret_configured'] = bool(raw_val.strip())
+                elif field_name == 'push_wecom_secret':
+                    data['push_wecom_secret_configured'] = bool(raw_val.strip())
             elif field_name in cls.INT_FIELDS:
                 try:
                     data[field_name] = int(raw_val)
@@ -480,3 +486,27 @@ class MeetingConfigService:
             effective_secret = str(webhook_secret or '').strip()
 
         return await FeishuService.send_webhook_test_card(effective_url, effective_secret)
+
+    @classmethod
+    async def test_wecom_webhook_services(
+        cls,
+        query_db: AsyncSession,
+        *,
+        webhook_url: str | None = None,
+        webhook_secret: str | None = None,
+    ) -> dict[str, Any]:
+        """向企微群机器人 Webhook 发送一张真实测试消息（优先使用表单实时参数，留空则回退数据库配置）。"""
+        from module_push.wecom_channel import WeComChannel  # noqa: PLC0415
+
+        existing_map = await cls._fetch_meeting_configs(query_db)
+        cfg_url = (existing_map.get('meeting.push.wecom.webhook_url').config_value or '').strip() if existing_map.get(
+            'meeting.push.wecom.webhook_url'
+        ) else ''
+        cfg_secret_row = existing_map.get('meeting.push.wecom.secret')
+        cfg_secret = (cfg_secret_row.config_value or '').strip() if cfg_secret_row else ''
+        effective_url = (webhook_url or '').strip() or cfg_url
+        effective_secret = cfg_secret if cls.is_masked_or_empty(webhook_secret) else str(webhook_secret or '').strip()
+
+        channel = WeComChannel(webhook_url=effective_url, secret=effective_secret)
+        res = await channel.test_connection(query_db)
+        return res

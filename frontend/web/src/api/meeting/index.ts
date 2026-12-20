@@ -488,6 +488,11 @@ export interface MeetingAIConfig {
   feishuWebhookUrl?: string
   feishuWebhookSecret?: string
   feishuWebhookSecretConfigured?: boolean
+  pushFeishuEnabled?: string
+  pushWecomEnabled?: string
+  pushWecomWebhookUrl?: string
+  pushWecomSecret?: string
+  pushWecomSecretConfigured?: boolean
 }
 
 export interface AIConfigTestResult {
@@ -1091,6 +1096,16 @@ export function unbindFeishuConfig() {
 export function testFeishuWebhook(data?: { webhookUrl?: string; webhookSecret?: string }) {
   return request<DataResponse<{ ok: boolean; latencyMs: number; message: string }>>({
     url: '/meeting/config/feishu/webhook/test',
+    method: 'post',
+    data,
+    timeout: 20000,
+    headers: { repeatSubmit: false },
+  })
+}
+
+export function testWecomWebhook(data?: { webhookUrl?: string; webhookSecret?: string }) {
+  return request<DataResponse<{ ok: boolean; mode?: string; msgId?: string; message: string }>>({
+    url: '/meeting/config/wecom/webhook/test',
     method: 'post',
     data,
     timeout: 20000,

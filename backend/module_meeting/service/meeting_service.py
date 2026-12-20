@@ -184,6 +184,7 @@ class MeetingService:
             'create_by': meeting_model.create_by or '',
             'update_by': meeting_model.update_by or '',
             'remark': meeting_model.remark,
+            'series_key': (meeting_model.series_key or '').strip(),
         }
         try:
             db_meeting = await MeetingDao.add_meeting_dao(query_db, payload)
@@ -497,3 +498,10 @@ class MeetingService:
             raise ServiceException(message='会议不存在或已被删除')
         qa_logs = await MeetingDao.get_qa_logs_by_meeting(query_db, meeting_id)
         return [cls._serialize_model(item) for item in qa_logs]
+
+    @classmethod
+    async def get_series_pending_actions_services(
+        cls, query_db: AsyncSession, series_key: str, exclude_meeting_id: int | None = None
+    ) -> list[dict[str, Any]]:
+        """带出同系列上次会议的未完成待办（上期复盘）。"""
+        return await MeetingDao.get_series_pending_actions(query_db, series_key, exclude_meeting_id)

@@ -234,3 +234,27 @@ async def test_feishu_webhook(
         logger.warning(f'飞书 Webhook 测试卡片发送失败: {exc}')
         return ResponseUtil.failure(msg=str(exc) or '发送测试卡片失败')
     return ResponseUtil.success(msg=res.get('message') or '测试卡片发送成功', data=res)
+
+
+@config_controller.post(
+    '/wecom/webhook/test',
+    summary='测试企微群机器人 Webhook 发消息',
+    description='向指定或已保存的企微群机器人 Webhook 地址真实发送一条连通性测试消息；未配置时返回 mock 稳定回执',
+    response_model=DataResponseModel[dict[str, Any]],
+    dependencies=[UserInterfaceAuthDependency('meeting:config:edit')],
+)
+async def test_wecom_webhook(
+    request: Request,
+    query_db: Annotated[AsyncSession, DBSessionDependency()],
+    payload: FeishuWebhookTestRequestModel | None = Body(default=None),
+) -> Response:
+    try:
+        res = await MeetingConfigService.test_wecom_webhook_services(
+            query_db,
+            webhook_url=payload.webhook_url if payload else None,
+            webhook_secret=payload.webhook_secret if payload else None,
+        )
+    except Exception as exc:
+        logger.warning(f'企微 Webhook 测试消息发送失败: {exc}')
+        return ResponseUtil.failure(msg=str(exc) or '发送测试消息失败')
+    return ResponseUtil.success(msg=res.get('message') or '测试消息发送成功', data=res)

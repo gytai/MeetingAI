@@ -41,6 +41,7 @@ class MeetingModel(CamelModel):
     update_by: str | None = Field(default=None, description='更新者')
     update_time: ApiUtcDateTime | None = Field(default=None, description='更新时间（UTC）')
     remark: str | None = Field(default=None, max_length=500, description='备注')
+    series_key: str | None = Field(default=None, max_length=64, description='会议系列归属键（同系列复盘带出未完成待办）')
     transcript_count: int = Field(default=0, description='定稿逐字稿数量')
     qa_count: int = Field(default=0, description='问答记录数量')
     latest_minutes_version: int = Field(default=0, description='最新纪要版本号')
@@ -323,6 +324,13 @@ class MeetingAIConfigModel(CamelModel):
     llm_api_key_configured: bool = Field(default=False, description='是否已配置大模型 APIKey')
     feishu_app_secret_configured: bool = Field(default=False, description='是否已配置飞书 AppSecret')
     feishu_webhook_secret_configured: bool = Field(default=False, description='是否已配置飞书 Webhook 签名密钥')
+    push_feishu_enabled: str = Field(default='1', description='飞书推送通道开关（1开 0关）')
+    push_wecom_enabled: str = Field(default='0', description='企微推送通道开关（1开 0关）')
+    push_wecom_webhook_url: str = Field(default='', description='企微群机器人 Webhook 地址')
+    push_wecom_secret: str = Field(
+        default='', description='企微机器人签名密钥（查询时脱敏返回，空串或 ****** 不覆盖原值）'
+    )
+    push_wecom_secret_configured: bool = Field(default=False, description='是否已配置企微签名密钥')
 
     @model_validator(mode='before')
     @classmethod

@@ -777,6 +777,53 @@ class FeishuService:
         return str(task_data.get('guid') or '')
 
     # ------------------------------------------------------------------
+    # 飞书任务状态对账（供待办闭环轮询 job 使用）
+    # ------------------------------------------------------------------
+
+    @classmethod
+    async def fetch_task_status(cls, db: AsyncSession, task_guid: str) -> str | None:
+        """
+        查询飞书任务 v2 状态：返回本地待办状态码（'2' 已完成 / '1' 进行中）。
+
+        mock/webhook 模式或 GUID 为空时返回 None（调用方跳过，不产生回写）。
+        """
+        guid = (task_guid or '').strip()
+        if not guid:
+            return None
+        mode, app_id, app_secret, _, _, _ = await cls._resolve_mode_and_creds(db)
+        if mode != 'real':
+            return None
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            token = await cls._get_tenant_access_token(client, app_id, app_secret)
+            resp = await client.get(
+                f'{_FEISHU_API_BASE}/task/v2/tasks/{guid}',
+                params={'user_id_type': 'open_id'},
+                headers={'Authorization': f'Bearer {token}'},
+            )
+            resp.raise_for_status()
+            body = resp.json()
+            if body.get('code') != 0:
+                raise RuntimeError(f'查询飞书任务状态失败: {body.get("msg") or body}')
+            task = (body.get('data') or {}).get('task') or {}
+            return '2' if task.get('completed_at') else '1'
+
+    @classmethod
+    async def set_task_completed(cls, task_guid: str, *, completed: bool) -> None:
+        """更新飞书任务 v2 完成状态（仅 real 模式有意义；异常由调用方记录重试）。"""
+        guid = (task_guid or '').strip()
+        if not guid:
+            return
+        payload = {'completed_at': str(int(TimezoneUtil.utc_now().timestamp())) if completed else '0'}
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.patch(
+                f'{_FEISHU_API_BASE}/task/v2/tasks/{guid}',
+                params={'user_id_type': 'open_id'},
+                headers={'Content-Type': 'application/json; charset=utf-8'},
+                json=payload,
+            )
+            resp.raise_for_status()
+
+    # ------------------------------------------------------------------
     # 飞书扫码一键创建并绑定应用（OAuth Device Flow / App Registration）
     # ------------------------------------------------------------------
 

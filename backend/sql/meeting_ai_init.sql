@@ -43,6 +43,7 @@ CREATE TABLE mt_meeting (
   update_by            VARCHAR(64)   DEFAULT ''              COMMENT '更新者',
   update_time          DATETIME(3)   DEFAULT NULL            COMMENT '更新时间（UTC）',
   remark               VARCHAR(500)  DEFAULT NULL            COMMENT '备注',
+  series_key           VARCHAR(64)   DEFAULT ''              COMMENT '会议系列归属键（同系列复盘带出未完成待办）',
   PRIMARY KEY (meeting_id),
   KEY idx_mt_meeting_status_time (status, create_time),
   KEY idx_mt_meeting_host (host_user_id),
@@ -300,7 +301,11 @@ INSERT INTO sys_config (config_id, config_name, config_key, config_value, config
   (116, '飞书联动-同步模式',             'meeting.feishu.mode',               'mock',                                                   'N', 'admin', SYSDATE(), 'mock=本地模拟回执便于演示；real=调用真实飞书开放平台API'),
   (117, '飞书联动-AppID',                'meeting.feishu.app_id',             '',                                                       'N', 'admin', SYSDATE(), '飞书自建应用 App ID'),
   (118, '飞书联动-AppSecret',            'meeting.feishu.app_secret',         '',                                                       'N', 'admin', SYSDATE(), '飞书自建应用 App Secret'),
-  (119, '飞书联动-默认纪要接收群ID',     'meeting.feishu.default_chat_id',    'oc_demo_product_group',                                  'N', 'admin', SYSDATE(), '默认飞书群 chat_id');
+  (119, '飞书联动-默认纪要接收群ID',     'meeting.feishu.default_chat_id',    'oc_demo_product_group',                                  'N', 'admin', SYSDATE(), '默认飞书群 chat_id'),
+  (120, '推送通道-飞书开关',             'meeting.push.feishu.enabled',       '1',                                                      'N', 'admin', SYSDATE(), '1=纪要推送/催办走飞书通道 0=关闭'),
+  (121, '推送通道-企微开关',             'meeting.push.wecom.enabled',        '0',                                                      'N', 'admin', SYSDATE(), '1=纪要推送/催办走企微通道 0=关闭（企微 real 接入选型后补）'),
+  (122, '推送通道-企微机器人Webhook',    'meeting.push.wecom.webhook_url',    '',                                                       'N', 'admin', SYSDATE(), '企微群自定义机器人 Webhook 地址'),
+  (123, '推送通道-企微签名密钥',         'meeting.push.wecom.secret',         '',                                                       'N', 'admin', SYSDATE(), '企微机器人签名密钥（可选）');
 
 -- ============================================================================
 -- 10. 演示种子数据（方便首次登录即可直观体验）
@@ -333,3 +338,23 @@ INSERT INTO mt_meeting (
   SYSDATE(),
   '内置演示会议：进入会议室后可点击“一键剧本演示”完整体验实时转写、慢脑挑错、唤醒问答、语音打断与纪要推送飞书。'
 );
+
+-- ============================================================================
+-- 11. P0 待办闭环：催办记录表与调度任务种子
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS mt_action_reminder (
+  reminder_id          BIGINT        NOT NULL AUTO_INCREMENT COMMENT '催办记录ID',
+  action_id            BIGINT        NOT NULL                COMMENT '待办ID',
+  channel              VARCHAR(16)   NOT NULL                COMMENT '推送通道（feishu/wecom）',
+  target               VARCHAR(128)  DEFAULT NULL            COMMENT '推送目标标识（msgId/mode）',
+  remind_status        CHAR(1)       NOT NULL DEFAULT '1'    COMMENT '催办结果（1已发送 2失败）',
+  error_msg            VARCHAR(500)  DEFAULT NULL            COMMENT '失败原因',
+  create_time          DATETIME(3)   DEFAULT NULL            COMMENT '催办时间（UTC）',
+  PRIMARY KEY (reminder_id),
+  KEY idx_mt_reminder_action (action_id),
+  CONSTRAINT fk_mt_reminder_action FOREIGN KEY (action_id) REFERENCES mt_action_item (action_id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='会议待办催办记录表';
+
+INSERT INTO sys_job (job_id, job_name, job_group, job_store, job_executor, invoke_target, job_args, job_kwargs, cron_expression, time_zone, misfire_grace_time, coalesce, max_instances, status, create_by, create_time, update_by, update_time, remark) VALUES
+(7, '飞书待办状态对账', 'meeting', 'default', 'default', 'module_meeting.jobs.sync_feishu_action_status', '[]', '{}', '0 */10 * * * ?', 'Asia/Shanghai', 60, true, 1, '0', 'admin', SYSDATE(3), '', NULL, '轮询飞书任务状态回写 mt_action_item（幂等）'),
+(8, '逾期待办催办', 'meeting', 'default', 'default', 'module_meeting.jobs.remind_overdue_actions', '[]', '{}', '0 30 9 * * ?', 'Asia/Shanghai', 300, true, 1, '0', 'admin', SYSDATE(3), '', NULL, '每日扫描逾期未完成待办并按已启用通道催办');

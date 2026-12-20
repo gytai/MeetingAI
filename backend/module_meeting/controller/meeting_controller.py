@@ -274,3 +274,20 @@ async def get_meeting_detail(
     detail = await MeetingService.get_meeting_detail_services(query_db, meeting_id)
     logger.info(f'获取会议 {meeting_id} 详情成功')
     return ResponseUtil.success(data=detail.model_dump(by_alias=True))
+
+
+@meeting_controller.get(
+    '/series/pending',
+    summary='带出同系列上次未完成待办',
+    description='按 series_key 查询同系列最近一次会议的未完成待办，供新建会议时上期复盘带出',
+    response_model=DataResponseModel[list[dict[str, Any]]],
+    dependencies=[UserInterfaceAuthDependency('meeting:meeting:query')],
+)
+async def get_series_pending_actions(
+    request: Request,
+    query_db: Annotated[AsyncSession, DBSessionDependency()],
+    series_key: str = Query(..., alias='seriesKey', description='会议系列归属键'),
+    exclude_meeting_id: int | None = Query(default=None, alias='excludeMeetingId', description='排除的会议ID'),
+) -> Response:
+    data = await MeetingService.get_series_pending_actions_services(query_db, series_key, exclude_meeting_id)
+    return ResponseUtil.success(data=data)

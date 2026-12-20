@@ -1,6 +1,6 @@
 from typing import Annotated, Any
 
-from fastapi import Path, Query, Request, Response
+from fastapi import Body, Path, Query, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from common.annotation.log_annotation import Log
@@ -121,3 +121,38 @@ async def sync_action_to_feishu(
     )
     logger.info(f'待办 {action_id} 同步飞书成功')
     return ResponseUtil.success(msg='同步飞书任务成功', data=result)
+
+
+@action_controller.post(
+    '/feishu/callback',
+    summary='飞书任务状态回调（预留）',
+    description='接收飞书任务状态变更回调并按 feishu_task_guid 幂等回写本地待办状态；当前闭环以轮询对账为准，此接口为公网回调预留',
+    response_model=DataResponseModel[dict[str, Any]],
+    dependencies=[UserInterfaceAuthDependency('meeting:feishu:push')],
+)
+async def feishu_task_callback(
+    request: Request,
+    query_db: Annotated[AsyncSession, DBSessionDependency()],
+    payload: dict[str, Any] = Body(default={}),
+) -> Response:
+    task_guid = str(payload.get('task_guid') or payload.get('taskGuid') or '').strip()
+    status = str(payload.get('status') or '').strip()
+    if not task_guid or status not in {'0', '1', '2', '3'}:
+        return ResponseUtil.failure(msg='缺少 task_guid 或非法 status')
+    from sqlalchemy import select  # noqa: PLC0415
+
+    from module_meeting.entity.do.meeting_do import MtActionItem  # noqa: PLC0415
+
+    action = (
+        (await query_db.execute(select(MtActionItem).where(MtActionItem.feishu_task_guid == task_guid)))
+        .scalars()
+        .first()
+    )
+    if not action:
+        return ResponseUtil.success(msg='未匹配到本地待办，忽略', data={'matched': False})
+    if action.status == status:
+        return ResponseUtil.success(msg='状态未变化，幂等忽略', data={'matched': True, 'changed': False})
+    await ActionService.edit_action_services(
+        query_db, ActionItemModel(action_id=action.action_id, status=status, update_by='feishu-callback')
+    )
+    return ResponseUtil.success(msg='回调回写成功', data={'matched': True, 'changed': True})
