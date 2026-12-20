@@ -643,28 +643,34 @@ class MinutesService:
             action_dicts.append(item)
 
         push_time = TimezoneUtil.utc_now()
-        try:
-            push_result = await FeishuService.push_minutes_bundle(
-                query_db,
-                meeting_id=meeting.meeting_id,
-                meeting_title=meeting.title,
-                version=minutes.version,
-                minutes_md=minutes.summary_md,
-                structured_json=minutes.structured_json or {},
-                action_items=action_dicts,
-                feishu_chat_id=feishu_chat_id,
-                sync_doc=push_request.sync_doc,
-                send_card=push_request.send_card,
-                sync_actions=push_request.sync_actions,
-            )
-        except Exception as exc:
-            await MeetingDao.update_minutes_dao(
-                query_db,
-                minutes_id,
-                {'push_status': '2', 'push_time': push_time, 'update_by': operator_name},
-            )
-            await query_db.commit()
-            raise ServiceException(message=f'同步飞书失败：{exc}') from exc
+        from module_push.channel import get_enabled_channels  # noqa: PLC0415
+
+        channels = await get_enabled_channels(query_db)
+        feishu_enabled = any(channel.name == 'feishu' for channel in channels)
+        push_result: dict[str, Any] = {'mode': 'disabled'}
+        if feishu_enabled:
+            try:
+                push_result = await FeishuService.push_minutes_bundle(
+                    query_db,
+                    meeting_id=meeting.meeting_id,
+                    meeting_title=meeting.title,
+                    version=minutes.version,
+                    minutes_md=minutes.summary_md,
+                    structured_json=minutes.structured_json or {},
+                    action_items=action_dicts,
+                    feishu_chat_id=feishu_chat_id,
+                    sync_doc=push_request.sync_doc,
+                    send_card=push_request.send_card,
+                    sync_actions=push_request.sync_actions,
+                )
+            except Exception as exc:
+                await MeetingDao.update_minutes_dao(
+                    query_db,
+                    minutes_id,
+                    {'push_status': '2', 'push_time': push_time, 'update_by': operator_name},
+                )
+                await query_db.commit()
+                raise ServiceException(message=f'同步飞书失败：{exc}') from exc
 
         doc_token = str(push_result.get('feishu_doc_token') or push_result.get('feishuDocToken') or '')
         doc_url = str(push_result.get('feishu_doc_url') or push_result.get('feishuDocUrl') or '')
@@ -700,6 +706,22 @@ class MinutesService:
         if synced_count is None:
             synced_count = len(synced_pairs)
 
+        # 非飞书通道（企微等）按同一开关下发等价纪要卡片；单通道失败不影响其他通道与主流程
+        channel_results: dict[str, Any] = {}
+        for channel in channels:
+            if channel.name == 'feishu':
+                continue
+            try:
+                channel_results[channel.name] = await channel.push_card(
+                    query_db,
+                    title=f'会议纪要：{meeting.title}（v{minutes.version}）',
+                    markdown=minutes.summary_md or '',
+                    url=doc_url,
+                )
+            except Exception as exc:
+                logger.warning(f'纪要推送通道 {channel.name} 失败：{exc}')
+                channel_results[channel.name] = {'ok': False, 'message': str(exc)}
+
         return {
             'mode': mode,
             'feishuDocToken': doc_token,
@@ -708,4 +730,5 @@ class MinutesService:
             'syncedActionCount': int(synced_count),
             'pushStatus': push_status,
             'pushTime': push_time,
+            'channelResults': channel_results,
         }

@@ -22,6 +22,8 @@ os.environ.setdefault(
 os.environ.setdefault('DB_DEFAULT_SOURCE', 'primary')
 
 import pytest_asyncio
+from sqlalchemy.dialects.mysql import LONGTEXT
+from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from config.database import Base
@@ -30,13 +32,21 @@ from module_meeting.entity.do.meeting_do import (  # noqa: F401
     MtActionItem,
     MtActionReminder,
     MtMeeting,
+    MtMinutes,
 )
+
+@compiles(LONGTEXT, 'sqlite')
+def _compile_longtext_sqlite(type_, compiler, **kw):  # noqa: ANN001, ANN202
+    """内存 SQLite 不支持 mysql.LONGTEXT，编译为 TEXT。"""
+    return 'TEXT'
+
 
 _TABLES = [
     _sys_config_model.__table__,
     MtMeeting.__table__,
     MtActionItem.__table__,
     MtActionReminder.__table__,
+    MtMinutes.__table__,
 ]
 
 
