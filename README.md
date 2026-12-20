@@ -4,9 +4,9 @@
 
 # OpenMeeting (MeetingAI)
 
-### 开源 AI 实时智能会议助手 · 2D 数字人 · 快慢双脑推理 · 声纹分离 · 智能纪要与飞书闭环
+### 开源 AI 实时智能会议助手 · 2D 数字人 · 快慢双脑推理 · 声纹分离 · 智能纪要与双通道待办闭环
 
-**Open-Source Real-Time AI Meeting Assistant with Live ASR, Speaker Diarization, 2D Digital Human Avatar, Dual-Brain LLM, Structured Meeting Minutes & Feishu/Lark Integration**
+**Open-Source Real-Time AI Meeting Assistant with Live ASR, Speaker Diarization, 2D Digital Human Avatar, Dual-Brain LLM, Structured Meeting Minutes & Feishu/Lark/WeCom Integration**
 
 <p align="center">
   <a href="https://github.com/gytai/MeetingAI/stargazers">
@@ -56,6 +56,17 @@
 
 ---
 
+## 📌 当前版本与验收状态
+
+当前 `main` 已完成并验收 P0，最终提交为 `180ac8e`：
+
+- **待办跟进闭环**：会议纪要拆解行动项后可在站内跟踪，飞书任务状态按计划轮询对账并回写；逾期待办按日催办并记录发送结果。
+- **飞书 / 企业微信双通道推送**：纪要推送与逾期催办统一走通道开关，企微推送失败会隔离并记录，不阻断飞书主流程。飞书支持云文档、群卡片和任务 v2；企业微信通过群机器人 Webhook 单向推送。
+- **数据工程部周会试点**：会议系列填写 `数据工程部周会` 后，新会议可带出上次同系列的未完成待办，用于周会复盘跟进。
+- **P1 会前自动化**：暂缓，不纳入当前验收范围。当前版本说明仅覆盖已实现的会中与会后能力。
+
+---
+
 ## ✨ 核心功能亮点
 
 ### 1. 🎙️ 实时会议室 & 2D 数字人互动（Voice AI & Barge-in）
@@ -96,7 +107,13 @@
   3. 将拆解出的行动项自动同步为 **飞书任务 v2** 并返回任务 GUID。
 - **Mock / Real 双模式**：无飞书应用凭据时自动运行本地模拟模式，便于开发与演示。
 
-### 7. 🔌 可插拔 AI 供应商 & 企业级底座
+### 7. 🔁 待办跟进闭环 & 飞书 / 企业微信双通道推送
+- **统一推送通道**：纪要卡片和逾期催办通过 `module_push` 按开关下发到飞书与企业微信，分别记录通道结果。
+- **待办状态闭环**：飞书任务状态每 10 分钟轮询对账并幂等回写站内待办；每日 09:30 扫描逾期未完成事项并按已启用通道催办，已完成和已取消事项不会催办。
+- **系列会议复盘**：会议的 `series_key` 可关联同一系列会议，新建会议时带出最近一次会议的未完成待办。数据工程部周会可直接使用 `数据工程部周会` 作为系列值。
+- **企业微信能力边界**：企微群机器人仅支持纪要卡片、催办和连通测试等单向推送，不支持企微侧原生任务创建或待办状态回写；待办状态以站内和飞书任务为准。未填写 Webhook 时返回稳定的 mock 回执。
+
+### 8. 🔌 可插拔 AI 供应商 & 企业级底座
 - **标准插座架构**：`module_ai/providers` 定义统一的 `BaseASRProvider`、`BaseLLMProvider`、`BaseTTSProvider` 接口，支持在 Web 后台「AI 引擎与飞书配置」页面动态修改配置、连通性测速并实时热生效（敏感 API Key 自动脱敏）。
 - **广泛模型兼容**：LLM 层采用标准 OpenAI 兼容协议，开箱支持 **阿里云百炼（Qwen）**、**DeepSeek**、**火山方舟（Doubao）**、**OpenAI** 及 **Ollama / vLLM** 本地部署模型，且支持快/慢/兜底三模型独立配置与故障降级。
 - **液态玻璃 UI & 企业级基础设施**：内置现代化 Liquid Glass 主题与完整后台能力（RBAC 权限、部门/岗位/字典管理、操作与登录日志、OAuth 2.0 / OIDC 统一认证中心、插件系统、文件管理、传输层加密、国际化 i18n、代码生成器）。
@@ -126,6 +143,10 @@ flowchart TD
         Redis[("Redis 实时热上下文 & 冷却锁")]
     end
 
+    subgraph Push["统一推送通道 (module_push)"]
+        Channels["PushChannel（按开关启用）"]
+    end
+
     subgraph Providers["可插拔 AI 供应商层 (module_ai/providers)"]
         ASR["ASR: 阿里云 Paraformer / Mock"]
         LLM["LLM: OpenAI 兼容 (Qwen / DeepSeek / 火山 / Ollama) / Mock"]
@@ -137,6 +158,8 @@ flowchart TD
         Card["飞书群交互卡片"]
         Task["飞书任务 v2"]
     end
+
+    WeCom["企业微信群机器人 Webhook（仅推送）"]
 
     Room <-->|"PCM 音频流 / 控制信令 / 字幕 / TTS"| WS
     WS --> SM
@@ -152,7 +175,9 @@ flowchart TD
     MinutesUI <--> MeetingMod
     MeetingMod <--> DB
     MeetingMod --> Analyzer --> LLM
-    MeetingMod -->|"一键闭环推送"| Docx & Card & Task
+    MeetingMod --> Channels
+    Channels --> Docx & Card & Task
+    Channels --> WeCom
 ```
 
 ---
@@ -166,7 +191,7 @@ flowchart TD
 | **AI 与语音** | OpenAI Compatible API（阿里云百炼 Qwen / DeepSeek / OpenAI / Ollama）、阿里云 Paraformer 实时 ASR、CosyVoice 流式 TTS、`sherpa-onnx`（3D-Speaker CAM++ 声纹）、`ffmpeg` |
 | **Web 前端** | Vue 3.5、TypeScript 5.9、Vite 8、Element Plus、Pinia、Vue Router、ECharts、Mermaid、Monaco Editor、Liquid Glass SCSS |
 | **移动端** | uni-app + Vue 3 + Tailwind CSS（位于 `frontend/mobile`） |
-| **协作集成** | 飞书 / Lark OpenAPI（云文档 Docx、群卡片消息、任务 v2、扫码绑定） |
+| **协作集成** | 飞书 / Lark OpenAPI（云文档 Docx、群卡片消息、任务 v2、扫码绑定）与企业微信群机器人 Webhook（仅推送） |
 
 ---
 
@@ -200,6 +225,8 @@ mysql -u root -p ruoyi-fastapi < backend/sql/meeting_ai_init.sql
 ```
 
 > 若使用 PostgreSQL，先导入 `backend/sql/ruoyi-fastapi-pg.sql`，再参考 `backend/sql/meeting_ai_init.sql` 初始化会议模块数据表与菜单。
+
+已有数据库升级 P0 结构时，在后端目录执行 `alembic upgrade head`，然后按 [推送通道配置说明](./docs/push_channels.md) 补齐推送配置与调度任务。首次全量初始化使用的 `backend/sql/meeting_ai_init.sql` 已包含 P0 相关表、配置和任务种子。
 
 ### 3. 启动后端服务
 
@@ -245,8 +272,8 @@ pnpm run dev
 1. **会议列表**：创建会议或直接上传离线录音建会；
 2. **实时会议室**：点击「进入会议室」开启麦克风实时转写（或点击「拟真发言模拟」免麦演示小美唤醒、插话预警与语音打断）；
 3. **会议纪要**：查看结构化纪要、小美智能场景洞察、章节划分、精致分享卡片、录音试听与飞书一键同步；
-4. **待办行动项**：跟踪会议拆解任务并单条同步飞书任务；
-5. **AI 引擎与飞书配置**：热切换 Mock / Cloud 模式与模型参数。
+4. **待办行动项**：跟踪会议拆解任务、单条同步飞书任务，并查看状态对账与逾期催办结果；
+5. **AI 引擎与飞书配置**：热切换 Mock / Cloud 模式、模型参数和飞书 / 企微推送通道。
 
 > 💡 **关于 Docker Compose**：仓库根目录提供 `docker-compose.my.yml` 与 `docker-compose.pg.yml` 作为部署参考模板；若直接用于当前简化后的 `backend/` 与 `frontend/web/` 目录结构，请先将 compose 文件中的 `context` 路径与 SQL 挂载路径对齐当前目录。
 
@@ -266,6 +293,11 @@ pnpm run dev
 | **流式 TTS** | `meeting.ai.tts.provider` / `tts.voice` | `aliyun_cosyvoice` / `cosyvoice-v3-flash:longxiaochun` | 2D 数字人流式语音合成音色 |
 | **慢思考阀门** | `slow_brain.interval` / `threshold` / `cooldown` | `25s` / `8分` / `180s` | 巡检周期、主动插话严重度门槛与冷却时长 |
 | **飞书联动** | `meeting.feishu.mode` / `app_id` / `app_secret` | `mock` / *(空)* | 设为 `real` 并填写飞书自建应用凭据后启用真实云文档/群卡片/任务同步 |
+| **推送通道开关** | `meeting.push.feishu.enabled` / `meeting.push.wecom.enabled` | `1` / `0` | 分别控制飞书与企微的纪要推送、待办催办；两路可同时开启 |
+| **企微 Webhook** | `meeting.push.wecom.webhook_url` | *(留空)* | 企业微信群机器人地址；留空时企微通道返回 mock 回执 |
+| **企微签名密钥** | `meeting.push.wecom.secret` | *(留空)* | 可选的企微机器人签名密钥，后台保存和展示时脱敏 |
+
+企微配置在 **「智能会议 → AI 引擎与飞书配置 → 推送通道」** 中填写并可发起连通测试。README 不保存任何 Webhook、密钥或凭证值。
 
 ### 本地神经声纹模型（可选增强）
 
@@ -289,6 +321,7 @@ MeetingAI/
 │   │   └── providers/                      # 可插拔供应商（OpenAI 兼容 LLM / 阿里云 ASR & TTS / Mock）
 │   ├── module_meeting/                     # 会议业务模块（Controller / Service / DAO / Entity）
 │   ├── module_feishu/                      # 飞书开放平台联动（云文档 / 群卡片 / 任务 v2 / 扫码绑定）
+│   ├── module_push/                        # 统一推送通道（飞书 / 企业微信）
 │   ├── module_admin/                       # 企业级基础管理（RBAC / 字典 / 参数 / 日志 / 监控）
 │   ├── module_identity/                    # OAuth 2.0 / OIDC 统一认证中心
 │   ├── module_plugin/                      # 插件生命周期管理与运行时
@@ -313,6 +346,7 @@ MeetingAI/
 - [完整系统架构与产品设计方案](./docs/meeting_assistant_design.md) — 双脑架构、回声消除、语音打断、成本测算与状态机详解
 - [REST & WebSocket 详细接口规范](./docs/meeting_ai_api_spec.md) — 会议/纪要/待办/配置 REST 接口、WebSocket 信令协议与 Redis Key 规范
 - [AI Prompt 工程文档](./docs/meeting_ai_prompts.md) — 快慢双脑、纪要生成与场景分析提示词设计
+- [推送通道配置说明](./docs/push_channels.md) — 飞书 / 企微开关、Webhook 配置、能力边界与存量库升级
 - [后端 CLI 使用说明](./backend/docs/cli_usage.md)
 - [统一认证中心（OIDC / OAuth 2.0）接入指南](./backend/docs/unified_authentication_developer_guide.md)
 - [传输层加解密配置说明](./backend/docs/transport_crypto_config.md)
@@ -326,6 +360,9 @@ MeetingAI/
 # 运行后端会议 AI、录音与纪要分析测试
 cd backend
 .venv/bin/pytest tests/test_meeting_ai_e2e.py tests/test_meeting_recordings.py tests/test_minutes_analyzer.py
+
+# 运行 P0 推送通道与待办闭环测试
+.venv/bin/pytest tests/module_push
 
 # 运行 Web 前端类型检查与单元测试
 cd frontend/web
