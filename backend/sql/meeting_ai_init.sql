@@ -303,7 +303,7 @@ INSERT INTO sys_config (config_id, config_name, config_key, config_value, config
   (118, '飞书联动-AppSecret',            'meeting.feishu.app_secret',         '',                                                       'N', 'admin', SYSDATE(), '飞书自建应用 App Secret'),
   (119, '飞书联动-默认纪要接收群ID',     'meeting.feishu.default_chat_id',    'oc_demo_product_group',                                  'N', 'admin', SYSDATE(), '默认飞书群 chat_id'),
   (120, '推送通道-飞书开关',             'meeting.push.feishu.enabled',       '1',                                                      'N', 'admin', SYSDATE(), '1=纪要推送/催办走飞书通道 0=关闭'),
-  (121, '推送通道-企微开关',             'meeting.push.wecom.enabled',        '0',                                                      'N', 'admin', SYSDATE(), '1=纪要推送/催办走企微通道 0=关闭（企微 real 接入选型后补）'),
+  (121, '推送通道-企微开关',             'meeting.push.wecom.enabled',        '0',                                                      'N', 'admin', SYSDATE(), '1=纪要推送/催办走企微通道 0=关闭（企微群机器人仅推送，不支持待办状态回写）'),
   (122, '推送通道-企微机器人Webhook',    'meeting.push.wecom.webhook_url',    '',                                                       'N', 'admin', SYSDATE(), '企微群自定义机器人 Webhook 地址'),
   (123, '推送通道-企微签名密钥',         'meeting.push.wecom.secret',         '',                                                       'N', 'admin', SYSDATE(), '企微机器人签名密钥（可选）');
 
