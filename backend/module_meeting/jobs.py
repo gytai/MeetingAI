@@ -78,7 +78,7 @@ async def run_remind_overdue_actions(db: AsyncSession, today: date | None = None
                 select(MtActionItem, MtMeeting)
                 .join(MtMeeting, MtMeeting.meeting_id == MtActionItem.meeting_id)
                 .where(
-                    MtActionItem.status != '2',
+                    MtActionItem.status.in_(UNFINISHED_STATUSES),
                     MtActionItem.due_date.isnot(None),
                     MtActionItem.due_date < today,
                     MtMeeting.del_flag == '0',

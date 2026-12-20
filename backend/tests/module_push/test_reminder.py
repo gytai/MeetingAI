@@ -32,6 +32,7 @@ async def test_remind_filters_and_records(data_session):
     overdue = await _seed(data_session, due=TODAY - timedelta(days=2), assignee='李四')
     await _seed(data_session, due=TODAY + timedelta(days=1))  # 未逾期
     await _seed(data_session, due=TODAY - timedelta(days=1), status='2')  # 已完成
+    await _seed(data_session, due=TODAY - timedelta(days=1), status='3')  # 已取消
     await _seed(data_session, due=None)  # 无截止日
 
     with patch(

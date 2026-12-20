@@ -355,6 +355,8 @@ CREATE TABLE IF NOT EXISTS mt_action_reminder (
   CONSTRAINT fk_mt_reminder_action FOREIGN KEY (action_id) REFERENCES mt_action_item (action_id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='会议待办催办记录表';
 
+-- 幂等：先删后插，存量库重跑不主键冲突
+DELETE FROM sys_job WHERE job_id IN (7, 8);
 INSERT INTO sys_job (job_id, job_name, job_group, job_store, job_executor, invoke_target, job_args, job_kwargs, cron_expression, time_zone, misfire_grace_time, coalesce, max_instances, status, create_by, create_time, update_by, update_time, remark) VALUES
 (7, '飞书待办状态对账', 'meeting', 'default', 'default', 'module_meeting.jobs.sync_feishu_action_status', '[]', '{}', '0 */10 * * * ?', 'Asia/Shanghai', 60, true, 1, '0', 'admin', SYSDATE(3), '', NULL, '轮询飞书任务状态回写 mt_action_item（幂等）'),
 (8, '逾期待办催办', 'meeting', 'default', 'default', 'module_meeting.jobs.remind_overdue_actions', '[]', '{}', '0 30 9 * * ?', 'Asia/Shanghai', 300, true, 1, '0', 'admin', SYSDATE(3), '', NULL, '每日扫描逾期未完成待办并按已启用通道催办');
