@@ -62,6 +62,9 @@ export interface MeetingItem {
   needsMinutesRegenerate?: boolean
   pendingTranscriptCount?: number
   minutesSyncHint?: string | null
+  recordingCount?: number
+  pendingRecordingCount?: number
+  reprocessing?: boolean
 }
 
 export interface MeetingQuery extends PageQuery, DateRangeQuery {
@@ -93,6 +96,72 @@ export interface MeetingEndResult {
   minutesId?: number | null
   minutesVersion?: number | null
   actionCount?: number
+  recordingCount?: number
+  pendingRecordingCount?: number
+  minutesSkippedReason?: string
+}
+
+export type RecordingSourceType = 'online_recording' | 'offline_import' | string
+export type RecordingTranscribeStatus = 'pending' | 'transcribing' | 'completed' | 'failed' | string
+
+export interface MeetingRecordingItem {
+  recordingId: number
+  meetingId: number
+  title: string
+  sourceType: RecordingSourceType
+  fileName: string
+  filePath?: string
+  fileSize: number
+  mimeType: string
+  durationMs: number
+  transcribeStatus: RecordingTranscribeStatus
+  transcribeError?: string | null
+  transcriptCount: number
+  transcribedAt?: string | null
+  createBy?: string | null
+  createTime?: string | null
+  updateTime?: string | null
+}
+
+export interface ImportRecordingsResult {
+  meeting: MeetingItem
+  recordings: MeetingRecordingItem[]
+}
+
+export interface ReprocessRecordingsRequest {
+  recordingIds?: number[]
+  retranscribeAll?: boolean
+  regenerateMinutes?: boolean
+  background?: boolean
+}
+
+export interface ReprocessRecordingsStatus {
+  meetingId: number
+  running: boolean
+  stage: 'idle' | 'transcribing' | 'summarizing' | 'completed' | 'failed' | string
+  totalRecordings: number
+  completedRecordings: number
+  failedRecordings: number
+  currentRecordingTitle: string
+  transcriptCountAdded: number
+  minutesGenerated: boolean
+  minutesId?: number | null
+  minutesVersion?: number | null
+  error: string
+  message: string
+}
+
+export interface MeetingServiceHealth {
+  mode: string
+  effectiveMode: string
+  asrOk: boolean
+  asrLatencyMs: number
+  asrMessage: string
+  llmOk: boolean
+  llmLatencyMs: number
+  llmMessage: string
+  allOk: boolean
+  checkedAt?: string
 }
 
 export interface TranscriptItem {
@@ -152,6 +221,132 @@ export interface QaLogItem {
   createTime?: string | null
 }
 
+export interface MinutesAnalysisHeroMeta {
+  meetingDate: string
+  topicCount: number
+  durationLabel: string
+  participantCount?: number
+}
+
+export interface MinutesAnalysisHero {
+  category: string
+  title: string
+  timeLabel: string
+  subtitle: string
+  tags: string[]
+  meta: MinutesAnalysisHeroMeta
+}
+
+export interface MinutesAnalysisOutlineItem {
+  segmentId: string
+  title: string
+  timeRange: string
+  accentColor: string
+}
+
+export interface MinutesAnalysisChapterOverview {
+  segmentId: string
+  timestamp: string
+  title: string
+  summary: string
+}
+
+export interface MinutesAnalysisBulletGroup {
+  title: string
+  icon?: string
+  bullets: string[]
+}
+
+export interface MinutesAnalysisCompareColumn {
+  title: string
+  bullets: string[]
+}
+
+export interface MinutesAnalysisSpeakerQuote {
+  style: 'quote_mark' | 'speaker_badge' | string
+  speaker: string
+  quote: string
+}
+
+export interface MinutesAnalysisModule {
+  no: number
+  title: string
+  kind: 'list_watermark' | 'list_cards' | 'compare' | 'speakers' | 'insights' | string
+  groups?: MinutesAnalysisBulletGroup[]
+  compare?: {
+    left: MinutesAnalysisCompareColumn
+    right: MinutesAnalysisCompareColumn
+  } | null
+  quotes?: MinutesAnalysisSpeakerQuote[]
+  insights?: string[]
+}
+
+export interface MinutesAnalysisSegment {
+  segmentId: string
+  title: string
+  timeRange: string
+  summary: string
+  accentColor: string
+  calloutParagraphs: string[]
+  modules: MinutesAnalysisModule[]
+}
+
+export interface MinutesAnalysisSpeakerStat {
+  speaker: string
+  turnCount: number
+  charCount: number
+  ratio: number
+  durationSec: number
+  keyPoints: string[]
+}
+
+export interface MinutesAnalysisSceneScore {
+  dimension: string
+  score: number
+  comment: string
+}
+
+export interface MinutesAnalysisSceneInsight {
+  overallScore: number
+  sceneType: string
+  executiveSummary: string
+  dimensions: MinutesAnalysisSceneScore[]
+  highlights: string[]
+  risksAndGaps: string[]
+  speakerStats: MinutesAnalysisSpeakerStat[]
+}
+
+export interface MinutesAnalysisReport {
+  schemaVersion: string
+  generatedAt: string
+  sourceMinutesId?: number | null
+  sourceVersion?: number | null
+  hero: MinutesAnalysisHero
+  outline: MinutesAnalysisOutlineItem[]
+  chapters: MinutesAnalysisChapterOverview[]
+  segments: MinutesAnalysisSegment[]
+  sceneInsight: MinutesAnalysisSceneInsight
+  disclaimer: string
+}
+
+export interface MeetingMinutesAnalysisResponse {
+  meetingId: number
+  meetingTitle?: string
+  minutesId?: number | null
+  version?: number | null
+  analyzing: boolean
+  hasAnalysis: boolean
+  analysisReport?: MinutesAnalysisReport | null
+  needsMinutesRegenerate?: boolean
+  minutesSyncHint?: string
+}
+
+export interface AnalyzeMinutesRequest {
+  minutesId?: number | null
+  forceRegenerate?: boolean
+  background?: boolean
+}
+
 export interface MinutesStructuredJson {
   summary?: string
   topics?: Array<string | { title?: string; summary?: string; conclusion?: string }>
@@ -160,6 +355,8 @@ export interface MinutesStructuredJson {
   divergences?: Array<string | { topic?: string; detail?: string }>
   risks?: Array<string | { title?: string; detail?: string; severity?: number }>
   participants?: string[]
+  analysisReport?: MinutesAnalysisReport | null
+  analysis_report?: MinutesAnalysisReport | null
   [key: string]: unknown
 }
 
@@ -183,6 +380,7 @@ export interface MeetingMinutesItem {
 export interface MeetingMinutesDetail {
   meeting?: MeetingItem | null
   generating?: boolean
+  analyzing?: boolean
   minutesSyncStatus?: MinutesSyncStatus | null
   needsMinutesRegenerate?: boolean
   pendingTranscriptCount?: number
@@ -280,11 +478,16 @@ export interface MeetingAIConfig {
   slowBrainThreshold: number
   slowBrainCooldown: number
   followupWindow: number
-  feishuMode: 'mock' | 'real'
+  feishuMode: 'mock' | 'real' | 'webhook'
   feishuAppId: string
   feishuAppSecret: string
   feishuAppSecretConfigured?: boolean
   feishuDefaultChatId: string
+  feishuBotName?: string
+  feishuBotAvatar?: string
+  feishuWebhookUrl?: string
+  feishuWebhookSecret?: string
+  feishuWebhookSecretConfigured?: boolean
 }
 
 export interface AIConfigTestResult {
@@ -310,6 +513,31 @@ export interface FeishuChatItem {
   mode?: string
 }
 
+export type FeishuBrand = 'feishu' | 'lark'
+
+export interface FeishuQrStartResult {
+  sessionId: string
+  verificationUri: string
+  userCode: string
+  expiresIn: number
+  interval: number
+  brand: FeishuBrand
+}
+
+export interface FeishuQrPollResult {
+  status: 'pending' | 'completed' | 'denied' | 'expired' | 'failed'
+  message: string
+  interval: number
+  appId?: string | null
+  botName?: string | null
+  botAvatar?: string | null
+  openId?: string | null
+  tenantBrand?: string | null
+  feishuOk?: boolean | null
+  feishuMessage?: string | null
+  chats?: FeishuChatItem[] | null
+}
+
 /* ==================== WebSocket 协议类型 ==================== */
 
 export interface WsClientEnvelope<T = Record<string, unknown>> {
@@ -326,6 +554,36 @@ export interface WsSessionReadyPayload {
   interjectMode?: InterjectMode
   providerMode?: string
   rollingSummary?: string
+  recordingCount?: number
+  pendingRecordingCount?: number
+  asrAvailable?: boolean
+  llmAvailable?: boolean
+  serviceStatusReason?: string
+}
+
+export interface WsServiceStatusPayload {
+  effectiveMode?: string
+  asrAvailable: boolean
+  llmAvailable: boolean
+  allAvailable: boolean
+  asrMessage?: string
+  llmMessage?: string
+  reason?: string
+  recordingOnlyMode?: boolean
+}
+
+export interface WsRecordingSavedPayload {
+  recordingId: number
+  meetingId: number
+  title: string
+  sourceType: string
+  fileName: string
+  fileSize: number
+  durationMs: number
+  transcribeStatus: string
+  transcriptCount: number
+  recordingCount: number
+  pendingRecordingCount: number
 }
 
 export interface WsTranscriptUpdatePayload {
@@ -424,6 +682,8 @@ export interface WsServerEnvelope<T = Record<string, unknown>> {
     | 'PROACTIVE_INSIGHT'
     | 'ROLLING_SUMMARY'
     | 'SPEAKER_RENAMED'
+    | 'SERVICE_STATUS'
+    | 'RECORDING_SAVED'
     | 'ERROR'
     | 'PONG'
   ts?: number
@@ -550,6 +810,27 @@ export function generateMeetingMinutes(meetingId: EntityId) {
   })
 }
 
+export function getMeetingMinutesAnalysis(
+  meetingId: EntityId,
+  params?: { minutesId?: number | null }
+) {
+  return request<DataResponse<MeetingMinutesAnalysisResponse>>({
+    url: `/meeting/minutes/${meetingId}/analysis`,
+    method: 'get',
+    params,
+  })
+}
+
+export function analyzeMeetingMinutes(meetingId: EntityId, data?: AnalyzeMinutesRequest) {
+  return request<DataResponse<MeetingMinutesAnalysisResponse>>({
+    url: `/meeting/minutes/${meetingId}/analyze`,
+    method: 'post',
+    data: data ?? {},
+    timeout: 180000,
+    headers: { repeatSubmit: false },
+  })
+}
+
 export function updateMeetingMinutes(minutesId: EntityId, data: UpdateMinutesRequest) {
   return request<DataResponse<MeetingMinutesItem>>({
     url: `/meeting/minutes/${minutesId}`,
@@ -649,10 +930,171 @@ export function testMeetingAIConfig(data?: Partial<MeetingAIConfig>) {
   })
 }
 
-export function listFeishuChats() {
+export function getMeetingAIServiceHealth() {
+  return request<DataResponse<MeetingServiceHealth>>({
+    url: '/meeting/config/ai/health',
+    method: 'get',
+    timeout: 12000,
+  })
+}
+
+/* ==================== 5. 录音留存、离线导入与对话原文接口 ==================== */
+
+export function listMeetingRecordings(meetingId: EntityId) {
+  return request<DataResponse<MeetingRecordingItem[]>>({
+    url: `/meeting/${meetingId}/recordings`,
+    method: 'get',
+  })
+}
+
+export function uploadMeetingRecordings(meetingId: EntityId, files: File[]) {
+  const formData = new FormData()
+  for (const file of files) {
+    formData.append('files', file)
+  }
+  return request<DataResponse<MeetingRecordingItem[]>>({
+    url: `/meeting/${meetingId}/recordings/upload`,
+    method: 'post',
+    data: formData,
+    timeout: 300000,
+    headers: {
+      'Content-Type': 'multipart/form-data',
+      repeatSubmit: false,
+      encrypt: false,
+    },
+  })
+}
+
+export function importRecordingsAsMeeting(payload: {
+  files: File[]
+  title?: string
+  description?: string
+}) {
+  const formData = new FormData()
+  for (const file of payload.files) {
+    formData.append('files', file)
+  }
+  if (payload.title) formData.append('title', payload.title)
+  if (payload.description) formData.append('description', payload.description)
+  return request<DataResponse<ImportRecordingsResult>>({
+    url: '/meeting/recordings/import',
+    method: 'post',
+    data: formData,
+    timeout: 300000,
+    headers: {
+      'Content-Type': 'multipart/form-data',
+      repeatSubmit: false,
+      encrypt: false,
+    },
+  })
+}
+
+export function fetchMeetingRecordingBlob(recordingId: EntityId) {
+  return request<Blob>({
+    url: `/meeting/recordings/${recordingId}/stream`,
+    method: 'get',
+    responseType: 'blob',
+    timeout: 120000,
+    headers: {
+      encrypt: false,
+      encryptResponse: false,
+    },
+  })
+}
+
+export function deleteMeetingRecording(recordingId: EntityId) {
+  return request<DataResponse<{ recordingId: number; meetingId: number }>>({
+    url: `/meeting/recordings/${recordingId}`,
+    method: 'delete',
+  })
+}
+
+export function reprocessMeetingRecordings(
+  meetingId: EntityId,
+  data?: ReprocessRecordingsRequest
+) {
+  return request<DataResponse<ReprocessRecordingsStatus>>({
+    url: `/meeting/${meetingId}/recordings/reprocess`,
+    method: 'post',
+    data: data ?? { regenerateMinutes: true, background: true },
+    timeout: 180000,
+    headers: { repeatSubmit: false },
+  })
+}
+
+export function getMeetingReprocessStatus(meetingId: EntityId) {
+  return request<DataResponse<ReprocessRecordingsStatus>>({
+    url: `/meeting/${meetingId}/recordings/reprocess-status`,
+    method: 'get',
+  })
+}
+
+export function exportMeetingTranscripts(meetingId: EntityId) {
+  return request<Blob>({
+    url: `/meeting/${meetingId}/transcripts/export`,
+    method: 'get',
+    responseType: 'blob',
+    headers: {
+      encrypt: false,
+      encryptResponse: false,
+    },
+  })
+}
+
+export function renameMeetingTranscriptSpeaker(
+  meetingId: EntityId,
+  data: { oldSpeaker?: string; newSpeaker: string; transcriptId?: number | null }
+) {
+  return request<DataResponse<{ updatedCount: number }>>({
+    url: `/meeting/${meetingId}/transcripts/speaker`,
+    method: 'patch',
+    data,
+  })
+}
+
+export function listFeishuChats(strict = false) {
   return request<DataResponse<FeishuChatItem[]> | RowsResponse<FeishuChatItem>>({
     url: '/meeting/config/feishu/chats',
     method: 'get',
+    params: strict ? { strict: true } : undefined,
+  })
+}
+
+export function startFeishuQrBind(brand: FeishuBrand = 'feishu') {
+  return request<DataResponse<FeishuQrStartResult>>({
+    url: '/meeting/config/feishu/qr/start',
+    method: 'post',
+    data: { brand },
+    timeout: 20000,
+    headers: { repeatSubmit: false },
+  })
+}
+
+export function pollFeishuQrBind(sessionId: string) {
+  return request<DataResponse<FeishuQrPollResult>>({
+    url: '/meeting/config/feishu/qr/poll',
+    method: 'get',
+    params: { sessionId },
+    timeout: 20000,
+    headers: { repeatSubmit: false },
+  })
+}
+
+export function unbindFeishuConfig() {
+  return request<DataResponse<MeetingAIConfig>>({
+    url: '/meeting/config/feishu/unbind',
+    method: 'post',
+    headers: { repeatSubmit: false },
+  })
+}
+
+export function testFeishuWebhook(data?: { webhookUrl?: string; webhookSecret?: string }) {
+  return request<DataResponse<{ ok: boolean; latencyMs: number; message: string }>>({
+    url: '/meeting/config/feishu/webhook/test',
+    method: 'post',
+    data,
+    timeout: 20000,
+    headers: { repeatSubmit: false },
   })
 }
 

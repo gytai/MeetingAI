@@ -114,6 +114,17 @@
       </el-col>
       <el-col :span="1.5">
         <el-button
+          v-hasPermi="['meeting:meeting:add']"
+          type="success"
+          plain
+          icon="Upload"
+          @click="openImportNewMeeting"
+        >
+          离线导入录音
+        </el-button>
+      </el-col>
+      <el-col :span="1.5">
+        <el-button
           v-hasPermi="['meeting:meeting:remove']"
           type="danger"
           plain
@@ -179,6 +190,48 @@
           >
             {{ statusLabel(row.status) }}
           </el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column
+        label="录音 / 原文"
+        min-width="155"
+        align="center"
+      >
+        <template #default="{ row }">
+          <div class="recording-meta-cell">
+            <div class="rec-tags-row">
+              <el-tag
+                v-if="row.pendingRecordingCount > 0"
+                type="warning"
+                effect="dark"
+                size="small"
+              >
+                {{ row.pendingRecordingCount }} 段待转写
+              </el-tag>
+              <el-tag
+                v-else-if="row.recordingCount > 0"
+                type="success"
+                effect="plain"
+                size="small"
+              >
+                {{ row.recordingCount }} 段录音
+              </el-tag>
+              <span
+                v-else
+                class="meta-muted"
+              >
+                暂无录音
+              </span>
+            </div>
+            <el-button
+              link
+              type="primary"
+              size="small"
+              @click="openTranscripts(row as MeetingItem)"
+            >
+              对话原文 ({{ row.transcriptCount || 0 }}条)
+            </el-button>
+          </div>
         </template>
       </el-table-column>
       <el-table-column
@@ -257,13 +310,15 @@
       </el-table-column>
       <el-table-column
         label="操作"
-        width="400"
+        width="410"
         align="center"
         fixed="right"
+        class-name="meeting-action-col"
       >
         <template #default="{ row }">
           <div class="action-btns">
             <el-button
+              class="action-btn action-btn--primary"
               type="primary"
               size="small"
               icon="VideoCamera"
@@ -272,7 +327,20 @@
               进入会议室
             </el-button>
             <el-button
-              v-if="row.needsMinutesRegenerate"
+              v-if="row.pendingRecordingCount > 0 || row.reprocessing"
+              v-hasPermi="['meeting:minutes:edit']"
+              class="action-btn action-btn--warn"
+              type="warning"
+              size="small"
+              icon="RefreshRight"
+              :loading="reprocessingId === row.meetingId || Boolean(row.reprocessing)"
+              @click="handleReprocessRow(row as MeetingItem)"
+            >
+              重新转写汇总
+            </el-button>
+            <el-button
+              v-else-if="row.needsMinutesRegenerate"
+              class="action-btn action-btn--warn"
               type="warning"
               size="small"
               icon="MagicStick"
@@ -283,41 +351,75 @@
             </el-button>
             <el-button
               v-else
+              class="action-btn action-btn--secondary"
               type="success"
-              plain
               size="small"
               icon="Document"
               @click="openMinutes(row as MeetingItem)"
             >
-              纪要与待办
+              纪要总结
             </el-button>
+
+            <span
+              class="action-divider"
+              aria-hidden="true"
+            />
+
             <el-button
-              v-if="row.needsMinutesRegenerate"
-              link
-              type="success"
+              class="action-btn action-btn--ghost"
+              text
               size="small"
-              @click="openMinutes(row as MeetingItem)"
+              @click="openTranscripts(row as MeetingItem)"
             >
-              查看纪要
+              对话原文
             </el-button>
             <el-button
               v-hasPermi="['meeting:meeting:edit']"
-              link
-              type="primary"
-              icon="Edit"
-              @click="handleUpdate(row as MeetingItem)"
+              class="action-btn action-btn--ghost"
+              text
+              size="small"
+              @click="openImportForMeeting(row as MeetingItem)"
             >
-              编辑
+              导录音
             </el-button>
-            <el-button
+            <span
+              v-hasPermi="['meeting:meeting:edit']"
+              class="action-icon-slot"
+            >
+              <el-tooltip
+                content="编辑会议"
+                placement="top"
+                :show-after="300"
+              >
+                <el-button
+                  class="action-btn action-btn--icon"
+                  text
+                  size="small"
+                  icon="Edit"
+                  aria-label="编辑会议"
+                  @click="handleUpdate(row as MeetingItem)"
+                />
+              </el-tooltip>
+            </span>
+            <span
               v-hasPermi="['meeting:meeting:remove']"
-              link
-              type="danger"
-              icon="Delete"
-              @click="handleDelete(row as MeetingItem)"
+              class="action-icon-slot"
             >
-              删除
-            </el-button>
+              <el-tooltip
+                content="删除会议"
+                placement="top"
+                :show-after="300"
+              >
+                <el-button
+                  class="action-btn action-btn--icon is-danger"
+                  text
+                  size="small"
+                  icon="Delete"
+                  aria-label="删除会议"
+                  @click="handleDelete(row as MeetingItem)"
+                />
+              </el-tooltip>
+            </span>
           </div>
         </template>
       </el-table-column>
@@ -504,6 +606,14 @@
         </el-button>
       </template>
     </el-dialog>
+
+    <!-- 离线导入录音弹窗（新建会议 / 向已有会议追加多段录音） -->
+    <ImportRecordingDialog
+      v-model="importDialogOpen"
+      :meeting-id="importTargetMeetingId"
+      :meeting-name="importTargetMeetingName"
+      @imported="handleRecordingsImported"
+    />
   </div>
 </template>
 
@@ -520,6 +630,7 @@ import {
   getMeeting,
   listFeishuChats,
   listMeetings,
+  reprocessMeetingRecordings,
   unwrapListResponse,
   updateMeeting,
   type FeishuChatItem,
@@ -529,6 +640,7 @@ import {
   type MeetingQuery,
   type MeetingStatus,
 } from '@/api/meeting'
+import ImportRecordingDialog from './components/ImportRecordingDialog.vue'
 
 const router = useRouter()
 const queryRef = useTemplateRef<FormInstance>('queryRef')
@@ -537,6 +649,10 @@ const formRef = useTemplateRef<FormInstance>('formRef')
 const loading = ref(false)
 const submitting = ref(false)
 const regeneratingId = ref<number | null>(null)
+const reprocessingId = ref<number | null>(null)
+const importDialogOpen = ref(false)
+const importTargetMeetingId = ref<number | null>(null)
+const importTargetMeetingName = ref('')
 const showSearch = ref(true)
 const dialogOpen = ref(false)
 const dialogTitle = ref('新建会议')
@@ -802,6 +918,41 @@ function openMinutes(row: MeetingItem) {
   router.push(`/meeting/minutes/${row.meetingId}`)
 }
 
+function openTranscripts(row: MeetingItem) {
+  router.push({ path: `/meeting/minutes/${row.meetingId}`, query: { tab: 'transcript' } })
+}
+
+function openImportNewMeeting() {
+  importTargetMeetingId.value = null
+  importTargetMeetingName.value = ''
+  importDialogOpen.value = true
+}
+
+function openImportForMeeting(row: MeetingItem) {
+  importTargetMeetingId.value = row.meetingId
+  importTargetMeetingName.value = row.title
+  importDialogOpen.value = true
+}
+
+function handleRecordingsImported() {
+  void getList()
+}
+
+async function handleReprocessRow(row: MeetingItem) {
+  reprocessingId.value = row.meetingId
+  try {
+    const res = await reprocessMeetingRecordings(row.meetingId, {
+      retranscribeAll: false,
+      regenerateMinutes: true,
+      background: true,
+    })
+    modal.msgSuccess(res?.data?.message || `已启动「${row.title}」的重新转写并汇总任务`)
+    await getList()
+  } finally {
+    reprocessingId.value = null
+  }
+}
+
 onMounted(() => {
   getList()
   loadFeishuChats()
@@ -938,12 +1089,149 @@ onMounted(() => {
   font-variant-numeric: tabular-nums;
 }
 
-.action-btns {
+.recording-meta-cell {
   display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+
+  .rec-tags-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+  }
+
+  .meta-muted {
+    font-size: 12px;
+    color: #94a3b8;
+  }
+}
+
+:deep(.meeting-action-col .cell) {
+  padding: 0 8px;
+}
+
+.action-btns {
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 4px;
   flex-wrap: nowrap;
+  width: 100%;
+
+  :deep(.el-button + .el-button) {
+    margin-left: 0 !important;
+  }
+
+  .action-icon-slot {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .action-divider {
+    width: 1px;
+    height: 14px;
+    margin: 0 1px;
+    background: rgba(148, 163, 184, 0.32);
+    flex-shrink: 0;
+  }
+
+  :deep(.action-btn) {
+    height: 26px;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1;
+    border-radius: 7px;
+    transition:
+      background-color 0.16s ease,
+      border-color 0.16s ease,
+      color 0.16s ease,
+      box-shadow 0.16s ease,
+      transform 0.16s ease;
+
+    .el-icon {
+      font-size: 13px;
+    }
+
+    .el-icon + span {
+      margin-left: 3px;
+    }
+  }
+
+  :deep(.action-btn--primary) {
+    padding: 0 9px;
+    border: none;
+    background: linear-gradient(135deg, #3b82f6 0%, #2563eb 100%);
+    color: #ffffff;
+    box-shadow: 0 2px 8px -2px rgba(37, 99, 235, 0.42);
+
+    &:hover {
+      background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%);
+      box-shadow: 0 4px 12px -2px rgba(37, 99, 235, 0.5);
+      transform: translateY(-0.5px);
+    }
+  }
+
+  :deep(.action-btn--secondary) {
+    padding: 0 8px;
+    background: rgba(16, 185, 129, 0.1);
+    border: 1px solid rgba(16, 185, 129, 0.24);
+    color: #047857;
+    box-shadow: none;
+
+    &:hover {
+      background: rgba(16, 185, 129, 0.18);
+      border-color: rgba(16, 185, 129, 0.4);
+      color: #065f46;
+      transform: translateY(-0.5px);
+    }
+  }
+
+  :deep(.action-btn--warn) {
+    padding: 0 8px;
+    background: rgba(245, 158, 11, 0.14);
+    border: 1px solid rgba(245, 158, 11, 0.34);
+    color: #b45309;
+    box-shadow: none;
+
+    &:hover {
+      background: rgba(245, 158, 11, 0.22);
+      border-color: rgba(245, 158, 11, 0.48);
+      color: #92400e;
+      transform: translateY(-0.5px);
+    }
+  }
+
+  :deep(.action-btn--ghost) {
+    padding: 0 6px;
+    border-radius: 6px;
+    color: #475569;
+    background: transparent;
+
+    &:hover {
+      background: rgba(59, 130, 246, 0.1);
+      color: #2563eb;
+    }
+  }
+
+  :deep(.action-btn--icon) {
+    width: 26px;
+    padding: 0;
+    border-radius: 6px;
+    color: #64748b;
+    background: transparent;
+
+    &:hover {
+      background: rgba(59, 130, 246, 0.1);
+      color: #2563eb;
+    }
+
+    &.is-danger:hover {
+      background: rgba(239, 68, 68, 0.12);
+      color: #dc2626;
+    }
+  }
 }
 
 .rules-editor {

@@ -1,6 +1,6 @@
 from typing import Annotated, Any
 
-from fastapi import Body, Request, Response
+from fastapi import Body, Query, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from common.annotation.log_annotation import Log
@@ -11,7 +11,13 @@ from common.enums import BusinessType
 from common.router import APIRouterPro
 from common.vo import DataResponseModel
 from module_admin.entity.vo.user_vo import CurrentUserModel
-from module_meeting.entity.vo.meeting_vo import MeetingAIConfigModel
+from module_meeting.entity.vo.meeting_vo import (
+    FeishuQrPollResponseModel,
+    FeishuQrStartRequestModel,
+    FeishuQrStartResponseModel,
+    FeishuWebhookTestRequestModel,
+    MeetingAIConfigModel,
+)
 from module_meeting.service.config_service import MeetingConfigService
 from utils.log_util import logger
 from utils.response_util import ResponseUtil
@@ -87,6 +93,21 @@ async def test_meeting_ai_config(
 
 
 @config_controller.get(
+    '/ai/health',
+    summary='检测语音与大模型服务实时可达性',
+    description='轻量探测当前 ASR 语音识别与 LLM 大模型服务可达性，供会议室与录音重处理使用',
+    response_model=DataResponseModel[dict[str, Any]],
+    dependencies=[UserInterfaceAuthDependency('meeting:meeting:query')],
+)
+async def check_meeting_ai_health(
+    request: Request,
+    query_db: Annotated[AsyncSession, DBSessionDependency()],
+) -> Response:
+    health = await MeetingConfigService.check_service_health_services(query_db)
+    return ResponseUtil.success(data=health)
+
+
+@config_controller.get(
     '/feishu/chats',
     summary='获取可选飞书群列表',
     description='real 模式调用飞书接口获取机器人所在群，mock 模式返回内置演示群列表',
@@ -96,7 +117,120 @@ async def test_meeting_ai_config(
 async def list_feishu_chats(
     request: Request,
     query_db: Annotated[AsyncSession, DBSessionDependency()],
+    strict: bool = Query(default=False, description='为 true 时若飞书鉴权失败直接返回错误提示；为 false 时优雅降级返回空列表'),
 ) -> Response:
-    chats = await MeetingConfigService.list_feishu_chats_services(query_db)
+    try:
+        chats = await MeetingConfigService.list_feishu_chats_services(query_db)
+    except Exception as exc:
+        err_msg = str(exc) or '获取飞书群列表失败'
+        logger.warning(f'获取飞书群列表异常: {err_msg}')
+        if strict:
+            return ResponseUtil.failure(msg=err_msg)
+        return ResponseUtil.success(msg=err_msg, data=[])
     logger.info('获取飞书群列表成功')
     return ResponseUtil.success(data=chats)
+
+
+@config_controller.post(
+    '/feishu/qr/start',
+    summary='发起飞书扫码一键绑定',
+    description='向飞书开放平台申请扫码创建/绑定会话，返回二维码授权链接与一次性授权码',
+    response_model=DataResponseModel[FeishuQrStartResponseModel],
+    dependencies=[UserInterfaceAuthDependency('meeting:config:edit')],
+)
+async def start_feishu_qr_bind(
+    request: Request,
+    current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
+    payload: FeishuQrStartRequestModel | None = Body(default=None),
+) -> Response:
+    brand = payload.brand if payload is not None else 'feishu'
+    try:
+        session_data = await MeetingConfigService.start_feishu_qr_bind_services(
+            redis=request.app.state.redis,
+            operator_user_id=int(current_user.user.user_id),
+            brand=brand,
+        )
+    except Exception as exc:
+        logger.warning(f'发起飞书扫码绑定失败: {exc}')
+        return ResponseUtil.failure(msg=str(exc) or '发起飞书扫码绑定失败，请稍后重试')
+    return ResponseUtil.success(data=session_data)
+
+
+@config_controller.get(
+    '/feishu/qr/poll',
+    summary='轮询飞书扫码绑定状态',
+    description='轮询飞书授权结果；手机端确认后自动保存 AppID/AppSecret 并切换为真实飞书联动模式',
+    response_model=DataResponseModel[FeishuQrPollResponseModel],
+    dependencies=[UserInterfaceAuthDependency('meeting:config:edit')],
+)
+async def poll_feishu_qr_bind(
+    request: Request,
+    query_db: Annotated[AsyncSession, DBSessionDependency()],
+    current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
+    session_id: str = Query(..., alias='sessionId', description='扫码会话ID'),
+) -> Response:
+    try:
+        poll_data = await MeetingConfigService.poll_feishu_qr_bind_services(
+            query_db,
+            redis=request.app.state.redis,
+            session_id=session_id,
+            operator_user_id=int(current_user.user.user_id),
+            operator_name=current_user.user.user_name or '',
+        )
+    except PermissionError as exc:
+        return ResponseUtil.failure(msg=str(exc))
+    except Exception as exc:
+        logger.warning(f'轮询飞书扫码状态失败: {exc}')
+        return ResponseUtil.failure(msg=str(exc) or '查询飞书扫码状态失败')
+    return ResponseUtil.success(data=poll_data)
+
+
+@config_controller.post(
+    '/feishu/unbind',
+    summary='解除飞书扫码绑定',
+    description='清空当前保存的飞书 AppID、AppSecret 与默认接收群，并切回演示模式',
+    response_model=DataResponseModel[MeetingAIConfigModel],
+    dependencies=[UserInterfaceAuthDependency('meeting:config:edit')],
+)
+@Log(
+    title='解除飞书联动绑定',
+    business_type=BusinessType.UPDATE,
+    request_log_mode='summary',
+    response_log_mode='summary',
+)
+async def unbind_feishu_config(
+    request: Request,
+    query_db: Annotated[AsyncSession, DBSessionDependency()],
+    current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
+) -> Response:
+    updated = await MeetingConfigService.unbind_feishu_services(
+        query_db,
+        redis=request.app.state.redis,
+        operator_name=current_user.user.user_name or '',
+    )
+    logger.info('解除飞书联动绑定成功')
+    return ResponseUtil.success(msg='已解除飞书绑定', data=updated.model_dump(by_alias=True))
+
+
+@config_controller.post(
+    '/feishu/webhook/test',
+    summary='测试飞书群机器人 Webhook 发卡片',
+    description='向指定或已保存的飞书群自定义机器人 Webhook 地址真实发送一张连通性测试卡片',
+    response_model=DataResponseModel[dict[str, Any]],
+    dependencies=[UserInterfaceAuthDependency('meeting:config:edit')],
+)
+async def test_feishu_webhook(
+    request: Request,
+    query_db: Annotated[AsyncSession, DBSessionDependency()],
+    payload: FeishuWebhookTestRequestModel | None = Body(default=None),
+) -> Response:
+    try:
+        res = await MeetingConfigService.test_feishu_webhook_services(
+            query_db,
+            webhook_url=payload.webhook_url if payload else None,
+            webhook_secret=payload.webhook_secret if payload else None,
+        )
+    except Exception as exc:
+        logger.warning(f'飞书 Webhook 测试卡片发送失败: {exc}')
+        return ResponseUtil.failure(msg=str(exc) or '发送测试卡片失败')
+    return ResponseUtil.success(msg=res.get('message') or '测试卡片发送成功', data=res)

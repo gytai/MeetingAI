@@ -2,6 +2,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import delete, func, select, true, update
+from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from common.vo import PageModel
@@ -9,6 +10,7 @@ from module_meeting.entity.do.meeting_do import (
     MtActionItem,
     MtInsight,
     MtMeeting,
+    MtMeetingRecording,
     MtMinutes,
     MtQaLog,
     MtTranscript,
@@ -420,6 +422,148 @@ class MeetingDao:
             .order_by(MtTranscript.seq_no.asc(), MtTranscript.transcript_id.asc())
         )
         return list((await db.execute(query)).scalars().all())
+
+    @classmethod
+    async def get_max_transcript_seq_no(cls, db: AsyncSession, meeting_id: int) -> int:
+        """获取指定会议当前最大逐字稿序号。"""
+        max_seq = (
+            await db.execute(select(func.max(MtTranscript.seq_no)).where(MtTranscript.meeting_id == meeting_id))
+        ).scalar_one()
+        return int(max_seq or 0)
+
+    @classmethod
+    async def add_transcripts_batch_dao(
+        cls, db: AsyncSession, transcripts_data: list[dict[str, Any]]
+    ) -> list[MtTranscript]:
+        """批量新增会议逐字稿记录。"""
+        items: list[MtTranscript] = []
+        for row in transcripts_data:
+            payload = {k: v for k, v in row.items() if k not in {'transcript_id'}}
+            items.append(MtTranscript(**payload))
+        if items:
+            db.add_all(items)
+            await db.flush()
+        return items
+
+    @classmethod
+    async def delete_offline_transcripts_dao(cls, db: AsyncSession, meeting_id: int) -> int:
+        """删除指定会议中通过离线转写生成的逐字稿（用于强制全量重新转写）。"""
+        res = await db.execute(
+            delete(MtTranscript).where(
+                MtTranscript.meeting_id == meeting_id,
+                MtTranscript.source_type == 'offline',
+            )
+        )
+        return int(res.rowcount or 0)
+
+    @classmethod
+    async def rename_transcript_speaker_dao(
+        cls,
+        db: AsyncSession,
+        meeting_id: int,
+        *,
+        new_speaker: str,
+        old_speaker: str = '',
+        transcript_id: int | None = None,
+    ) -> int:
+        """更新会议逐字稿中的说话人名称（支持单条或整场批量替换）。"""
+        if transcript_id is not None:
+            stmt = (
+                update(MtTranscript)
+                .where(MtTranscript.meeting_id == meeting_id, MtTranscript.transcript_id == transcript_id)
+                .values(speaker_label=new_speaker)
+            )
+        else:
+            stmt = (
+                update(MtTranscript)
+                .where(MtTranscript.meeting_id == meeting_id, MtTranscript.speaker_label == old_speaker)
+                .values(speaker_label=new_speaker)
+            )
+        res = await db.execute(stmt)
+        return int(res.rowcount or 0)
+
+    # ========================== 录音段 mt_meeting_recording ==========================
+
+    @classmethod
+    async def get_recording_by_id(cls, db: AsyncSession, recording_id: int) -> MtMeetingRecording | None:
+        """按录音ID查询未删除录音记录。"""
+        result = await db.execute(
+            select(MtMeetingRecording).where(
+                MtMeetingRecording.recording_id == recording_id,
+                MtMeetingRecording.del_flag == '0',
+            )
+        )
+        return result.scalars().first()
+
+    @classmethod
+    async def get_recordings_by_meeting(cls, db: AsyncSession, meeting_id: int) -> list[MtMeetingRecording]:
+        """查询指定会议下全部未删除录音段（按创建时间正序）。"""
+        query = (
+            select(MtMeetingRecording)
+            .where(
+                MtMeetingRecording.meeting_id == meeting_id,
+                MtMeetingRecording.del_flag == '0',
+            )
+            .order_by(MtMeetingRecording.create_time.asc(), MtMeetingRecording.recording_id.asc())
+        )
+        return list((await db.execute(query)).scalars().all())
+
+    @classmethod
+    async def add_recording_dao(cls, db: AsyncSession, recording_data: dict[str, Any]) -> MtMeetingRecording:
+        """新增一条会议录音记录。"""
+        payload = {k: v for k, v in recording_data.items() if k not in {'recording_id', 'create_time', 'update_time'}}
+        db_rec = MtMeetingRecording(**payload)
+        db.add(db_rec)
+        await db.flush()
+        return db_rec
+
+    @classmethod
+    async def update_recording_dao(cls, db: AsyncSession, recording_id: int, update_data: dict[str, Any]) -> None:
+        """更新单条录音记录状态或元数据。"""
+        payload = {k: v for k, v in update_data.items() if k not in {'recording_id', 'create_time'}}
+        payload.setdefault('update_time', TimezoneUtil.utc_now())
+        await db.execute(
+            update(MtMeetingRecording)
+            .where(MtMeetingRecording.recording_id == recording_id, MtMeetingRecording.del_flag == '0')
+            .values(**payload)
+        )
+
+    @classmethod
+    async def soft_delete_recording_dao(cls, db: AsyncSession, recording_id: int, update_by: str = '') -> None:
+        """逻辑删除单条录音记录。"""
+        await db.execute(
+            update(MtMeetingRecording)
+            .where(MtMeetingRecording.recording_id == recording_id, MtMeetingRecording.del_flag == '0')
+            .values(del_flag='2', update_by=update_by, update_time=TimezoneUtil.utc_now())
+        )
+
+    @classmethod
+    async def get_meetings_recording_stats_map(
+        cls, db: AsyncSession, meeting_ids: list[int]
+    ) -> dict[int, dict[str, int]]:
+        """批量统计多场会议的录音总数与待转写/失败录音段数。"""
+        if not meeting_ids:
+            return {}
+        stats: dict[int, dict[str, int]] = {
+            mid: {'recording_count': 0, 'pending_recording_count': 0} for mid in meeting_ids
+        }
+        try:
+            rows = (
+                await db.execute(
+                    select(MtMeetingRecording.meeting_id, MtMeetingRecording.transcribe_status).where(
+                        MtMeetingRecording.meeting_id.in_(meeting_ids),
+                        MtMeetingRecording.del_flag == '0',
+                    )
+                )
+            ).all()
+        except (OperationalError, ProgrammingError):
+            return stats
+        for mid, status in rows:
+            entry = stats.setdefault(int(mid), {'recording_count': 0, 'pending_recording_count': 0})
+            entry['recording_count'] += 1
+            if str(status or 'pending') in {'pending', 'failed', 'transcribing'}:
+                entry['pending_recording_count'] += 1
+        return stats
 
     # ========================== 慢脑观点 mt_insight ==========================
 

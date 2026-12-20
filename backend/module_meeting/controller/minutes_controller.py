@@ -2,7 +2,7 @@ import io
 from typing import Annotated, Any
 from urllib.parse import quote
 
-from fastapi import Body, Path, Request, Response
+from fastapi import Body, Path, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,7 +14,7 @@ from common.enums import BusinessType
 from common.router import APIRouterPro
 from common.vo import DataResponseModel
 from module_admin.entity.vo.user_vo import CurrentUserModel
-from module_meeting.entity.vo.meeting_vo import MinutesUpdateModel, PushFeishuRequestModel
+from module_meeting.entity.vo.meeting_vo import MinutesAnalyzeRequestModel, MinutesUpdateModel, PushFeishuRequestModel
 from module_meeting.service.minutes_service import MinutesService
 from utils.log_util import logger
 from utils.response_util import ResponseUtil
@@ -62,9 +62,47 @@ async def generate_meeting_minutes(
         query_db,
         meeting_id,
         operator_name=current_user.user.user_name,
+        background_analysis=True,
+        strict_cloud=True,
     )
     logger.info(f'生成会议 {meeting_id} 纪要成功，版本 v{result.get("version")}')
     return ResponseUtil.success(msg='结构化纪要生成成功', data=result)
+
+
+@minutes_controller.get(
+    '/{meeting_id}/analysis',
+    summary='获取会议纪要深度分析',
+    response_model=DataResponseModel[dict[str, Any]],
+    dependencies=[UserInterfaceAuthDependency('meeting:meeting:query')],
+)
+async def get_meeting_minutes_analysis(
+    request: Request,
+    meeting_id: Annotated[int, Path(description='会议ID')],
+    query_db: Annotated[AsyncSession, DBSessionDependency()],
+    minutes_id: Annotated[int | None, Query(alias='minutesId')] = None,
+) -> Response:
+    report = await MinutesService.get_minutes_analysis_services(query_db, meeting_id, minutes_id)
+    return ResponseUtil.success(data=report)
+
+
+@minutes_controller.post(
+    '/{meeting_id}/analyze',
+    summary='生成会议纪要分析',
+    response_model=DataResponseModel[dict[str, Any]],
+    dependencies=[UserInterfaceAuthDependency('meeting:minutes:edit')],
+)
+@Log(title='生成会议纪要分析', business_type=BusinessType.OTHER, response_log_mode='summary')
+async def analyze_meeting_minutes(
+    request: Request,
+    meeting_id: Annotated[int, Path(description='会议ID')],
+    query_db: Annotated[AsyncSession, DBSessionDependency()],
+    current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
+    analyze_request: Annotated[MinutesAnalyzeRequestModel | None, Body()] = None,
+) -> Response:
+    report = await MinutesService.analyze_minutes_services(
+        query_db, meeting_id, analyze_request or MinutesAnalyzeRequestModel(), operator_name=current_user.user.user_name
+    )
+    return ResponseUtil.success(msg='会议纪要分析生成成功', data=report)
 
 
 @minutes_controller.put(

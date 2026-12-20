@@ -47,6 +47,10 @@ class MeetingConfigService:
             'oc_demo_product_group',
             False,
         ),
+        ('feishu_bot_name', 'meeting.feishu.bot_name', '飞书联动-机器人名称', '', False),
+        ('feishu_bot_avatar', 'meeting.feishu.bot_avatar', '飞书联动-机器人头像', '', False),
+        ('feishu_webhook_url', 'meeting.feishu.webhook_url', '飞书联动-群机器人Webhook地址', '', False),
+        ('feishu_webhook_secret', 'meeting.feishu.webhook_secret', '飞书联动-群机器人签名密钥', '', True),
     )
 
     INT_FIELDS = {'slow_brain_interval', 'slow_brain_threshold', 'slow_brain_cooldown', 'followup_window'}
@@ -104,6 +108,8 @@ class MeetingConfigService:
                     data['llm_api_key_configured'] = bool(raw_val.strip())
                 elif field_name == 'feishu_app_secret':
                     data['feishu_app_secret_configured'] = bool(raw_val.strip())
+                elif field_name == 'feishu_webhook_secret':
+                    data['feishu_webhook_secret_configured'] = bool(raw_val.strip())
             elif field_name in cls.INT_FIELDS:
                 try:
                     data[field_name] = int(raw_val)
@@ -120,6 +126,29 @@ class MeetingConfigService:
             data['effective_mode'] = 'cloud'
         else:
             data['effective_mode'] = 'cloud' if has_key else 'mock'
+
+        # 已绑定真实飞书凭证但尚未缓存机器人名称时，自动查询并回写缓存（老绑定刷新即可显示名称）
+        raw_app_id = str(data.get('feishu_app_id') or '').strip()
+        raw_secret_row = existing_map.get('meeting.feishu.app_secret')
+        raw_secret = (raw_secret_row.config_value or '').strip() if raw_secret_row else ''
+        if raw_app_id and raw_secret and not str(data.get('feishu_bot_name') or '').strip():
+            from module_feishu.feishu_service import FeishuService  # noqa: PLC0415
+
+            bot_info = await FeishuService.fetch_bot_info(raw_app_id, raw_secret)
+            if bot_info.get('botName') or bot_info.get('botAvatar'):
+                data['feishu_bot_name'] = bot_info.get('botName', '')
+                data['feishu_bot_avatar'] = bot_info.get('botAvatar', '')
+                try:
+                    await cls._upsert_config_values(
+                        query_db,
+                        None,
+                        updates={
+                            'meeting.feishu.bot_name': (data['feishu_bot_name'], '飞书联动-机器人名称'),
+                            'meeting.feishu.bot_avatar': (data['feishu_bot_avatar'], '飞书联动-机器人头像'),
+                        },
+                    )
+                except Exception as exc:
+                    logger.info(f'回写飞书机器人名称缓存跳过: {exc}')
 
         return MeetingAIConfigModel(**data)
 
@@ -146,6 +175,9 @@ class MeetingConfigService:
 
         try:
             for field_name, config_key, default_name, _default_val, is_secret in cls.CONFIG_SCHEMA:
+                if field_name in {'feishu_bot_name', 'feishu_bot_avatar'}:
+                    # 机器人名称/头像由后端自动向飞书拉取同步，不信任表单空值覆盖
+                    continue
                 new_val = submitted.get(field_name)
                 if is_secret and cls.is_masked_or_empty(str(new_val) if new_val is not None else None):
                     # 敏感密钥提交空串或 ****** 时不覆盖原密钥
@@ -172,6 +204,44 @@ class MeetingConfigService:
         except Exception as exc:
             await query_db.rollback()
             raise exc
+
+        # 若手动修改了飞书 AppID / AppSecret，自动同步最新机器人名称与头像
+        submitted_app_id = str(submitted.get('feishu_app_id') or '').strip()
+        old_app_id_row = existing_map.get('meeting.feishu.app_id')
+        old_app_id = (old_app_id_row.config_value or '').strip() if old_app_id_row else ''
+        submitted_secret_raw = submitted.get('feishu_app_secret')
+        secret_changed = not cls.is_masked_or_empty(
+            str(submitted_secret_raw) if submitted_secret_raw is not None else None
+        )
+        if not submitted_app_id:
+            await cls._upsert_config_values(
+                query_db,
+                None,
+                updates={
+                    'meeting.feishu.bot_name': ('', '飞书联动-机器人名称'),
+                    'meeting.feishu.bot_avatar': ('', '飞书联动-机器人头像'),
+                },
+                operator_name=operator_name,
+            )
+        elif submitted_app_id != old_app_id or secret_changed:
+            from module_feishu.feishu_service import FeishuService  # noqa: PLC0415
+
+            old_secret_row = existing_map.get('meeting.feishu.app_secret')
+            effective_secret = (
+                str(submitted_secret_raw).strip()
+                if secret_changed
+                else ((old_secret_row.config_value or '').strip() if old_secret_row else '')
+            )
+            bot_info = await FeishuService.fetch_bot_info(submitted_app_id, effective_secret)
+            await cls._upsert_config_values(
+                query_db,
+                None,
+                updates={
+                    'meeting.feishu.bot_name': (bot_info.get('botName', ''), '飞书联动-机器人名称'),
+                    'meeting.feishu.bot_avatar': (bot_info.get('botAvatar', ''), '飞书联动-机器人头像'),
+                },
+                operator_name=operator_name,
+            )
 
         # 刷新 Redis 系统配置缓存，确保全系统生效
         if redis is not None:
@@ -209,8 +279,17 @@ class MeetingConfigService:
                 overrides.pop('llm_api_key', None)
             if cls.is_masked_or_empty(overrides.get('feishu_app_secret')):
                 overrides.pop('feishu_app_secret', None)
+            if cls.is_masked_or_empty(overrides.get('feishu_webhook_secret')):
+                overrides.pop('feishu_webhook_secret', None)
 
         return await AIProviderFactory.test_connectivity(query_db, overrides=overrides)
+
+    @classmethod
+    async def check_service_health_services(cls, query_db: AsyncSession) -> dict[str, Any]:
+        """轻量探测当前语音服务（ASR）与大模型服务（LLM）可达状态。"""
+        from module_ai.providers.factory import AIProviderFactory  # noqa: PLC0415
+
+        return await AIProviderFactory.check_service_health(query_db)
 
     @classmethod
     async def list_feishu_chats_services(cls, query_db: AsyncSession) -> list[dict[str, Any]]:
@@ -223,3 +302,181 @@ class MeetingConfigService:
         from module_feishu.feishu_service import FeishuService  # noqa: PLC0415
 
         return await FeishuService.list_chats(query_db)
+
+    @classmethod
+    async def _upsert_config_values(
+        cls,
+        query_db: AsyncSession,
+        redis: aioredis.Redis | None,
+        updates: dict[str, tuple[str, str]],
+        operator_name: str = '',
+    ) -> None:
+        """批量写入或更新指定的 sys_config 项，并刷新 Redis 缓存与 AIProviderFactory。"""
+        existing_map = await cls._fetch_meeting_configs(query_db)
+        now = TimezoneUtil.utc_now()
+        try:
+            for config_key, (config_value, default_name) in updates.items():
+                existing_row = existing_map.get(config_key)
+                if existing_row is not None:
+                    existing_row.config_value = config_value
+                    existing_row.update_by = operator_name
+                    existing_row.update_time = now
+                else:
+                    query_db.add(
+                        SysConfig(
+                            config_name=default_name,
+                            config_key=config_key,
+                            config_value=config_value,
+                            config_type='N',
+                            create_by=operator_name,
+                            update_by=operator_name,
+                            remark=default_name,
+                        )
+                    )
+            await query_db.commit()
+        except Exception as exc:
+            await query_db.rollback()
+            raise exc
+
+        if redis is not None:
+            await RedisUtil.init_sys_config(redis)
+
+        try:
+            from module_ai.providers.factory import AIProviderFactory  # noqa: PLC0415
+
+            await AIProviderFactory.load_config(query_db)
+        except Exception as exc:
+            logger.warning(f'AIProviderFactory 重新加载配置时出现提示: {exc}')
+
+    @classmethod
+    async def start_feishu_qr_bind_services(
+        cls,
+        *,
+        redis: aioredis.Redis | None,
+        operator_user_id: int,
+        brand: str = 'feishu',
+    ) -> dict[str, Any]:
+        """发起飞书扫码一键绑定会话。"""
+        from module_feishu.feishu_service import FeishuService  # noqa: PLC0415
+
+        return await FeishuService.start_qr_bind_session(
+            redis=redis,
+            operator_user_id=operator_user_id,
+            brand=brand,
+        )
+
+    @classmethod
+    async def poll_feishu_qr_bind_services(
+        cls,
+        query_db: AsyncSession,
+        *,
+        redis: aioredis.Redis | None,
+        session_id: str,
+        operator_user_id: int,
+        operator_name: str = '',
+    ) -> dict[str, Any]:
+        """
+        轮询飞书扫码状态；一旦扫码确认成功，自动将 AppID/AppSecret 写入系统配置并校验连通性。
+        """
+        from module_ai.providers.factory import AIProviderFactory  # noqa: PLC0415
+        from module_feishu.feishu_service import FeishuService  # noqa: PLC0415
+
+        poll_res = await FeishuService.poll_qr_bind_session(
+            redis=redis,
+            session_id=session_id,
+            operator_user_id=operator_user_id,
+        )
+        if poll_res.get('status') != 'completed':
+            return {
+                'status': poll_res.get('status', 'failed'),
+                'message': poll_res.get('message', ''),
+                'interval': int(poll_res.get('interval') or 5),
+            }
+
+        app_id = str(poll_res['client_id'])
+        app_secret = str(poll_res['client_secret'])
+        bot_info = await FeishuService.fetch_bot_info(app_id, app_secret)
+        bot_name = bot_info.get('botName', '')
+        bot_avatar = bot_info.get('botAvatar', '')
+
+        await cls._upsert_config_values(
+            query_db,
+            redis,
+            updates={
+                'meeting.feishu.mode': ('real', '飞书联动-同步模式'),
+                'meeting.feishu.app_id': (app_id, '飞书联动-AppID'),
+                'meeting.feishu.app_secret': (app_secret, '飞书联动-AppSecret'),
+                'meeting.feishu.bot_name': (bot_name, '飞书联动-机器人名称'),
+                'meeting.feishu.bot_avatar': (bot_avatar, '飞书联动-机器人头像'),
+            },
+            operator_name=operator_name,
+        )
+
+        # 即时校验凭证连通性并尝试拉取群列表（刚创建的应用尚未进群时返回空列表不报错）
+        cfg = await AIProviderFactory.load_config(query_db)
+        probe = await AIProviderFactory._probe_feishu(cfg)
+        chats: list[dict[str, Any]] = []
+        if probe.get('feishuOk'):
+            try:
+                chats = await FeishuService.list_chats(query_db)
+            except Exception as exc:
+                logger.info(f'飞书扫码绑定成功，首次拉取群列表暂不可用（通常因机器人尚未入群）: {exc}')
+
+        return {
+            'status': 'completed',
+            'message': '飞书扫码绑定成功，凭证已自动保存并即时生效',
+            'interval': int(poll_res.get('interval') or 5),
+            'appId': app_id,
+            'botName': bot_name,
+            'botAvatar': bot_avatar,
+            'openId': poll_res.get('open_id') or '',
+            'tenantBrand': poll_res.get('tenant_brand') or 'feishu',
+            'feishuOk': bool(probe.get('feishuOk')),
+            'feishuMessage': str(probe.get('feishuMessage') or ''),
+            'chats': chats,
+        }
+
+    @classmethod
+    async def unbind_feishu_services(
+        cls,
+        query_db: AsyncSession,
+        *,
+        redis: aioredis.Redis | None,
+        operator_name: str = '',
+    ) -> MeetingAIConfigModel:
+        """解除当前飞书绑定：清空 AppID / AppSecret / 机器人信息 / 默认群并切回 mock 模式。"""
+        await cls._upsert_config_values(
+            query_db,
+            redis,
+            updates={
+                'meeting.feishu.mode': ('mock', '飞书联动-同步模式'),
+                'meeting.feishu.app_id': ('', '飞书联动-AppID'),
+                'meeting.feishu.app_secret': ('', '飞书联动-AppSecret'),
+                'meeting.feishu.bot_name': ('', '飞书联动-机器人名称'),
+                'meeting.feishu.bot_avatar': ('', '飞书联动-机器人头像'),
+                'meeting.feishu.default_chat_id': ('', '飞书联动-默认纪要接收群ID'),
+            },
+            operator_name=operator_name,
+        )
+        return await cls.get_ai_config_services(query_db)
+
+    @classmethod
+    async def test_feishu_webhook_services(
+        cls,
+        query_db: AsyncSession,
+        *,
+        webhook_url: str | None = None,
+        webhook_secret: str | None = None,
+    ) -> dict[str, Any]:
+        """向飞书群自定义机器人 Webhook 发送一张真实测试卡片（优先使用表单实时参数，留空则回退数据库配置）。"""
+        from module_ai.providers.factory import AIProviderFactory  # noqa: PLC0415
+        from module_feishu.feishu_service import FeishuService  # noqa: PLC0415
+
+        cfg = await AIProviderFactory.load_config(query_db)
+        effective_url = (webhook_url or '').strip() or cfg.feishu_webhook_url
+        if cls.is_masked_or_empty(webhook_secret):
+            effective_secret = cfg.feishu_webhook_secret
+        else:
+            effective_secret = str(webhook_secret or '').strip()
+
+        return await FeishuService.send_webhook_test_card(effective_url, effective_secret)

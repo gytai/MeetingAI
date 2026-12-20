@@ -306,74 +306,419 @@
         </el-row>
       </el-card>
 
-      <!-- 卡片 5：飞书联动配置 -->
+      <!-- 卡片 4：飞书联动配置（双模式：群机器人 Webhook 个人号秒连 / 飞书应用扫码三件套） -->
       <el-card
         shadow="never"
         class="config-card"
       >
         <template #header>
           <div class="card-head">
-            <span class="card-title">4. 飞书开放平台闭环联动</span>
+            <div class="card-title-group">
+              <span class="card-title">4. 飞书开放平台闭环联动</span>
+              <el-tag
+                :type="feishuStatusTagType"
+                size="small"
+                effect="light"
+              >
+                {{ feishuStatusTagLabel }}
+              </el-tag>
+            </div>
             <el-button
+              v-if="feishuConnectTab === 'real'"
               link
               type="primary"
               icon="Refresh"
-              @click="loadChats"
+              :loading="loadingChats"
+              @click="loadChats(true)"
             >
               刷新群列表
             </el-button>
           </div>
         </template>
-        <el-row :gutter="20">
-          <el-col :span="12">
-            <el-form-item label="Feishu App ID">
-              <el-input
-                v-model="form.feishuAppId"
-                placeholder="cli_xxxxxxxxxxxxx"
-              />
-            </el-form-item>
-          </el-col>
-          <el-col :span="12">
-            <el-form-item label="Feishu App Secret">
-              <el-input
-                v-model="form.feishuAppSecret"
-                type="password"
-                show-password
-                placeholder="留空保持不变"
-              >
-                <template
-                  v-if="form.feishuAppSecretConfigured"
-                  #append
-                >
-                  <el-tag
-                    type="success"
-                    size="small"
-                  >
-                    已配置
-                  </el-tag>
-                </template>
-              </el-input>
-            </el-form-item>
-          </el-col>
-        </el-row>
-        <el-form-item label="默认纪要接收群">
-          <el-select
-            v-model="form.feishuDefaultChatId"
-            placeholder="选择默认接收飞书群"
-            filterable
-            allow-create
-            style="width: 100%"
+
+        <!-- 双模式选择器 -->
+        <div class="feishu-mode-switcher">
+          <div
+            class="mode-option-card"
+            :class="{ 'is-active': feishuConnectTab === 'webhook' }"
+            @click="selectFeishuTab('webhook')"
           >
-            <el-option
-              v-for="chat in feishuChats"
-              :key="chat.chatId"
-              :label="`${chat.name} (${chat.chatId})`"
-              :value="chat.chatId"
-            />
-          </el-select>
-        </el-form-item>
+            <div class="mode-option-head">
+              <span class="mode-option-title">群机器人 Webhook</span>
+              <el-tag
+                type="success"
+                size="small"
+                effect="plain"
+              >
+                推荐个人号 · 30秒秒连
+              </el-tag>
+            </div>
+            <div class="mode-option-desc">
+              粘贴 1 条群机器人链接即可推送「纪要结论 + 行动待办」交互卡片，无需开放平台审批，永不报 21001。
+            </div>
+          </div>
+          <div
+            class="mode-option-card"
+            :class="{ 'is-active': feishuConnectTab === 'real' }"
+            @click="selectFeishuTab('real')"
+          >
+            <div class="mode-option-head">
+              <span class="mode-option-title">飞书应用扫码绑定</span>
+              <el-tag
+                type="primary"
+                size="small"
+                effect="plain"
+              >
+                企业 / 团队组织 · 三件套
+              </el-tag>
+            </div>
+            <div class="mode-option-desc">
+              扫码自动创建并绑定应用，支持自动创建飞书云文档 + 群卡片 + 飞书原生任务（个人号请先建免费团队组织）。
+            </div>
+          </div>
+        </div>
+
+        <!-- 模式一：群机器人 Webhook（个人号 / 零门槛） -->
+        <div
+          v-if="feishuConnectTab === 'webhook'"
+          class="feishu-webhook-panel"
+        >
+          <div class="webhook-guide-bar">
+            <span class="guide-badge">怎么拿链接？</span>
+            <span>
+              打开飞书任意群 → 右上角 <b>群设置</b> → <b>群机器人</b> → <b>添加自定义机器人</b> → 复制 Webhook 地址粘贴到下方即可。
+            </span>
+          </div>
+
+          <el-form-item label="Webhook 地址">
+            <div class="webhook-url-row">
+              <el-input
+                v-model="form.feishuWebhookUrl"
+                placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+                clearable
+              />
+              <el-button
+                v-hasPermi="['meeting:config:edit']"
+                type="success"
+                plain
+                icon="Promotion"
+                :loading="testingWebhook"
+                @click="handleTestWebhook"
+              >
+                发送测试卡片
+              </el-button>
+            </div>
+          </el-form-item>
+
+          <el-form-item label="签名校验密钥">
+            <el-input
+              v-model="form.feishuWebhookSecret"
+              type="password"
+              show-password
+              placeholder="可选：仅当你在飞书自定义机器人里勾选了「签名校验」时才需要填写；留空保持不变"
+            >
+              <template
+                v-if="form.feishuWebhookSecretConfigured"
+                #append
+              >
+                <el-tag
+                  type="success"
+                  size="small"
+                >
+                  已配置
+                </el-tag>
+              </template>
+            </el-input>
+          </el-form-item>
+        </div>
+
+        <!-- 模式二：飞书应用扫码绑定（企业/团队组织） -->
+        <template v-else>
+          <!-- 飞书扫码一键绑定状态横幅 -->
+          <div
+            class="feishu-bind-banner"
+            :class="{ 'is-bound': feishuBound }"
+          >
+            <div class="feishu-bind-info">
+              <div class="feishu-bind-icon">
+                <img
+                  v-if="feishuBound && form.feishuBotAvatar"
+                  :src="form.feishuBotAvatar"
+                  :alt="form.feishuBotName || '飞书机器人'"
+                  class="feishu-bot-avatar"
+                >
+                <el-icon
+                  v-else
+                  :size="22"
+                >
+                  <CircleCheckFilled v-if="feishuBound" />
+                  <Iphone v-else />
+                </el-icon>
+              </div>
+              <div class="feishu-bind-text">
+                <div class="feishu-bind-title">
+                  <template v-if="feishuBound">
+                    <span>已绑定飞书机器人</span>
+                    <span
+                      v-if="form.feishuBotName"
+                      class="bot-name-pill"
+                    >
+                      {{ form.feishuBotName }}
+                    </span>
+                    <code
+                      class="app-id-pill is-clickable"
+                      title="点击复制应用 ID"
+                      @click="copyFeishuAppId"
+                    >
+                      ID: {{ form.feishuAppId }}
+                    </code>
+                  </template>
+                  <template v-else>
+                    手机飞书扫一扫，免填 ID 一键完成绑定
+                  </template>
+                </div>
+                <div class="feishu-bind-desc">
+                  <template v-if="feishuBound">
+                    <template v-if="form.feishuBotName">
+                      凭证已安全保存并启用真实联动；在飞书群里搜索并添加「<b>{{ form.feishuBotName }}</b>」后，点右上角刷新即可下拉选群。
+                    </template>
+                    <template v-else>
+                      凭证已安全保存并启用真实联动；若遇到个人号 21001 策略限制，建议切回左侧「群机器人 Webhook」模式。
+                    </template>
+                  </template>
+                  <template v-else>
+                    无需登录飞书开发者后台抄写 App ID 和 App Secret，扫码确认后系统自动创建并绑定专属会议机器人。
+                  </template>
+                </div>
+              </div>
+            </div>
+
+            <div class="feishu-bind-actions">
+              <el-button
+                v-hasPermi="['meeting:config:edit']"
+                type="primary"
+                icon="Iphone"
+                @click="openQrBindDialog"
+              >
+                {{ feishuBound ? '重新扫码换绑' : '飞书扫码一键绑定' }}
+              </el-button>
+              <el-button
+                v-if="feishuBound"
+                v-hasPermi="['meeting:config:edit']"
+                type="danger"
+                plain
+                :loading="unbinding"
+                @click="handleUnbindFeishu"
+              >
+                解除绑定
+              </el-button>
+            </div>
+          </div>
+
+          <el-form-item
+            label="默认纪要接收群"
+            class="feishu-chat-item"
+          >
+            <el-select
+              v-model="form.feishuDefaultChatId"
+              placeholder="选择默认接收飞书群（支持搜索或手动输入群 ID）"
+              filterable
+              allow-create
+              clearable
+              style="width: 100%"
+            >
+              <el-option
+                v-for="chat in feishuChats"
+                :key="chat.chatId"
+                :label="chat.memberCount ? `${chat.name}（${chat.memberCount}人）` : chat.name"
+                :value="chat.chatId"
+              >
+                <div class="chat-option-row">
+                  <span class="chat-option-name">{{ chat.name }}</span>
+                  <span class="chat-option-meta">
+                    {{ chat.memberCount ? `${chat.memberCount}人 · ` : '' }}{{ chat.chatId }}
+                  </span>
+                </div>
+              </el-option>
+            </el-select>
+            <div
+              v-if="feishuBound && feishuChats.length === 0"
+              class="chat-empty-hint"
+            >
+              暂未检测到机器人所在的飞书群：请在飞书里打开目标群 → 群设置 → 群机器人 → 添加刚绑定的应用，然后点击右上角「刷新群列表」。
+            </div>
+          </el-form-item>
+
+          <!-- 高级兜底：手动填写 App ID / App Secret（默认折叠） -->
+          <el-collapse
+            v-model="feishuManualPanels"
+            class="feishu-manual-collapse"
+          >
+            <el-collapse-item name="manual">
+              <template #title>
+                <span class="manual-collapse-title">
+                  高级选项：手动填写 App ID / App Secret（企业限制扫码建应用时兜底使用）
+                </span>
+              </template>
+              <el-row :gutter="20">
+                <el-col :span="12">
+                  <el-form-item label="Feishu App ID">
+                    <el-input
+                      v-model="form.feishuAppId"
+                      placeholder="cli_xxxxxxxxxxxxx"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :span="12">
+                  <el-form-item label="Feishu App Secret">
+                    <el-input
+                      v-model="form.feishuAppSecret"
+                      type="password"
+                      show-password
+                      placeholder="留空保持不变"
+                    >
+                      <template
+                        v-if="form.feishuAppSecretConfigured"
+                        #append
+                      >
+                        <el-tag
+                          type="success"
+                          size="small"
+                        >
+                          已配置
+                        </el-tag>
+                      </template>
+                    </el-input>
+                  </el-form-item>
+                </el-col>
+              </el-row>
+            </el-collapse-item>
+          </el-collapse>
+        </template>
       </el-card>
     </el-form>
+
+    <!-- 飞书扫码一键绑定弹窗 -->
+    <el-dialog
+      v-model="qrDialogOpen"
+      title="飞书扫码一键绑定"
+      width="460px"
+      align-center
+      append-to-body
+      :close-on-click-modal="false"
+      class="feishu-qr-dialog"
+      @close="handleQrDialogClose"
+    >
+      <div class="qr-bind-body">
+        <!-- 版本切换：国内飞书 / 国际版 Lark -->
+        <div class="qr-brand-bar">
+          <span class="qr-brand-label">飞书版本</span>
+          <el-radio-group
+            :model-value="qrBrand"
+            size="small"
+            :disabled="qrStatus === 'loading' || qrStatus === 'completed'"
+            @update:model-value="handleQrBrandChange"
+          >
+            <el-radio-button value="feishu">飞书（国内版）</el-radio-button>
+            <el-radio-button value="lark">Lark（国际版）</el-radio-button>
+          </el-radio-group>
+        </div>
+
+        <!-- 扫码完成态 -->
+        <div
+          v-if="qrStatus === 'completed'"
+          class="qr-success-box"
+        >
+          <el-icon
+            class="qr-success-icon"
+            :size="54"
+          >
+            <CircleCheckFilled />
+          </el-icon>
+          <div class="qr-success-title">飞书绑定成功！</div>
+          <div class="qr-success-sub">
+            <template v-if="qrBoundBotName">
+              机器人 <b>{{ qrBoundBotName }}</b>（<code class="app-id-pill">{{ qrBoundAppId }}</code>）已自动保存并生效
+            </template>
+            <template v-else>
+              应用凭证 <code class="app-id-pill">{{ qrBoundAppId }}</code> 已自动保存并生效
+            </template>
+          </div>
+        </div>
+
+        <!-- 二维码展示区 -->
+        <div
+          v-else
+          class="qr-stage"
+        >
+          <div class="qr-canvas-frame">
+            <AQRCode
+              :value="qrVerificationUri || 'https://open.feishu.cn'"
+              :size="208"
+              :bordered="false"
+              color="#0f172a"
+              bg-color="#ffffff"
+              :status="qrCodeWidgetStatus"
+              @refresh="startQrBindSession"
+            />
+          </div>
+
+          <div
+            class="qr-status-pill"
+            :class="`is-${qrStatus}`"
+          >
+            <span
+              v-if="qrStatus === 'pending' || qrStatus === 'loading'"
+              class="status-dot"
+            />
+            <span>{{ qrStatusMessage }}</span>
+          </div>
+
+          <div
+            v-if="qrUserCode && qrStatus === 'pending'"
+            class="qr-code-meta"
+          >
+            <span>一次性授权码：</span>
+            <code class="qr-user-code">{{ qrUserCode }}</code>
+            <el-button
+              v-if="qrVerificationUri"
+              link
+              type="primary"
+              size="small"
+              @click="openQrLinkInBrowser"
+            >
+              电脑已登飞书？直接网页打开
+            </el-button>
+          </div>
+        </div>
+
+        <!-- 三步极简指引 -->
+        <ol class="qr-steps">
+          <li>打开手机<b>飞书 App</b>，点右上角「+」→「扫一扫」扫描上方二维码</li>
+          <li>在手机端确认创建/授权智能会议机器人</li>
+          <li>本页面自动接收并保存凭证，完成后把机器人拉进目标群即可选群</li>
+        </ol>
+      </div>
+
+      <template #footer>
+        <div class="qr-dialog-footer">
+          <el-button
+            v-if="qrStatus !== 'completed'"
+            icon="Refresh"
+            :loading="qrStatus === 'loading'"
+            @click="startQrBindSession"
+          >
+            刷新二维码
+          </el-button>
+          <el-button
+            :type="qrStatus === 'completed' ? 'primary' : 'default'"
+            @click="qrDialogOpen = false"
+          >
+            {{ qrStatus === 'completed' ? '完成' : '取消' }}
+          </el-button>
+        </div>
+      </template>
+    </el-dialog>
 
     <!-- 底部操作 bar -->
     <div class="config-footer">
@@ -398,15 +743,23 @@
 </template>
 
 <script setup lang="ts" name="MeetingAIConfig">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import type { CollapseModelValue } from 'element-plus'
+import { QRCode as AQRCode } from 'ant-design-vue'
+import { CircleCheckFilled, Iphone } from '@element-plus/icons-vue'
 import modal from '@/plugins/modal'
 import {
   getMeetingAIConfig,
   listFeishuChats,
+  pollFeishuQrBind,
+  startFeishuQrBind,
+  testFeishuWebhook,
   testMeetingAIConfig,
+  unbindFeishuConfig,
   unwrapListResponse,
   updateMeetingAIConfig,
   type AIConfigTestResult,
+  type FeishuBrand,
   type FeishuChatItem,
   type MeetingAIConfig,
 } from '@/api/meeting'
@@ -414,8 +767,29 @@ import {
 const loading = ref(false)
 const saving = ref(false)
 const testing = ref(false)
+const testingWebhook = ref(false)
+const loadingChats = ref(false)
+const unbinding = ref(false)
 const testResult = ref<AIConfigTestResult | null>(null)
 const feishuChats = ref<FeishuChatItem[]>([])
+const feishuManualPanels = ref<CollapseModelValue>([])
+const feishuConnectTab = ref<'webhook' | 'real'>('webhook')
+
+// 飞书扫码一键绑定弹窗状态
+type QrBindStatus = 'idle' | 'loading' | 'pending' | 'completed' | 'denied' | 'expired' | 'failed'
+const qrDialogOpen = ref(false)
+const qrBrand = ref<FeishuBrand>('feishu')
+const qrStatus = ref<QrBindStatus>('idle')
+const qrStatusMessage = ref('正在向飞书申请扫码授权...')
+const qrSessionId = ref('')
+const qrVerificationUri = ref('')
+const qrUserCode = ref('')
+const qrBoundAppId = ref('')
+const qrBoundBotName = ref('')
+const qrPollIntervalSec = ref(5)
+let qrPollTimer: ReturnType<typeof setTimeout> | null = null
+let qrCloseTimer: ReturnType<typeof setTimeout> | null = null
+let qrSessionSeq = 0
 
 const form = reactive<MeetingAIConfig>({
   mode: 'cloud',
@@ -435,11 +809,16 @@ const form = reactive<MeetingAIConfig>({
   slowBrainThreshold: 8,
   slowBrainCooldown: 180,
   followupWindow: 10,
-  feishuMode: 'real',
+  feishuMode: 'webhook',
   feishuAppId: '',
   feishuAppSecret: '',
   feishuAppSecretConfigured: false,
   feishuDefaultChatId: '',
+  feishuBotName: '',
+  feishuBotAvatar: '',
+  feishuWebhookUrl: '',
+  feishuWebhookSecret: '',
+  feishuWebhookSecretConfigured: false,
 })
 
 const effectiveModeLabel = computed(() => {
@@ -450,6 +829,40 @@ const effectiveModeLabel = computed(() => {
 const effectiveModeTagType = computed<'success' | 'warning' | 'info'>(() => {
   if (form.llmApiKeyConfigured || testResult.value?.llmOk) return 'success'
   return 'warning'
+})
+
+const feishuBound = computed(() => {
+  return Boolean(form.feishuAppId.trim() && form.feishuAppSecretConfigured)
+})
+
+const feishuWebhookReady = computed(() => {
+  const url = (form.feishuWebhookUrl || '').trim()
+  return (
+    url.startsWith('https://open.feishu.cn/open-apis/bot/v2/hook/') ||
+    url.startsWith('https://open.larksuite.com/open-apis/bot/v2/hook/')
+  )
+})
+
+const feishuStatusTagType = computed<'success' | 'info' | 'warning'>(() => {
+  if (feishuConnectTab.value === 'webhook') {
+    return feishuWebhookReady.value ? 'success' : 'info'
+  }
+  return feishuBound.value ? 'success' : 'info'
+})
+
+const feishuStatusTagLabel = computed(() => {
+  if (feishuConnectTab.value === 'webhook') {
+    return feishuWebhookReady.value ? '群机器人 Webhook 已就绪' : 'Webhook 待填写'
+  }
+  return feishuBound.value ? '已扫码/凭证绑定' : '未绑定（演示模式）'
+})
+
+const qrCodeWidgetStatus = computed<'active' | 'expired' | 'loading'>(() => {
+  if (qrStatus.value === 'loading') return 'loading'
+  if (qrStatus.value === 'expired' || qrStatus.value === 'denied' || qrStatus.value === 'failed') {
+    return 'expired'
+  }
+  return 'active'
 })
 
 const testAlertType = computed<'success' | 'warning' | 'error'>(() => {
@@ -524,32 +937,264 @@ async function loadConfig() {
       form.slowBrainThreshold = Number(d.slowBrainThreshold ?? 8)
       form.slowBrainCooldown = Number(d.slowBrainCooldown ?? 180)
       form.followupWindow = Number(d.followupWindow ?? 10)
-      form.feishuMode = 'real'
+      form.feishuMode =
+        d.feishuMode === 'webhook' ? 'webhook' : d.feishuMode === 'real' ? 'real' : 'mock'
       form.feishuAppId = d.feishuAppId || ''
       form.feishuAppSecret = d.feishuAppSecret || ''
       form.feishuAppSecretConfigured = Boolean(d.feishuAppSecretConfigured ?? d.hasFeishuAppSecret)
       form.feishuDefaultChatId = d.feishuDefaultChatId || ''
+      form.feishuBotName = typeof d.feishuBotName === 'string' ? d.feishuBotName : ''
+      form.feishuBotAvatar = typeof d.feishuBotAvatar === 'string' ? d.feishuBotAvatar : ''
+      form.feishuWebhookUrl = typeof d.feishuWebhookUrl === 'string' ? d.feishuWebhookUrl : ''
+      form.feishuWebhookSecret = typeof d.feishuWebhookSecret === 'string' ? d.feishuWebhookSecret : ''
+      form.feishuWebhookSecretConfigured = Boolean(d.feishuWebhookSecretConfigured)
+
+      // 根据当前保存的模式自动定位标签页（未配置时默认推荐个人号更友好的 Webhook 模式）
+      if (form.feishuMode === 'webhook') {
+        feishuConnectTab.value = 'webhook'
+      } else if (form.feishuMode === 'real' && form.feishuAppId) {
+        feishuConnectTab.value = 'real'
+      } else if (form.feishuWebhookUrl) {
+        feishuConnectTab.value = 'webhook'
+      } else {
+        feishuConnectTab.value = 'webhook'
+      }
     }
   } finally {
     loading.value = false
   }
 }
 
-async function loadChats() {
+async function loadChats(showFeedback = false) {
+  loadingChats.value = true
   try {
-    const res = await listFeishuChats()
+    const res = await listFeishuChats(showFeedback)
     feishuChats.value = unwrapListResponse(res)
+    if (showFeedback) {
+      if (feishuChats.value.length > 0) {
+        modal.msgSuccess(`已刷新，获取到 ${feishuChats.value.length} 个可用飞书群`)
+      } else {
+        modal.msgWarning('当前未查到机器人所在的飞书群，请先将机器人拉入目标群')
+      }
+    }
   } catch {
     feishuChats.value = []
+  } finally {
+    loadingChats.value = false
+  }
+}
+
+function clearQrTimers() {
+  if (qrPollTimer !== null) {
+    clearTimeout(qrPollTimer)
+    qrPollTimer = null
+  }
+  if (qrCloseTimer !== null) {
+    clearTimeout(qrCloseTimer)
+    qrCloseTimer = null
+  }
+}
+
+function openQrBindDialog() {
+  qrDialogOpen.value = true
+  void startQrBindSession()
+}
+
+function handleQrBrandChange(val: string | number | boolean | undefined) {
+  qrBrand.value = val === 'lark' ? 'lark' : 'feishu'
+  void startQrBindSession()
+}
+
+function handleQrDialogClose() {
+  qrSessionSeq += 1
+  clearQrTimers()
+  qrSessionId.value = ''
+}
+
+function openQrLinkInBrowser() {
+  if (!qrVerificationUri.value) return
+  window.open(qrVerificationUri.value, '_blank', 'noopener,noreferrer')
+}
+
+async function copyFeishuAppId() {
+  const appId = form.feishuAppId.trim()
+  if (!appId) return
+  try {
+    await navigator.clipboard.writeText(appId)
+    modal.msgSuccess(`已复制飞书应用 ID：${appId}`)
+  } catch {
+    modal.msg(`飞书应用 ID：${appId}`)
+  }
+}
+
+async function startQrBindSession() {
+  const seq = ++qrSessionSeq
+  clearQrTimers()
+  qrStatus.value = 'loading'
+  qrStatusMessage.value = '正在向飞书申请扫码二维码...'
+  qrSessionId.value = ''
+  qrVerificationUri.value = ''
+  qrUserCode.value = ''
+  qrBoundAppId.value = ''
+  qrBoundBotName.value = ''
+
+  try {
+    const res = await startFeishuQrBind(qrBrand.value)
+    if (seq !== qrSessionSeq || !qrDialogOpen.value) return
+    const data = res.data
+    if (!data?.sessionId || !data?.verificationUri) {
+      qrStatus.value = 'failed'
+      qrStatusMessage.value = '未获取到有效的飞书扫码链接，请点击刷新重试'
+      return
+    }
+    qrSessionId.value = data.sessionId
+    qrVerificationUri.value = data.verificationUri
+    qrUserCode.value = data.userCode || ''
+    qrPollIntervalSec.value = Math.max(3, Number(data.interval || 5))
+    qrStatus.value = 'pending'
+    qrStatusMessage.value = '请使用手机飞书扫码并在手机端确认授权'
+    scheduleQrPoll(seq, qrPollIntervalSec.value * 1000)
+  } catch (err) {
+    if (seq !== qrSessionSeq || !qrDialogOpen.value) return
+    qrStatus.value = 'failed'
+    qrStatusMessage.value =
+      err instanceof Error && err.message ? err.message : '发起飞书扫码失败，请检查网络或重试'
+  }
+}
+
+function scheduleQrPoll(seq: number, delayMs: number) {
+  clearQrTimers()
+  qrPollTimer = setTimeout(() => {
+    void pollQrStatus(seq)
+  }, delayMs)
+}
+
+async function pollQrStatus(seq: number) {
+  if (seq !== qrSessionSeq || !qrDialogOpen.value || !qrSessionId.value) return
+  try {
+    const res = await pollFeishuQrBind(qrSessionId.value)
+    if (seq !== qrSessionSeq || !qrDialogOpen.value) return
+    const data = res.data
+    if (!data) {
+      scheduleQrPoll(seq, qrPollIntervalSec.value * 1000)
+      return
+    }
+
+    const nextSec = Math.max(3, Number(data.interval || qrPollIntervalSec.value || 5))
+    qrPollIntervalSec.value = nextSec
+
+    if (data.status === 'pending') {
+      qrStatus.value = 'pending'
+      qrStatusMessage.value = data.message || '等待手机飞书扫码并点击确认...'
+      scheduleQrPoll(seq, nextSec * 1000)
+      return
+    }
+
+    if (data.status === 'completed') {
+      clearQrTimers()
+      qrStatus.value = 'completed'
+      qrBoundAppId.value = data.appId || ''
+      qrBoundBotName.value = data.botName || ''
+      qrStatusMessage.value = data.message || '飞书扫码绑定成功'
+      modal.msgSuccess('飞书扫码绑定成功，凭证已自动保存并生效')
+
+      await loadConfig()
+      if (Array.isArray(data.chats)) {
+        feishuChats.value = data.chats
+        if (!form.feishuDefaultChatId && data.chats.length > 0) {
+          form.feishuDefaultChatId = data.chats[0].chatId
+        }
+      } else {
+        await loadChats()
+      }
+
+      qrCloseTimer = setTimeout(() => {
+        if (seq === qrSessionSeq) {
+          qrDialogOpen.value = false
+        }
+      }, 1400)
+      return
+    }
+
+    clearQrTimers()
+    if (data.status === 'denied') {
+      qrStatus.value = 'denied'
+      qrStatusMessage.value = data.message || '已在手机端取消授权，请点击刷新重试'
+    } else if (data.status === 'expired') {
+      qrStatus.value = 'expired'
+      qrStatusMessage.value = data.message || '二维码已过期，请点击刷新重新生成'
+    } else {
+      qrStatus.value = 'failed'
+      qrStatusMessage.value = data.message || '扫码绑定未完成，请刷新二维码重试'
+    }
+  } catch {
+    if (seq !== qrSessionSeq || !qrDialogOpen.value) return
+    // 偶发网络抖动继续按间隔重试，不中断用户扫码
+    scheduleQrPoll(seq, (qrPollIntervalSec.value + 2) * 1000)
+  }
+}
+
+async function handleUnbindFeishu() {
+  try {
+    await modal.confirm('确认解除当前飞书应用绑定吗？解除后将清空已保存的飞书凭证并切回演示模式。')
+  } catch {
+    return
+  }
+  unbinding.value = true
+  try {
+    await unbindFeishuConfig()
+    modal.msgSuccess('已解除飞书绑定')
+    await loadConfig()
+    await loadChats()
+  } finally {
+    unbinding.value = false
+  }
+}
+
+function selectFeishuTab(tab: 'webhook' | 'real') {
+  feishuConnectTab.value = tab
+  form.feishuMode = tab
+}
+
+async function handleTestWebhook() {
+  const url = (form.feishuWebhookUrl || '').trim()
+  if (!url) {
+    modal.msgWarning('请先粘贴飞书群自定义机器人的 Webhook 地址')
+    return
+  }
+  testingWebhook.value = true
+  try {
+    const res = await testFeishuWebhook({
+      webhookUrl: url,
+      webhookSecret: form.feishuWebhookSecret || undefined,
+    })
+    const latency = res.data?.latencyMs ?? 0
+    modal.msgSuccess(`${res.data?.message || '测试卡片已发送'}（${latency}ms）`)
+  } finally {
+    testingWebhook.value = false
   }
 }
 
 async function handleSave() {
   saving.value = true
   try {
-    await updateMeetingAIConfig({ ...form })
+    let resolvedFeishuMode: 'mock' | 'real' | 'webhook' = 'mock'
+    if (feishuConnectTab.value === 'webhook') {
+      resolvedFeishuMode = (form.feishuWebhookUrl || '').trim() ? 'webhook' : 'mock'
+    } else {
+      const hasFeishuCreds = Boolean(
+        form.feishuAppId.trim() && (form.feishuAppSecret.trim() || form.feishuAppSecretConfigured)
+      )
+      resolvedFeishuMode = hasFeishuCreds ? 'real' : 'mock'
+    }
+    const payload: MeetingAIConfig = {
+      ...form,
+      feishuMode: resolvedFeishuMode,
+    }
+    await updateMeetingAIConfig(payload)
     modal.msgSuccess('AI 引擎与飞书配置已保存并刷新生效')
     await loadConfig()
+    await loadChats()
   } finally {
     saving.value = false
   }
@@ -558,7 +1203,11 @@ async function handleSave() {
 async function handleTest() {
   testing.value = true
   try {
-    const res = await testMeetingAIConfig({ ...form })
+    const testPayload: MeetingAIConfig = {
+      ...form,
+      feishuMode: feishuConnectTab.value,
+    }
+    const res = await testMeetingAIConfig(testPayload)
     testResult.value = res.data ?? {
       effectiveMode: form.effectiveMode || form.mode,
       message: res.msg || '测试完成',
@@ -579,6 +1228,11 @@ async function handleTest() {
 onMounted(() => {
   loadConfig()
   loadChats()
+})
+
+onBeforeUnmount(() => {
+  qrSessionSeq += 1
+  clearQrTimers()
 })
 </script>
 
@@ -658,6 +1312,12 @@ onMounted(() => {
     color: #0f172a;
   }
 
+  .card-title-group {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
   .card-sub {
     font-size: 12px;
     color: #64748b;
@@ -672,6 +1332,404 @@ onMounted(() => {
       color: #64748b;
     }
   }
+}
+
+.feishu-mode-switcher {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.mode-option-card {
+  padding: 13px 15px;
+  border-radius: 12px;
+  border: 1.5px solid #e2e8f0;
+  background: #f8fafc;
+  cursor: pointer;
+  transition:
+    border-color 0.18s ease,
+    background-color 0.18s ease,
+    box-shadow 0.18s ease;
+
+  &:hover {
+    border-color: #93c5fd;
+    background: #ffffff;
+  }
+
+  &.is-active {
+    border-color: #3b82f6;
+    background: linear-gradient(135deg, #eff6ff 0%, #f5f3ff 100%);
+    box-shadow: 0 4px 14px -6px rgba(37, 99, 235, 0.28);
+  }
+
+  .mode-option-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
+  }
+
+  .mode-option-title {
+    font-size: 14px;
+    font-weight: 700;
+    color: #0f172a;
+  }
+
+  .mode-option-desc {
+    font-size: 12px;
+    line-height: 1.5;
+    color: #475569;
+  }
+}
+
+.feishu-webhook-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.webhook-guide-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  border-radius: 10px;
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: #166534;
+
+  .guide-badge {
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-weight: 700;
+    background: rgba(16, 185, 129, 0.16);
+    color: #047857;
+  }
+}
+
+.webhook-url-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+
+  .el-input {
+    flex: 1;
+  }
+}
+
+.feishu-bind-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 18px;
+  margin-bottom: 18px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #f0f7ff 0%, #f5f3ff 100%);
+  border: 1px solid #dbeafe;
+
+  &.is-bound {
+    background: linear-gradient(135deg, #ecfdf5 0%, #f0f9ff 100%);
+    border-color: #a7f3d0;
+  }
+
+  .feishu-bind-info {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    min-width: 0;
+  }
+
+  .feishu-bind-icon {
+    width: 40px;
+    height: 40px;
+    border-radius: 11px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    overflow: hidden;
+    background: rgba(59, 130, 246, 0.12);
+    color: #2563eb;
+  }
+
+  .feishu-bot-avatar {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  &.is-bound .feishu-bind-icon {
+    background: rgba(16, 185, 129, 0.14);
+    color: #059669;
+  }
+
+  .feishu-bind-text {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .feishu-bind-title {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-size: 14px;
+    font-weight: 700;
+    color: #0f172a;
+  }
+
+  .feishu-bind-desc {
+    font-size: 12px;
+    line-height: 1.5;
+    color: #475569;
+  }
+
+  .feishu-bind-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+}
+
+.bot-name-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  background: rgba(16, 185, 129, 0.14);
+  color: #047857;
+  border: 1px solid rgba(16, 185, 129, 0.28);
+}
+
+.app-id-pill {
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  background: rgba(15, 23, 42, 0.06);
+  color: #0f172a;
+
+  &.is-clickable {
+    cursor: pointer;
+    transition: background-color 0.16s ease;
+
+    &:hover {
+      background: rgba(15, 23, 42, 0.11);
+    }
+  }
+}
+
+.feishu-chat-item {
+  margin-bottom: 14px;
+}
+
+.chat-option-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+
+  .chat-option-name {
+    font-weight: 500;
+  }
+
+  .chat-option-meta {
+    font-size: 12px;
+    color: #94a3b8;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+}
+
+.chat-empty-hint {
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #64748b;
+}
+
+.feishu-manual-collapse {
+  border-top: 1px dashed #e2e8f0;
+  border-bottom: none;
+  margin-top: 4px;
+
+  :deep(.el-collapse-item__header) {
+    height: 40px;
+    border-bottom: none;
+    background: transparent;
+  }
+
+  :deep(.el-collapse-item__wrap) {
+    border-bottom: none;
+    background: transparent;
+  }
+
+  :deep(.el-collapse-item__content) {
+    padding: 12px 0 0;
+  }
+
+  .manual-collapse-title {
+    font-size: 12px;
+    font-weight: 500;
+    color: #64748b;
+  }
+}
+
+.qr-bind-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 4px 4px 2px;
+}
+
+.qr-brand-bar {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(148, 163, 184, 0.1);
+
+  .qr-brand-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: #475569;
+  }
+}
+
+.qr-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+}
+
+.qr-canvas-frame {
+  padding: 12px;
+  border-radius: 16px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  box-shadow: 0 8px 24px -10px rgba(15, 23, 42, 0.16);
+}
+
+.qr-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  background: rgba(59, 130, 246, 0.1);
+  color: #1d4ed8;
+
+  &.is-expired,
+  &.is-denied,
+  &.is-failed {
+    background: rgba(239, 68, 68, 0.1);
+    color: #dc2626;
+  }
+
+  .status-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: currentColor;
+    animation: qr-pulse 1.4s ease-in-out infinite;
+  }
+}
+
+@keyframes qr-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.35;
+    transform: scale(0.75);
+  }
+}
+
+.qr-code-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #64748b;
+
+  .qr-user-code {
+    padding: 2px 8px;
+    border-radius: 6px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    background: rgba(15, 23, 42, 0.06);
+    color: #0f172a;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+}
+
+.qr-success-box {
+  width: 100%;
+  padding: 28px 16px;
+  border-radius: 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  background: rgba(16, 185, 129, 0.1);
+  border: 1px solid rgba(16, 185, 129, 0.28);
+
+  .qr-success-icon {
+    color: #10b981;
+  }
+
+  .qr-success-title {
+    font-size: 16px;
+    font-weight: 700;
+    color: #047857;
+  }
+
+  .qr-success-sub {
+    font-size: 12px;
+    color: #334155;
+  }
+}
+
+.qr-steps {
+  width: 100%;
+  margin: 2px 0 0;
+  padding: 12px 14px 12px 30px;
+  border-radius: 12px;
+  background: rgba(148, 163, 184, 0.09);
+  font-size: 12px;
+  line-height: 1.7;
+  color: #475569;
+}
+
+.qr-dialog-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .slider-wrap {

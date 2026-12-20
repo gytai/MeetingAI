@@ -1,407 +1,350 @@
-<h1 align="center">
-    <img alt="logo" src="./ruoyi-fastapi-frontend/vue3/web/src/assets/logo/logo.png">
-</h1>
-<h1 align="center" style="margin: 30px 0 30px; font-weight: bold;">RuoYi-FastAPI</h1>
-<h4 align="center">基于 Vue/React + FastAPI 的前后端分离快速开发框架</h4>
+<div align="center">
+
+<img alt="OpenMeeting Logo" src="./frontend/web/src/assets/logo/logo.png" width="96" />
+
+# OpenMeeting (MeetingAI)
+
+### 开源 AI 实时智能会议助手 · 2D 数字人 · 快慢双脑推理 · 声纹分离 · 智能纪要与飞书闭环
+
+**Open-Source Real-Time AI Meeting Assistant with Live ASR, Speaker Diarization, 2D Digital Human Avatar, Dual-Brain LLM, Structured Meeting Minutes & Feishu/Lark Integration**
+
 <p align="center">
-    <a href="https://gitee.com/insistence2022/RuoYi-FastAPI/stargazers">
-        <img alt="Gitee" src="https://gitee.com/insistence2022/RuoYi-FastAPI/badge/star.svg?theme=dark">
-    </a>
-    <a href="https://github.com/insistence/RuoYi-FastAPI">
-        <img alt="Github" src="https://img.shields.io/github/stars/insistence/RuoYi-FastAPI?style=social">
-    </a>
-    <a href="https://atomgit.com/insistence2022/RuoYi-FastAPI">
-        <img alt="AtomGit" src="https://atomgit.com/insistence2022/RuoYi-FastAPI/star/badge.svg">
-    </a>
-    <a href="https://github.com/insistence/RuoYi-FastAPI/actions/workflows/ci.yml">
-        <img alt="CI" src="https://github.com/insistence/RuoYi-FastAPI/actions/workflows/ci.yml/badge.svg?branch=master">
-    </a>
-    <a href="https://gitee.com/insistence2022/RuoYi-FastAPI">
-        <img alt="project version" src="https://img.shields.io/badge/version-2.0.0-brightgreen.svg">
-    </a>
-    <a href="https://github.com/astral-sh/ruff">
-        <img alt="Ruff" src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json">
-    </a>
-    <a href="https://gitee.com/insistence2022/RuoYi-FastAPI/blob/master/LICENSE">
-        <img alt="LICENSE" src="https://img.shields.io/github/license/mashape/apistatus.svg">
-    </a>
-    <img alt="node version" src="https://img.shields.io/badge/node-22.22.2%2B%20%7C%2024.15.0%2B-blue">
-    <img alt="python version" src="https://img.shields.io/badge/python-≥3.11-blue">
-    <img alt="mysql version" src="https://img.shields.io/badge/MySQL-≥5.7-blue">
-    <img alt="redis version" src="https://img.shields.io/badge/redis-≥6.2-blue">
+  <a href="https://github.com/gytai/MeetingAI/stargazers">
+    <img alt="GitHub Stars" src="https://img.shields.io/github/stars/gytai/MeetingAI?style=flat-square&logo=github" />
+  </a>
+  <a href="https://github.com/gytai/MeetingAI/network/members">
+    <img alt="GitHub Forks" src="https://img.shields.io/github/forks/gytai/MeetingAI?style=flat-square&logo=github" />
+  </a>
+  <a href="https://github.com/gytai/MeetingAI/issues">
+    <img alt="GitHub Issues" src="https://img.shields.io/github/issues/gytai/MeetingAI?style=flat-square" />
+  </a>
+  <a href="./LICENSE">
+    <img alt="License" src="https://img.shields.io/github/license/gytai/MeetingAI?style=flat-square" />
+  </a>
+  <img alt="Python" src="https://img.shields.io/badge/Python-%E2%89%A53.11-3776AB?style=flat-square&logo=python&logoColor=white" />
+  <img alt="FastAPI" src="https://img.shields.io/badge/FastAPI-Async-009688?style=flat-square&logo=fastapi&logoColor=white" />
+  <img alt="Vue 3" src="https://img.shields.io/badge/Vue-3.5%20%2B%20TypeScript-4FC08D?style=flat-square&logo=vuedotjs&logoColor=white" />
+  <img alt="Database" src="https://img.shields.io/badge/MySQL%20%7C%20PostgreSQL-Redis-4479A1?style=flat-square" />
 </p>
 
-## 平台简介
+<p align="center">
+  <a href="#-项目简介">项目简介</a> ·
+  <a href="#-核心功能亮点">核心功能</a> ·
+  <a href="#-系统架构">系统架构</a> ·
+  <a href="#-快速开始">快速开始</a> ·
+  <a href="#-可插拔-ai-引擎与配置">AI 引擎配置</a> ·
+  <a href="#-目录结构">目录结构</a> ·
+  <a href="#-详细文档">详细文档</a>
+</p>
 
-RuoYi-FastAPI是一套全部开源的快速开发平台，毫无保留给个人及企业免费使用。
+</div>
 
-* Web 前端提供 Vue2 + Element UI、Vue3 + Element Plus 和 React + Ant Design 三套工程。Vue2、Vue3 版本分别基于<u>[RuoYi-Vue](https://github.com/yangzongzhuan/RuoYi-Vue)</u>和<u>[RuoYi-Vue3](https://github.com/yangzongzhuan/RuoYi-Vue3)</u>修改。
-* 移动端提供基于 uni-app 的 Vue2、Vue3 和 基于 Taro 的 React 三套工程，内置 Tailwind CSS，Vue2、Vue3 版本基于<u>[RuoYi-App](https://github.com/yangzongzhuan/RuoYi-App)</u>项目修改。
-* 后端采用FastAPI、sqlalchemy、MySQL（PostgreSQL）、Redis、OAuth2 & Jwt。
-* 权限认证使用OAuth2 & Jwt，支持多终端认证系统。
-* 内置 OAuth 2.0 / OpenID Connect（OIDC）统一认证中心，为业务应用提供单点登录（SSO）、授权和单点退出能力。
-* 支持加载动态权限菜单，多方式轻松权限控制。
-* 特别鸣谢：<u>[RuoYi-Vue](https://github.com/yangzongzhuan/RuoYi-Vue)</u>、<u>[RuoYi-Vue3](https://github.com/yangzongzhuan/RuoYi-Vue3)</u>、<u>[RuoYi-App](https://github.com/yangzongzhuan/RuoYi-App)</u>
+---
 
-## 内置功能
+## 🌟 项目简介
 
-1. 用户管理：用户是系统操作者，该功能主要完成系统用户配置。
-2. 角色管理：角色菜单权限分配、设置角色按机构进行数据范围权限划分。
-3. 菜单管理：配置系统菜单，操作权限，按钮权限标识等。
-4. 部门管理：配置系统组织机构（公司、部门、小组）。
-5. 岗位管理：配置系统用户所属担任职务。
-6. 字典管理：对系统中经常使用的一些较为固定的数据进行维护。
-7. 参数管理：对系统动态配置常用参数。
-8. 通知公告：系统通知公告信息发布维护。
-9. 操作日志：系统正常操作日志记录和查询；系统异常信息日志记录和查询。
-10. 登录日志：系统登录日志记录查询包含登录异常。
-11. 在线用户：当前系统中活跃用户状态监控。
-12. 定时任务：在线（添加、修改、删除）任务调度包含执行结果日志。
-13. 服务监控：监视当前系统CPU、内存、磁盘、堆栈等相关信息。
-14. 缓存监控：对系统的缓存信息查询，命令统计等。
-15. 传输加密：支持前后端请求加密、响应解密、公钥轮换、运行策略下发与监控统计。
-16. 在线构建器：拖动表单元素生成相应的HTML代码。
-17. 系统接口：根据业务代码自动生成相关的api接口文档。
-18. 代码生成：配置数据库表信息，一键生成前后端代码（Python、SQL、TypeScript、Vue 单文件组件或 React TSX 页面）并打包下载。
-19. AI管理：提供AI模型管理和AI对话功能。
-20. 文件管理：统一管理公开文件和受保护附件，支持访问控制、业务引用保护、操作审计、回收站、保留策略及存储对账。
-21. 插件系统：支持插件发现、安装、启停、升级、卸载与清理，提供依赖与配置管理、迁移与种子、定时任务、菜单权限、批量预演、健康诊断、操作审计及前后端插件脚手架。
-22. 统一认证中心：基于 OAuth 2.0 / OIDC，支持授权码 + PKCE S256、刷新令牌、客户端凭据、SSO 和单点退出，提供客户端、资源、Scope、授权记录、访问策略、会话、签名密钥及认证审计管理。
+**OpenMeeting（MeetingAI）** 是一款全栈开源的 **AI 实时智能会议助手与企业级会议纪要平台**，基于 **FastAPI + Vue 3 + TypeScript + Element Plus** 构建，采用现代 **液态玻璃（Liquid Glass）** 视觉风格。
 
-## 演示图
+与仅提供“录音转文字”的传统工具不同，OpenMeeting 将 **实时流式语音识别（ASR）**、**神经声纹说话人分离（CAM++ Speaker Diarization）**、**2D 数字人实时交互与毫秒级语音打断（Barge-in）**、**快/慢双脑大模型推理引擎**、**多维会议场景洞察报告** 以及 **飞书/Lark 办公生态闭环** 融为一体：
 
-<table>
-    <tr>
-        <td>
-            <img alt="login" src="https://gitee.com/insistence2022/ruoyi-fastapi-pictures/raw/master/vue3/web/login.png">
-        </td>
-        <td>
-            <img alt="dashboard" src="https://gitee.com/insistence2022/ruoyi-fastapi-pictures/raw/master/vue3/web/dashboard.png">
-        </td>
-    </tr>
-    <tr>
-        <td>
-            <img alt="user" src="https://gitee.com/insistence2022/ruoyi-fastapi-pictures/raw/master/vue3/web/user.png">
-        </td>
-        <td>
-            <img alt="role" src="https://gitee.com/insistence2022/ruoyi-fastapi-pictures/raw/master/vue3/web/role.png">
-        </td>
-    </tr>
-    <tr>
-        <td>
-            <img alt="menu" src="https://gitee.com/insistence2022/ruoyi-fastapi-pictures/raw/master/vue3/web/menu.png">
-        </td>
-        <td>
-            <img alt="dept" src="https://gitee.com/insistence2022/ruoyi-fastapi-pictures/raw/master/vue3/web/dept.png">
-        </td>
-    </tr>
-    <tr>
-        <td>
-            <img alt=""post src="https://gitee.com/insistence2022/ruoyi-fastapi-pictures/raw/master/vue3/web/post.png">
-        </td>
-        <td>
-            <img alt="dict" src="https://gitee.com/insistence2022/ruoyi-fastapi-pictures/raw/master/vue3/web/dict.png">
-        </td>
-    </tr>  
-    <tr>
-        <td>
-            <img alt="config" src="https://gitee.com/insistence2022/ruoyi-fastapi-pictures/raw/master/vue3/web/config.png">
-        </td>
-        <td>
-            <img alt="notice" src="https://gitee.com/insistence2022/ruoyi-fastapi-pictures/raw/master/vue3/web/notice.png">
-        </td>
-    </tr>
-    <tr>
-        <td>
-            <img alt="operLog" src="https://gitee.com/insistence2022/ruoyi-fastapi-pictures/raw/master/vue3/web/operLog.png">
-        </td>
-        <td>
-            <img alt="loginLog" src="https://gitee.com/insistence2022/ruoyi-fastapi-pictures/raw/master/vue3/web/loginLog.png">
-        </td>
-    </tr>
-    <tr>
-        <td>
-            <img alt="online" src="https://gitee.com/insistence2022/ruoyi-fastapi-pictures/raw/master/vue3/web/online.png">
-        </td>
-        <td>
-            <img alt="job" src="https://gitee.com/insistence2022/ruoyi-fastapi-pictures/raw/master/vue3/web/job.png">
-        </td>
-    </tr>
-    <tr>
-        <td>
-            <img alt="server" src="https://gitee.com/insistence2022/ruoyi-fastapi-pictures/raw/master/vue3/web/server.png">
-        </td>
-        <td>
-            <img alt="cache" src="https://gitee.com/insistence2022/ruoyi-fastapi-pictures/raw/master/vue3/web/cache.png">
-        </td>
-    </tr>
-    <tr>
-        <td>
-            <img alt="cacheList" src="https://gitee.com/insistence2022/ruoyi-fastapi-pictures/raw/master/vue3/web/cacheList.png">
-        </td>
-        <td>
-            <img alt="form" src="https://gitee.com/insistence2022/ruoyi-fastapi-pictures/raw/master/vue3/web/form.png">
-        </td>
-    </tr>
-    <tr>
-        <td>
-            <img alt="api" src="https://gitee.com/insistence2022/ruoyi-fastapi-pictures/raw/master/vue3/web/api.png">
-        </td>
-        <td>
-            <img alt="gen" src="https://gitee.com/insistence2022/ruoyi-fastapi-pictures/raw/master/vue3/web/gen.png">
-        </td>
-    </tr>
-    <tr>
-        <td>
-            <img alt="aiModel" src="https://gitee.com/insistence2022/ruoyi-fastapi-pictures/raw/master/vue3/web/aiModel.png">
-        </td>
-        <td>
-            <img alt="aiChat" src="https://gitee.com/insistence2022/ruoyi-fastapi-pictures/raw/master/vue3/web/aiChat.png">
-        </td>
-    </tr>
-    <tr>
-        <td>
-            <img alt="file" src="https://gitee.com/insistence2022/ruoyi-fastapi-pictures/raw/master/vue3/web/file.png">
-        </td>
-        <td>
-            <img alt="plugin" src="https://gitee.com/insistence2022/ruoyi-fastapi-pictures/raw/master/vue3/web/plugin.png">
-        </td>
-    </tr>
-    <tr>
-        <td>
-            <img alt="profile" src="https://gitee.com/insistence2022/ruoyi-fastapi-pictures/raw/master/vue3/web/profile.png">
-        </td>
-    </tr>
-</table>
+- **会中**：实时字幕上屏、自动区分发言人；后台“慢思考脑”持续滚动摘要并巡检逻辑漏洞与预算/排期风险；随时语音唤醒（默认“小美同学”）或文字提问，说话时支持随时插话秒停。
+- **会后**：自动生成结构化 Markdown 会议纪要、拆解待办行动项、输出杂志风分享卡片与多维场景质量洞察报告，并一键同步至 **飞书云文档 + 飞书群消息卡片 + 飞书任务**。
+- **离线**：支持导入多段多格式本地录音文件自动转写与声纹聚类；在线开会遇到网络/AI 服务异常时，自动降级为「录音留存模式」，待服务恢复后一键补转写与重新汇总。
+- **零门槛体验**：内置完整 `mock` 演示引擎与拟真发言模拟，**无需配置任何 API Key 即可开箱跑通全链路**；配置阿里云百炼（DashScope）、DeepSeek、OpenAI 或本地 Ollama/vLLM 即可秒切生产云端/私有化模式。
 
-<table>
-    <tr>
-        <td>
-            <img alt="applogin" src="https://gitee.com/insistence2022/ruoyi-fastapi-pictures/raw/master/vue3/app/login.png">
-        </td>
-        <td>
-            <img alt="appWorkbench" src="https://gitee.com/insistence2022/ruoyi-fastapi-pictures/raw/master/vue3/app/workbench.png">
-        </td>
-        <td>
-            <img alt="appProfile" src="https://gitee.com/insistence2022/ruoyi-fastapi-pictures/raw/master/vue3/app/profile.png">
-        </td>
-    </tr>
-</table>
+> **适用场景**：企业线下/线上会议室智能助理、产品/技术评审会纪要自动归档、高管周会与项目复盘分析、访谈/播客多说话人录音转写、私有化部署的企业 AI 会议平台。
 
-## 在线体验
+---
 
-* *账号：admin*
-* *密码：admin123*
-* 演示地址：<a href="https://vfadmin.insistence.tech">RuoYi-FastAPI<a>
+## ✨ 核心功能亮点
 
-## 项目开发及发布相关
+### 1. 🎙️ 实时会议室 & 2D 数字人互动（Voice AI & Barge-in）
+- **低延迟流式音频链路**：Web 端基于 `AudioWorklet` 采集 `16kHz / 16-bit / 单声道 PCM` 音频帧，通过 WebSocket 双向长连接实时推送至后端，实现亚秒级实时字幕上屏与流式语音播报。
+- **2D 数字人多态交互**：内置五态状态机（`LISTENING` 静默旁听 / `THINKING` 思考中 / `SPEAKING` 播报中 / `ALERT` 举手预警 / `FOLLOWUP` 追问窗口），实时振幅驱动口型动画；无云端 TTS 时自动回退至浏览器 Web Speech API。
+- **语音唤醒与毫秒级打断（Barge-in）**：支持自定义唤醒词（默认「小美同学」）、回答后免唤醒追问窗口（默认 10s）及文字快捷提问；前端 VAD 检测到持续插话或点击打断时，立即静音并通知后端 `cancel()` 正在执行的 LLM/TTS 协程，按**实际已播字数精准截断上下文记忆**。
+- **容灾录音留存**：开麦同时支持分段留存原始音频，当云端服务不可达时自动切换至「录音留存模式」，防止会议内容丢失。
 
-### 工程目录
+### 2. 🧠 快 / 慢双脑推理引擎（Dual-Brain Architecture）
+- **前台快对话脑（Fast Brain）**：绑定极速响应模型（如 `qwen-turbo` / `qwen-flash`），融合实时滚动摘要与近期原话，流式接住现场语音/文字提问。
+- **后台慢思考脑（Slow Brain）**：按固定周期定时运行强推理模型（如 `qwen-plus` / `qwen-max`），完成两项后台任务：
+  1. **滚动摘要压缩**：持续将长会议压缩为精炼上下文，大幅降低 Token 消耗。
+  2. **合理性巡检与风险预警**：围绕数字/逻辑矛盾、排期冲突、遗漏风险及会前预设规则自动打分（1–10 分）。
+- **三道防打扰冷静阀门**：通过 **严重度门槛（默认 ≥ 8 分）** + **主动插话冷却锁（Redis TTL，默认 180s）** + **1.5 秒人声喘气间隙检测**，支持「关闭 / 仅弹窗举手 / 允许主动语音插话」三种策略实时切换，并支持参会人对 AI 观点标记「采纳 / 忽略」。
 
-前端目录约定为 `ruoyi-fastapi-frontend/<framework>/{web,mobile}`，其中 `<framework>` 是前端框架标识，当前为 `vue2`、`vue3`、`react`。
+### 3. 🗣️ 实时神经声纹说话人分离（Speaker Diarization）
+- **双引擎声纹识别**：
+  - **主力引擎（CAM++）**：基于 `sherpa-onnx` 本地推理阿里达摩院 3D-Speaker 中文神经声纹模型（`3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx`，192 维文本无关声纹向量），真正按音色区分不同发言人。
+  - **兜底引擎（MFCC + F0）**：未安装 `sherpa-onnx` 或缺少模型时，自动平滑降级至纯 NumPy 声学特征引擎，零崩溃运行。
+- **会议场景抗误切优化**：内置静音裁剪、有效人声时长门限、冷启动保护、滞回双门槛与 EMA 声纹中心平滑更新。
+- **发言人一键重命名**：支持在逐字稿原文页面单条或批量将 `Speaker_1` 重命名为真实参会人姓名并持久化。
 
-```text
-RuoYi-FastAPI/
-├── ruoyi-fastapi-backend/       # 共用 FastAPI 后端
-├── ruoyi-fastapi-frontend/
-│   ├── react/
-│   │   ├── web/                # React + Ant Design
-│   │   └── mobile/             # Taro + React
-│   ├── vue2/
-│   │   ├── web/                # Vue2 + Element UI
-│   │   └── mobile/             # uni-app + Vue2
-│   └── vue3/
-│       ├── web/                # Vue3 + Element Plus + Vite
-│       └── mobile/             # uni-app + Vue3 + Vite
-└── ruoyi-fastapi-test/          # 端到端与跨工程契约测试
+### 4. 📂 离线录音导入、断点试听与重新转写
+- **多格式批量导入**：支持直接上传一个或多个音视频文件创建会议或追加录音段，覆盖 `.wav`、`.mp3`、`.m4a`、`.mp4`、`.webm`、`.ogg`、`.flac`、`.aac`、`.amr`、`.opus`、`.wma` 等常见格式。
+- **自动解码与离线转写**：自动调用 `ffmpeg` / `ffprobe` 提取时长并统一转码为 16kHz PCM，结合云端 ASR 与声纹分离生成完整逐字稿。
+- **在线试听与原文导出**：支持 HTTP `Range` 断点拖动在线播放每段会议录音，支持一键导出 UTF-8 纯文本逐字稿（`.txt`）与进度可查的后台「重新转写并汇总」。
+
+### 5. 📝 智能会议纪要、深度场景洞察与分享卡片
+- **结构化纪要 & 版本管理**：综合全程逐字稿、采纳观点与问答历史，自动生成结构化 Markdown 纪要并提取负责人/优先级/截止日期完整的行动项（Action Items）；支持在线编辑、原地保存或另存新版本及 `.md` 文件导出。
+- **小美智能场景洞察（Scene Analysis）**：自动识别会议场景类型，输出 100 分制综合质量评分，并从 **目标清晰度、风险识别度、决策闭环率、行动可执行性** 四个维度给出深度诊断与改进建议。
+- **章节划分 & 发言统计**：自动切分会议核心章节（Chapter List），基于定稿逐字稿计算每位发言人的真实发言次数、有效时长、字符占比与关键观点，并生成**杂志封面级精致分享长图/卡片**。
+
+### 6. 🔗 飞书 / Lark 全链路办公闭环
+- **扫码绑定与群聊拉取**：内置飞书 / Lark 扫码绑定会话流程，支持动态拉取企业群聊列表。
+- **会后一键同步**：点击“同步飞书”即可联动完成：
+  1. 自动创建排版清晰的 **飞书云文档（Docx）**；
+  2. 向指定飞书群推送含核心摘要与文档链接的 **交互式消息卡片**；
+  3. 将拆解出的行动项自动同步为 **飞书任务 v2** 并返回任务 GUID。
+- **Mock / Real 双模式**：无飞书应用凭据时自动运行本地模拟模式，便于开发与演示。
+
+### 7. 🔌 可插拔 AI 供应商 & 企业级底座
+- **标准插座架构**：`module_ai/providers` 定义统一的 `BaseASRProvider`、`BaseLLMProvider`、`BaseTTSProvider` 接口，支持在 Web 后台「AI 引擎与飞书配置」页面动态修改配置、连通性测速并实时热生效（敏感 API Key 自动脱敏）。
+- **广泛模型兼容**：LLM 层采用标准 OpenAI 兼容协议，开箱支持 **阿里云百炼（Qwen）**、**DeepSeek**、**火山方舟（Doubao）**、**OpenAI** 及 **Ollama / vLLM** 本地部署模型，且支持快/慢/兜底三模型独立配置与故障降级。
+- **液态玻璃 UI & 企业级基础设施**：内置现代化 Liquid Glass 主题与完整后台能力（RBAC 权限、部门/岗位/字典管理、操作与登录日志、OAuth 2.0 / OIDC 统一认证中心、插件系统、文件管理、传输层加密、国际化 i18n、代码生成器）。
+
+---
+
+## 🏗️ 系统架构
+
+```mermaid
+flowchart TD
+    subgraph Client["前端工作台 (Vue 3 + TypeScript + Liquid Glass UI)"]
+        Room["实时会议室 (AudioWorklet / VAD / 2D 数字人)"]
+        Import["离线录音批量导入 & Range 试听"]
+        MinutesUI["纪要编辑 / 场景洞察 / 章节 / 分享卡片"]
+    end
+
+    subgraph Backend["FastAPI 异步后端中枢 (backend/)"]
+        WS["WebSocket 实时网关 (/ws/meeting/{id})"]
+        SM["会话状态机 & 打断控制器 (SessionManager)"]
+        Diarizer["实时声纹分离 (CAM++ ONNX / MFCC)"]
+        FastBrain["前台快对话脑 (唤醒问答 / 流式播报)"]
+        SlowBrain["后台慢思考脑 (滚动摘要 / 风险巡检 / 三道阀门)"]
+        Analyzer["纪要生成 & 场景洞察分析 (MinutesGenerator / Analyzer)"]
+        Offline["离线解码转写 (FFmpeg + OfflineTranscriber)"]
+        MeetingMod["会议/纪要/待办/录音/配置模块 (module_meeting)"]
+        DB[("MySQL / PostgreSQL")]
+        Redis[("Redis 实时热上下文 & 冷却锁")]
+    end
+
+    subgraph Providers["可插拔 AI 供应商层 (module_ai/providers)"]
+        ASR["ASR: 阿里云 Paraformer / Mock"]
+        LLM["LLM: OpenAI 兼容 (Qwen / DeepSeek / 火山 / Ollama) / Mock"]
+        TTS["TTS: 阿里云 CosyVoice / Browser Web Speech / Mock"]
+    end
+
+    subgraph Feishu["飞书 / Lark 生态 (module_feishu)"]
+        Docx["飞书云文档 (Docx)"]
+        Card["飞书群交互卡片"]
+        Task["飞书任务 v2"]
+    end
+
+    Room <-->|"PCM 音频流 / 控制信令 / 字幕 / TTS"| WS
+    WS --> SM
+    SM <--> Redis
+    SM --> Diarizer
+    SM --> ASR
+    SM --> FastBrain
+    SM --> SlowBrain
+    FastBrain --> LLM
+    FastBrain --> TTS
+    SlowBrain --> LLM
+    Import --> Offline --> ASR & Diarizer
+    MinutesUI <--> MeetingMod
+    MeetingMod <--> DB
+    MeetingMod --> Analyzer --> LLM
+    MeetingMod -->|"一键闭环推送"| Docx & Card & Task
 ```
 
-### 国际化词库
+---
 
-六个前端各自在 `src/i18n/locales/<语言>/<命名空间>.json` 维护页面文案。同一功能的中英文使用相同的语义 key，并保留各语言需要的复数形式。新增词条时，按使用它的功能选择文件。
+## 🛠️ 技术栈
 
-| 文案用途 | 归属与示例 |
-| --- | --- |
-| 跨功能通用操作 | `common`，如 `common:cancel` |
-| 应用登录、注册和密码校验 | `auth`，如 `auth:login.passwordRequired` |
-| Web 统一认证中心与 OAuth 后台 | 用户授权页归 `authCenter`；后台应用、授权、密钥等按 `oauth:client.*`、`oauth:grant.*`、`oauth:key.*` 分组 |
-| 业务页面与可复用组件 | 菜单、字典等归 `system`；编辑器、Cron 选择器等归 `components`；移动端首页、个人资料等在 `mobile` 下按页面分组 |
-| 插件自有文案 | Web 源码插件在自己的 `plugins/<id>/locales` 中维护；宿主的插件管理页面使用宿主词库 |
+| 层级 | 核心技术 |
+| :--- | :--- |
+| **后端框架** | Python ≥ 3.11、FastAPI、SQLAlchemy 2.x (Async)、Pydantic v2、Alembic、APScheduler |
+| **数据存储** | MySQL 8.0+ / PostgreSQL、Redis 6.2+ |
+| **AI 与语音** | OpenAI Compatible API（阿里云百炼 Qwen / DeepSeek / OpenAI / Ollama）、阿里云 Paraformer 实时 ASR、CosyVoice 流式 TTS、`sherpa-onnx`（3D-Speaker CAM++ 声纹）、`ffmpeg` |
+| **Web 前端** | Vue 3.5、TypeScript 5.9、Vite 8、Element Plus、Pinia、Vue Router、ECharts、Mermaid、Monaco Editor、Liquid Glass SCSS |
+| **移动端** | uni-app + Vue 3 + Tailwind CSS（位于 `frontend/mobile`） |
+| **协作集成** | 飞书 / Lark OpenAPI（云文档 Docx、群卡片消息、任务 v2、扫码绑定） |
 
-在对应前端目录运行 `pnpm run i18n:check` 和 `pnpm run test:i18n`。新增命名空间时，请在该应用的 `src/i18n/registry` 模块中载入新文件。各前端的 Web 端和移动端均使用 `registry.ts`。
+---
 
-后端 API 消息使用 gettext。宿主词库源文件位于 `i18n/catalogs/<语言>/LC_MESSAGES/core/<模块>.po`。例如，用户和角色消息放在 `system.po`，文件服务消息放在 `file.po`，插件运行时消息放在 `plugin_runtime.po`。新增业务模块时，在每个已启用语言下添加同名 PO，保持消息标识、上下文和复数标识一致。代码生成器按业务表输出独立的 `generated.<模块>.<业务>.po`。
+## 🚀 快速开始
 
-在后端目录运行 `python scripts/compile_i18n.py` 会自动发现并校验各模块，每种语言合并生成一份 `LC_MESSAGES/core.mo`。业务代码继续使用原有消息 key。插件专属消息由插件自己的 `i18n/catalogs/<语言>/LC_MESSAGES/plugin.<id>.po` 维护。
+### 环境要求
 
-### 传输层加解密配置说明
+- **Python**: `>= 3.11`
+- **Node.js**: `22.22.2+` 或 `24.15.0+`（推荐使用 `pnpm`）
+- **数据库**: MySQL `>= 8.0`（或 PostgreSQL）
+- **缓存**: Redis `>= 6.2`
+- **可选依赖**:
+  - `ffmpeg` / `ffprobe`：用于离线导入 MP3/M4A/MP4/WebM 等多格式音视频自动转码。
+  - `sherpa-onnx`：用于启用本地 CAM++ 神经声纹说话人分离（未安装时自动降级为内置 MFCC 引擎）。
 
-后端密钥配置与轮换说明：[ruoyi-fastapi-backend/docs/transport_crypto_config.md](./ruoyi-fastapi-backend/docs/transport_crypto_config.md)
-
-### 统一认证中心接入说明
-
-统一认证中心支持 Web 服务端应用、SPA 和服务间调用接入，提供 Discovery、JWKS、UserInfo、令牌撤销与内省接口，支持应用发起退出和 Back-channel Logout。
-
-功能启用、签名密钥初始化、客户端注册及接入示例详见：[统一认证中心开发者使用手册](./ruoyi-fastapi-backend/docs/unified_authentication_developer_guide.md)。
-
-### 开发
+### 1. 克隆仓库
 
 ```bash
-# 克隆项目
-git clone https://gitee.com/insistence2022/RuoYi-FastAPI.git
-
-# 进入项目根目录
-cd RuoYi-FastAPI
+git clone https://github.com/gytai/MeetingAI.git
+cd MeetingAI
 ```
 
-#### Web 前端
+### 2. 初始化数据库
+
+创建数据库（默认名称 `ruoyi-fastapi`，可在 `.env.dev` 中自定义），按顺序导入底座表与会议 AI 业务表：
 
 ```bash
-# 从仓库根目录进入 Vue3 Web 工程
-cd ruoyi-fastapi-frontend/vue3/web
-# 使用 Vue2 时改为：cd ruoyi-fastapi-frontend/vue2/web
+# MySQL 版本
+mysql -u root -p ruoyi-fastapi < backend/sql/ruoyi-fastapi.sql
+mysql -u root -p ruoyi-fastapi < backend/sql/meeting_ai_init.sql
+```
+
+> 若使用 PostgreSQL，先导入 `backend/sql/ruoyi-fastapi-pg.sql`，再参考 `backend/sql/meeting_ai_init.sql` 初始化会议模块数据表与菜单。
+
+### 3. 启动后端服务
+
+```bash
+cd backend
+
+# 创建并激活虚拟环境
+python3 -m venv .venv
+source .venv/bin/activate
+
+# 安装依赖（MySQL 使用 requirements.txt，PostgreSQL 使用 requirements-pg.txt）
+pip install -r requirements.txt
+pip install -e .
+
+# 准备开发配置（若尚未存在 .env.dev，可从模板复制并修改数据库与 Redis 地址）
+cp -n .env.example .env.dev
+
+# 一键启动开发环境（默认监听 9199 端口，加载 .env.dev）
+./start_dev.sh
+```
+
+> 生产环境请复制配置为 `backend/.env.prod`，随后执行 `./start_prod.sh`（默认监听 `9099` 端口）。
+
+### 4. 启动 Web 前端
+
+```bash
+cd frontend/web
 
 # 安装依赖
-npm install -g pnpm@11.28.6
 pnpm install
 
-# 建议不要直接使用 cnpm 安装依赖，会有各种诡异的 bug。可以通过如下操作解决 npm 下载速度慢的问题
-pnpm install --registry=https://registry.npmmirror.com
-
-# 启动服务
+# 启动开发服务器（默认监听 80 端口，自动将 /dev-api 代理到 http://127.0.0.1:9199）
 pnpm run dev
 ```
 
-三个 Web 工程默认都使用 `80` 端口，开发代理均指向同一个 `9099` 后端。同时运行时，请分别配置不同的前端端口。
+### 5. 访问系统
 
-#### Vue3 移动端
+- 浏览器访问：`http://localhost`（如修改了 Vite 端口则访问对应端口）
+- 默认管理员账号：`admin`
+- 默认管理员密码：`admin123`
 
-```bash
-# 从仓库根目录进入移动端工程
-cd ruoyi-fastapi-frontend/vue3/mobile
+进入左侧菜单 **「智能会议」** 即可体验：
+1. **会议列表**：创建会议或直接上传离线录音建会；
+2. **实时会议室**：点击「进入会议室」开启麦克风实时转写（或点击「拟真发言模拟」免麦演示小美唤醒、插话预警与语音打断）；
+3. **会议纪要**：查看结构化纪要、小美智能场景洞察、章节划分、精致分享卡片、录音试听与飞书一键同步；
+4. **待办行动项**：跟踪会议拆解任务并单条同步飞书任务；
+5. **AI 引擎与飞书配置**：热切换 Mock / Cloud 模式与模型参数。
 
-# 安装依赖
-npm install -g pnpm@11.28.6
-pnpm install
+> 💡 **关于 Docker Compose**：仓库根目录提供 `docker-compose.my.yml` 与 `docker-compose.pg.yml` 作为部署参考模板；若直接用于当前简化后的 `backend/` 与 `frontend/web/` 目录结构，请先将 compose 文件中的 `context` 路径与 SQL 挂载路径对齐当前目录。
 
-# 启动 H5
-pnpm dev:h5
+---
 
-# 启动微信小程序
-pnpm dev:mp-weixin
+## ⚙️ 可插拔 AI 引擎与配置
+
+系统支持 **零配置开箱演示（`mock`）** 与 **生产云端/本地模型（`cloud`）** 无缝切换。所有配置均可在 Web 后台 **「智能会议 → AI 引擎与飞书配置」** 页面可视化管理并支持一键测速，无需重启服务：
+
+| 配置分组 | 配置键 (`sys_config`) | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- |
+| **运行模式** | `meeting.ai.mode` | `auto` | `auto`（有密钥走云端，无密钥自动走 Mock）/ `cloud` / `mock` |
+| **LLM 接口** | `meeting.ai.llm.base_url` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | 任意 OpenAI 兼容接口（阿里云百炼 / DeepSeek / 火山方舟 / OpenAI / Ollama） |
+| **LLM 密钥** | `meeting.ai.llm.api_key` | *(留空读取 `DASHSCOPE_API_KEY`)* | 后台脱敏存储，支持环境变量兜底 |
+| **快/慢/兜底模型** | `llm.fast_model` / `strong_model` / `fallback_model` | `qwen-turbo` / `qwen-plus` / `qwen-turbo` | 分别负责实时对话、慢思考挑错与纪要分析、异常降级兜底 |
+| **流式 ASR** | `meeting.ai.asr.provider` / `asr.model` | `aliyun_paraformer` / `paraformer-realtime-v2` | 实时与离线语音转写模型 |
+| **流式 TTS** | `meeting.ai.tts.provider` / `tts.voice` | `aliyun_cosyvoice` / `cosyvoice-v3-flash:longxiaochun` | 2D 数字人流式语音合成音色 |
+| **慢思考阀门** | `slow_brain.interval` / `threshold` / `cooldown` | `25s` / `8分` / `180s` | 巡检周期、主动插话严重度门槛与冷却时长 |
+| **飞书联动** | `meeting.feishu.mode` / `app_id` / `app_secret` | `mock` / *(空)* | 设为 `real` 并填写飞书自建应用凭据后启用真实云文档/群卡片/任务同步 |
+
+### 本地神经声纹模型（可选增强）
+
+仓库 `backend/assets/models/` 默认指向阿里达摩院 3D-Speaker 中文声纹模型 `3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx`，也可通过环境变量 `MEETING_SPEAKER_MODEL_PATH` 指定自定义路径。
+
+---
+
+## 📁 目录结构
+
+```text
+MeetingAI/
+├── backend/                                # FastAPI 异步后端工程
+│   ├── module_ai/                          # AI 核心引擎（快/慢双脑、声纹分离、纪要分析、离线转写）
+│   │   ├── fast_brain.py                   # 前台快对话脑（唤醒问答、流式回复）
+│   │   ├── slow_brain.py                   # 后台慢思考脑（滚动摘要、合理性巡检、三道阀门）
+│   │   ├── session_manager.py              # 实时会议会话状态机与 Barge-in 打断控制
+│   │   ├── speaker_diarizer.py             # CAM++ 神经声纹 / MFCC 双引擎说话人分离
+│   │   ├── offline_transcriber.py          # FFmpeg 解码与多格式离线录音转写
+│   │   ├── minutes_generator.py            # 结构化会议纪要与行动项生成
+│   │   ├── minutes_analyzer.py             # 场景洞察评分、章节划分与发言统计分析
+│   │   └── providers/                      # 可插拔供应商（OpenAI 兼容 LLM / 阿里云 ASR & TTS / Mock）
+│   ├── module_meeting/                     # 会议业务模块（Controller / Service / DAO / Entity）
+│   ├── module_feishu/                      # 飞书开放平台联动（云文档 / 群卡片 / 任务 v2 / 扫码绑定）
+│   ├── module_admin/                       # 企业级基础管理（RBAC / 字典 / 参数 / 日志 / 监控）
+│   ├── module_identity/                    # OAuth 2.0 / OIDC 统一认证中心
+│   ├── module_plugin/                      # 插件生命周期管理与运行时
+│   ├── sql/                                # 数据库初始化脚本（含 meeting_ai_init.sql）
+│   ├── tests/                              # 后端单元测试与会议 AI 端到端测试
+│   ├── start_dev.sh                        # 开发环境一键启动脚本
+│   └── start_prod.sh                       # 生产环境一键启动脚本
+├── frontend/
+│   ├── web/                                # Vue 3 + TypeScript + Element Plus 管理端（液态玻璃主题）
+│   │   └── src/views/meeting/              # 会议列表、实时会议室、纪要与场景洞察、待办、AI 配置
+│   └── mobile/                             # uni-app + Vue 3 移动端工程
+├── docs/                                   # 架构设计、API 契约与 Prompt 工程文档
+├── test/                                   # 跨工程自动化测试与契约测试
+├── docker-compose.my.yml                   # MySQL Docker Compose 参考模板
+└── docker-compose.pg.yml                   # PostgreSQL Docker Compose 参考模板
 ```
 
-#### Vue2 移动端
+---
+
+## 📚 详细文档
+
+- [完整系统架构与产品设计方案](./docs/meeting_assistant_design.md) — 双脑架构、回声消除、语音打断、成本测算与状态机详解
+- [REST & WebSocket 详细接口规范](./docs/meeting_ai_api_spec.md) — 会议/纪要/待办/配置 REST 接口、WebSocket 信令协议与 Redis Key 规范
+- [AI Prompt 工程文档](./docs/meeting_ai_prompts.md) — 快慢双脑、纪要生成与场景分析提示词设计
+- [后端 CLI 使用说明](./backend/docs/cli_usage.md)
+- [统一认证中心（OIDC / OAuth 2.0）接入指南](./backend/docs/unified_authentication_developer_guide.md)
+- [传输层加解密配置说明](./backend/docs/transport_crypto_config.md)
+- [插件开发指南](./backend/docs/plugin_development.md)
+
+---
+
+## 🧪 运行测试
 
 ```bash
-# 从仓库根目录进入移动端工程
-cd ruoyi-fastapi-frontend/vue2/mobile
-pnpm install
+# 运行后端会议 AI、录音与纪要分析测试
+cd backend
+.venv/bin/pytest tests/test_meeting_ai_e2e.py tests/test_meeting_recordings.py tests/test_minutes_analyzer.py
 
-# 启动 H5
-pnpm dev:h5
-
-# 启动微信小程序
-pnpm dev:mp-weixin
+# 运行 Web 前端类型检查与单元测试
+cd frontend/web
+pnpm run typecheck
+pnpm run test
 ```
 
-移动端详细文档请参考：[Vue3 移动端](./ruoyi-fastapi-frontend/vue3/mobile/README.md)、[Vue2 移动端](./ruoyi-fastapi-frontend/vue2/mobile/README.md)。
+---
 
-#### 后端
+## 🏷️ 关键词 / GitHub Topics
 
-```bash
-# 进入后端目录
-cd ruoyi-fastapi-backend
+> 建议在 GitHub 仓库右侧 **About → Topics** 中添加以下标签以提升搜索排名：
 
-# 如果使用的是MySQL数据库，请执行以下命令安装项目依赖环境
-pip3 install -r requirements.txt
-# 如果使用的是PostgreSQL数据库，请执行以下命令安装项目依赖环境
-pip3 install -r requirements-pg.txt
+`ai-meeting-assistant` `meeting-minutes` `speech-to-text` `asr` `speaker-diarization` `sherpa-onnx` `digital-human` `voice-assistant` `barge-in` `llm` `qwen` `dashscope` `feishu` `lark` `fastapi` `vue3` `typescript` `element-plus` `open-source`
 
-# 安装AI插件依赖，如果不需要AI插件，可忽略此步骤
-ruoyi plugin install-deps ai
+---
 
-# 配置环境
-在.env.dev文件中配置开发环境的数据库和redis
+## 🙏 致谢与开源协议
 
-# 运行sql文件
-1.新建数据库ruoyi-fastapi(默认，可修改)
-2.如果使用的是MySQL数据库，使用命令或数据库连接工具运行sql文件夹下的ruoyi-fastapi.sql；如果使用的是PostgreSQL数据库，使用命令或数据库连接工具运行sql文件夹下的ruoyi-fastapi-pg.sql
-
-# 启动后端（自动编译语言资源）
-ruoyi app run --env=dev
-```
-
-后端 CLI 使用说明请参考：[ruoyi-fastapi-backend/docs/cli_usage.md](./ruoyi-fastapi-backend/docs/cli_usage.md)
-
-#### 访问
-
-```bash
-# 默认账号密码
-账号：admin
-密码：admin123
-
-# 浏览器访问
-地址：http://localhost:80
-```
-
-### 发布
-
-#### Web 前端
-
-先进入要发布的 `ruoyi-fastapi-frontend/vue2/web` 或 `ruoyi-fastapi-frontend/vue3/web` 工程，再运行：
-
-```bash
-# 构建测试环境
-pnpm run build:stage
-
-# 构建生产环境
-pnpm run build:prod
-```
-
-#### 后端
-
-```bash
-# 配置环境
-在.env.prod文件中配置生产环境的数据库和redis
-
-# 在后端目录启动生产服务
-ruoyi app run --env=prod
-```
-
-### Docker Compose部署方式
-
-> ⚠️ **警告：** 默认未做数据持久化配置，请注意数据备份或自行配置持久化
-
-Compose 通过前端框架标识选择 Web 工程。仓库根目录的 `docker.env` 默认设置 `FRONTEND_FRAMEWORK=vue3`，当前可选值为 `vue2`、`vue3`；改为 `vue2` 可切换到 Vue2 Web。执行下方命令时，通过 `--env-file docker.env` 显式加载配置。该变量同时选择 `ruoyi-fastapi-frontend/<framework>/web` 构建目录与对应的 nginx 配置，并通过 `RUOYI_PLUGIN_FRONTEND_FRAMEWORK` 传入后端，使插件依赖检查和安装使用相同框架分类。各框架共用后端服务与数据库配置；本次部署只构建所选 Web 工程，不会构建移动端。
-
-#### MySQL版本
-
-```bash
-docker compose --env-file docker.env -f docker-compose.my.yml up -d --build
-```
-
-#### PostgreSQL版本
-
-```bash
-docker compose --env-file docker.env -f docker-compose.pg.yml up -d --build
-```
-
-## 交流与赞助
-
-如果有对本项目及FastAPI感兴趣的朋友，欢迎加入知识星球一起交流学习，让我们一起变得更强。如果你觉得这个项目帮助到了你，你可以请作者喝杯咖啡表示鼓励☕。扫描下面微信二维码添加微信备注VF-Admin即可进群。
-<table>
-    <tr>
-        <td>
-            <img alt="zsxq" src="https://gitee.com/insistence2022/ruoyi-fastapi-pictures/raw/master/common/zsxq.jpg">
-        </td>
-        <td>
-            <img alt="zanzhu" src="https://gitee.com/insistence2022/ruoyi-fastapi-pictures/raw/master/common/zanzhu.jpg">
-        </td>
-    </tr>
-    <tr>
-        <td>
-            <img alt="wxcode" src="https://gitee.com/insistence2022/ruoyi-fastapi-pictures/raw/master/common/wxcode.jpg">
-        </td>
-    </tr>
-</table>
+- 本项目底座基于开源框架 [RuoYi-FastAPI](https://github.com/insistence/RuoYi-FastAPI) 与 [RuoYi-Vue3](https://github.com/yangzongzhuan/RuoYi-Vue3) 构建，感谢上游开源社区的优秀工作。
+- 声纹说话人分离基于 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 与阿里达摩院 3D-Speaker CAM++ 模型。
+- 本项目基于 [MIT License](./LICENSE) 开源，欢迎 Star、Fork 与提交 Pull Request！

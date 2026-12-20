@@ -10,6 +10,7 @@ SET time_zone = '+00:00';
 -- ----------------------------
 -- 1. 会议主表 (mt_meeting)
 -- ----------------------------
+DROP TABLE IF EXISTS mt_meeting_recording;
 DROP TABLE IF EXISTS mt_action_item;
 DROP TABLE IF EXISTS mt_minutes;
 DROP TABLE IF EXISTS mt_qa_log;
@@ -163,6 +164,34 @@ CREATE TABLE mt_action_item (
   KEY idx_mt_action_assignee (assignee_user_id),
   CONSTRAINT fk_mt_action_meeting FOREIGN KEY (meeting_id) REFERENCES mt_meeting (meeting_id) ON DELETE CASCADE
 ) ENGINE=InnoDB AUTO_INCREMENT=1 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='会议行动项与飞书待办表';
+
+-- ----------------------------
+-- 6.1 会议录音段表 (mt_meeting_recording)
+-- ----------------------------
+CREATE TABLE mt_meeting_recording (
+  recording_id         BIGINT        NOT NULL AUTO_INCREMENT COMMENT '录音ID',
+  meeting_id           BIGINT        NOT NULL                COMMENT '会议ID',
+  title                VARCHAR(128)  NOT NULL DEFAULT ''     COMMENT '录音段名称',
+  source_type          VARCHAR(24)   NOT NULL DEFAULT 'online_recording' COMMENT '来源（online_recording在线录音 / offline_import离线导入）',
+  file_name            VARCHAR(255)  NOT NULL DEFAULT ''     COMMENT '原始文件名',
+  file_path            VARCHAR(500)  NOT NULL DEFAULT ''     COMMENT '服务端相对存储路径',
+  file_size            BIGINT        NOT NULL DEFAULT 0      COMMENT '文件大小（字节）',
+  mime_type            VARCHAR(64)   NOT NULL DEFAULT 'audio/wav' COMMENT 'MIME类型',
+  duration_ms          INT           NOT NULL DEFAULT 0      COMMENT '音频时长（毫秒）',
+  transcribe_status    VARCHAR(16)   NOT NULL DEFAULT 'pending' COMMENT '转写状态（pending待转写 / transcribing转写中 / completed已转写 / failed失败）',
+  transcribe_error     VARCHAR(500)  DEFAULT ''              COMMENT '转写失败原因',
+  transcript_count     INT           NOT NULL DEFAULT 0      COMMENT '本段录音转写产出句数',
+  transcribed_at       DATETIME(3)   DEFAULT NULL            COMMENT '最近一次转写完成时间（UTC）',
+  del_flag             CHAR(1)       NOT NULL DEFAULT '0'    COMMENT '删除标志（0存在 2删除）',
+  create_by            VARCHAR(64)   DEFAULT ''              COMMENT '创建者',
+  create_time          DATETIME(3)   DEFAULT NULL            COMMENT '创建时间（UTC）',
+  update_by            VARCHAR(64)   DEFAULT ''              COMMENT '更新者',
+  update_time          DATETIME(3)   DEFAULT NULL            COMMENT '更新时间（UTC）',
+  PRIMARY KEY (recording_id),
+  KEY idx_mt_rec_meeting_time (meeting_id, create_time),
+  KEY idx_mt_rec_meeting_status (meeting_id, transcribe_status),
+  CONSTRAINT fk_mt_rec_meeting FOREIGN KEY (meeting_id) REFERENCES mt_meeting (meeting_id) ON DELETE CASCADE
+) ENGINE=InnoDB AUTO_INCREMENT=1 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='会议录音段表（在线留存录音与离线导入音频）';
 
 -- ============================================================================
 -- 7. RuoYi 菜单权限初始化 (ID 区间: 3000 - 3099)

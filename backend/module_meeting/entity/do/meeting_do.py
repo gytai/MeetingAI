@@ -472,3 +472,88 @@ class MtActionItem(Base):
         onupdate=TimezoneUtil.utc_now,
         comment='更新时间（UTC）',
     )
+
+
+class MtMeetingRecording(Base):
+    """会议录音段表（支持在线多段录音留存与离线音频导入）。"""
+
+    __tablename__ = 'mt_meeting_recording'
+    __table_args__ = (
+        Index('idx_mt_rec_meeting_time', 'meeting_id', 'create_time'),
+        Index('idx_mt_rec_meeting_status', 'meeting_id', 'transcribe_status'),
+        {'comment': '会议录音段表（在线留存录音与离线导入音频）'},
+    )
+
+    recording_id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, 'sqlite'),
+        primary_key=True,
+        nullable=False,
+        autoincrement=True,
+        comment='录音ID',
+    )
+    meeting_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey('mt_meeting.meeting_id', ondelete='CASCADE'),
+        nullable=False,
+        comment='会议ID',
+    )
+    title: Mapped[str] = mapped_column(
+        String(128), nullable=False, server_default="''", default='', comment='录音段名称'
+    )
+    source_type: Mapped[str] = mapped_column(
+        String(24),
+        nullable=False,
+        server_default="'online_recording'",
+        default='online_recording',
+        comment='来源（online_recording在线录音 / offline_import离线导入）',
+    )
+    file_name: Mapped[str] = mapped_column(
+        String(255), nullable=False, server_default="''", default='', comment='原始文件名'
+    )
+    file_path: Mapped[str] = mapped_column(
+        String(500), nullable=False, server_default="''", default='', comment='服务端相对存储路径'
+    )
+    file_size: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, server_default='0', default=0, comment='文件大小（字节）'
+    )
+    mime_type: Mapped[str] = mapped_column(
+        String(64), nullable=False, server_default="'audio/wav'", default='audio/wav', comment='MIME类型'
+    )
+    duration_ms: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default='0', default=0, comment='音频时长（毫秒）'
+    )
+    transcribe_status: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        server_default="'pending'",
+        default='pending',
+        comment='转写状态（pending待转写 / transcribing转写中 / completed已转写 / failed失败）',
+    )
+    transcribe_error: Mapped[str | None] = mapped_column(
+        String(500), nullable=True, server_default="''", default='', comment='转写失败原因'
+    )
+    transcript_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default='0', default=0, comment='本段录音转写产出句数'
+    )
+    transcribed_at: Mapped[datetime | None] = mapped_column(
+        DbUtcDateTime(), nullable=True, comment='最近一次转写完成时间（UTC）'
+    )
+    del_flag: Mapped[str] = mapped_column(
+        CHAR(1), nullable=False, server_default='0', default='0', comment='删除标志（0存在 2删除）'
+    )
+    create_by: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, server_default="''", default='', comment='创建者'
+    )
+    create_time: Mapped[datetime | None] = mapped_column(
+        DbUtcDateTime(), nullable=True, default=TimezoneUtil.utc_now, comment='创建时间（UTC）'
+    )
+    update_by: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, server_default="''", default='', comment='更新者'
+    )
+    update_time: Mapped[datetime | None] = mapped_column(
+        DbUtcDateTime(),
+        nullable=True,
+        default=TimezoneUtil.utc_now,
+        onupdate=TimezoneUtil.utc_now,
+        comment='更新时间（UTC）',
+    )

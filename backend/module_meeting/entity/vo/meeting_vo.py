@@ -50,6 +50,9 @@ class MeetingModel(CamelModel):
     needs_minutes_regenerate: bool = Field(default=False, description='是否需要生成或重新生成纪要')
     pending_transcript_count: int = Field(default=0, description='尚未写入最新纪要的新增发言条数')
     minutes_sync_hint: str | None = Field(default=None, description='纪要同步状态提示文案')
+    recording_count: int = Field(default=0, description='已保存录音段总数')
+    pending_recording_count: int = Field(default=0, description='待转写或失败的录音段数')
+    reprocessing: bool = Field(default=False, description='是否正在后台重新转写并汇总')
 
 
 class MeetingDetailModel(MeetingModel):
@@ -94,6 +97,51 @@ class TranscriptModel(CamelModel):
     source_type: str | None = Field(default=None, description='来源（realtime/offline/simulated）')
     confidence: float | None = Field(default=None, description='ASR识别置信度')
     create_time: ApiUtcDateTime | None = Field(default=None, description='入库时间（UTC）')
+
+
+class MeetingRecordingModel(CamelModel):
+    """会议录音段模型（在线录音与离线导入）。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    recording_id: int | None = Field(default=None, description='录音ID')
+    meeting_id: int | None = Field(default=None, description='会议ID')
+    title: str | None = Field(default=None, max_length=128, description='录音段名称')
+    source_type: Literal['online_recording', 'offline_import'] | str | None = Field(
+        default=None, description='来源（online_recording在线录音 / offline_import离线导入）'
+    )
+    file_name: str | None = Field(default=None, description='原始文件名')
+    file_path: str | None = Field(default=None, description='服务端相对存储路径')
+    file_size: int = Field(default=0, description='文件大小（字节）')
+    mime_type: str | None = Field(default=None, description='MIME类型')
+    duration_ms: int = Field(default=0, description='音频时长（毫秒）')
+    transcribe_status: Literal['pending', 'transcribing', 'completed', 'failed'] | str | None = Field(
+        default=None, description='转写状态（pending/transcribing/completed/failed）'
+    )
+    transcribe_error: str | None = Field(default=None, description='转写失败原因')
+    transcript_count: int = Field(default=0, description='本段录音转写产出句数')
+    transcribed_at: ApiUtcDateTime | None = Field(default=None, description='最近一次转写完成时间（UTC）')
+    create_by: str | None = Field(default=None, description='创建者')
+    create_time: ApiUtcDateTime | None = Field(default=None, description='创建时间（UTC）')
+    update_by: str | None = Field(default=None, description='更新者')
+    update_time: ApiUtcDateTime | None = Field(default=None, description='更新时间（UTC）')
+
+
+class ReprocessRecordingsRequestModel(CamelModel):
+    """手动触发重新转写并汇总纪要请求模型。"""
+
+    recording_ids: list[int] | None = Field(default=None, description='指定转写的录音ID列表，为空则处理全部待转写/失败录音')
+    retranscribe_all: bool = Field(default=False, description='是否强制重新转写本场全部录音段')
+    regenerate_minutes: bool = Field(default=True, description='转写完成后是否重新生成纪要与分享卡片')
+    background: bool = Field(default=True, description='是否后台异步执行并立即返回进度态')
+
+
+class RenameTranscriptSpeakerRequestModel(CamelModel):
+    """在原文界面重命名说话人请求模型。"""
+
+    old_speaker: str = Field(default='', max_length=64, description='原说话人标签')
+    new_speaker: str = Field(min_length=1, max_length=64, description='新说话人名称')
+    transcript_id: int | None = Field(default=None, description='可选：仅修改单条逐字稿ID')
 
 
 class InsightModel(CamelModel):
@@ -160,6 +208,14 @@ class MinutesModel(CamelModel):
     create_time: ApiUtcDateTime | None = Field(default=None, description='创建时间（UTC）')
     update_by: str | None = Field(default=None, description='修改者')
     update_time: ApiUtcDateTime | None = Field(default=None, description='更新时间（UTC）')
+
+
+class MinutesAnalyzeRequestModel(CamelModel):
+    """会议纪要深度分析请求。"""
+
+    minutes_id: int | None = Field(default=None, description='指定分析的纪要版本ID，不传则默认最新版本')
+    force_regenerate: bool = Field(default=True, description='是否强制重新生成分析报告')
+    background: bool = Field(default=False, description='是否后台异步执行并立即返回分析中状态')
 
 
 class MinutesUpdateModel(CamelModel):
@@ -252,14 +308,21 @@ class MeetingAIConfigModel(CamelModel):
     slow_brain_threshold: int = Field(default=8, ge=1, le=10, description='默认插话严重度门槛（1-10）')
     slow_brain_cooldown: int = Field(default=180, ge=0, le=3600, description='默认主动插话冷却时长（秒）')
     followup_window: int = Field(default=10, ge=0, le=120, description='追问免唤醒窗口（秒）')
-    feishu_mode: str = Field(default='mock', description='飞书同步模式（mock/real）')
+    feishu_mode: str = Field(default='mock', description='飞书同步模式（mock/real/webhook）')
     feishu_app_id: str = Field(default='', description='飞书自建应用 App ID')
     feishu_app_secret: str = Field(
         default='', description='飞书自建应用 App Secret（查询时脱敏返回，空串或 ****** 不覆盖原值）'
     )
     feishu_default_chat_id: str = Field(default='oc_demo_product_group', description='默认飞书纪要接收群ID')
+    feishu_bot_name: str = Field(default='', description='已绑定飞书机器人名称')
+    feishu_bot_avatar: str = Field(default='', description='已绑定飞书机器人头像URL')
+    feishu_webhook_url: str = Field(default='', description='飞书群自定义机器人 Webhook 地址')
+    feishu_webhook_secret: str = Field(
+        default='', description='飞书群自定义机器人签名校验密钥（可选，脱敏返回）'
+    )
     llm_api_key_configured: bool = Field(default=False, description='是否已配置大模型 APIKey')
     feishu_app_secret_configured: bool = Field(default=False, description='是否已配置飞书 AppSecret')
+    feishu_webhook_secret_configured: bool = Field(default=False, description='是否已配置飞书 Webhook 签名密钥')
 
     @model_validator(mode='before')
     @classmethod
@@ -287,3 +350,43 @@ class MeetingAIConfigModel(CamelModel):
                         copied[camel_primary] = fb_val
                         break
         return copied
+
+
+class FeishuQrStartRequestModel(CamelModel):
+    """发起飞书扫码一键绑定请求模型。"""
+
+    brand: Literal['feishu', 'lark'] = Field(default='feishu', description='飞书版本（feishu国内版 / lark国际版）')
+
+
+class FeishuQrStartResponseModel(CamelModel):
+    """发起飞书扫码一键绑定响应模型。"""
+
+    session_id: str = Field(description='服务端扫码会话ID')
+    verification_uri: str = Field(description='供生成二维码或浏览器打开的飞书授权链接')
+    user_code: str = Field(default='', description='飞书一次性授权码')
+    expires_in: int = Field(default=600, description='二维码有效期（秒）')
+    interval: int = Field(default=5, description='建议前端轮询间隔（秒）')
+    brand: Literal['feishu', 'lark'] = Field(default='feishu', description='飞书版本')
+
+
+class FeishuQrPollResponseModel(CamelModel):
+    """飞书扫码绑定状态轮询响应模型。"""
+
+    status: Literal['pending', 'completed', 'denied', 'expired', 'failed'] = Field(description='当前扫码状态')
+    message: str = Field(default='', description='状态提示文案')
+    interval: int = Field(default=5, description='建议下次轮询间隔（秒）')
+    app_id: str | None = Field(default=None, description='绑定成功后的飞书 App ID')
+    bot_name: str | None = Field(default=None, description='绑定成功后的飞书机器人名称')
+    bot_avatar: str | None = Field(default=None, description='绑定成功后的飞书机器人头像URL')
+    open_id: str | None = Field(default=None, description='授权人飞书 Open ID')
+    tenant_brand: str | None = Field(default=None, description='租户品牌（feishu/lark）')
+    feishu_ok: bool | None = Field(default=None, description='凭证即时鉴权是否通过')
+    feishu_message: str | None = Field(default=None, description='凭证鉴权提示')
+    chats: list[dict[str, Any]] | None = Field(default=None, description='绑定后自动拉取的可选飞书群列表')
+
+
+class FeishuWebhookTestRequestModel(CamelModel):
+    """飞书群机器人 Webhook 发送测试卡片请求模型。"""
+
+    webhook_url: str | None = Field(default=None, description='可选：实时表单中的 Webhook 地址，不传则使用已保存配置')
+    webhook_secret: str | None = Field(default=None, description='可选：实时表单中的签名校验密钥')

@@ -13,7 +13,7 @@ import math
 import struct
 import time
 from collections import deque
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 from urllib.parse import urlparse
 
@@ -40,6 +40,46 @@ def _derive_realtime_ws_url(base_url: str, model: str) -> str:
     }:
         effective_model = _DEFAULT_REALTIME_ASR_MODEL
     return f'{scheme}://{host}/api-ws/v1/realtime?model={effective_model}'
+
+
+async def probe_realtime_asr(
+    base_url: str,
+    model: str,
+    api_key: str,
+    *,
+    timeout: float = 4.0,
+) -> tuple[bool, int, str]:
+    """轻量探测云端实时语音识别 WebSocket 网关是否可达。"""
+    if not (api_key or '').strip():
+        return False, 0, '未配置语音服务 API Key'
+    ws_url = _derive_realtime_ws_url(base_url, model)
+    headers = {
+        'Authorization': f'Bearer {api_key.strip()}',
+        'OpenAI-Beta': 'realtime=v1',
+    }
+    start = time.perf_counter()
+    try:
+        async with websockets.connect(
+            ws_url,
+            additional_headers=headers,
+            open_timeout=timeout,
+            close_timeout=2.0,
+            ping_interval=None,
+        ) as ws:
+            try:
+                raw = await asyncio.wait_for(ws.recv(), timeout=min(3.0, timeout))
+                ev = json.loads(raw) if isinstance(raw, str) else {}
+                if ev.get('type') == 'error':
+                    err_msg = str((ev.get('error') or {}).get('message') or ev)
+                    latency = int((time.perf_counter() - start) * 1000)
+                    return False, latency, f'云端语音服务返回错误：{err_msg[:120]}'
+            except TimeoutError:
+                pass
+            latency = int((time.perf_counter() - start) * 1000)
+            return True, latency, f'云端语音服务（{model or _DEFAULT_REALTIME_ASR_MODEL}）连通正常'
+    except Exception as exc:
+        latency = int((time.perf_counter() - start) * 1000)
+        return False, latency, f'云端语音服务不可达（{type(exc).__name__}）：{str(exc)[:120]}'
 
 
 def _pcm16_stats(frame: bytes) -> tuple[float, int]:
@@ -77,10 +117,22 @@ class AliyunParaformerASRProvider(BaseASRProvider):
         api_key: str,
         model: str = _DEFAULT_REALTIME_ASR_MODEL,
         base_url: str = 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+        on_status_change: Callable[[bool, str], Awaitable[None] | None] | None = None,
     ) -> None:
         self.api_key = (api_key or '').strip()
         self.model = (model or _DEFAULT_REALTIME_ASR_MODEL).strip()
         self.base_url = (base_url or '').strip()
+        self._on_status_change = on_status_change
+
+    async def _notify_status(self, available: bool, reason: str) -> None:
+        if self._on_status_change is None:
+            return
+        try:
+            res = self._on_status_change(available, reason)
+            if asyncio.iscoroutine(res):
+                await res
+        except Exception:
+            pass
 
     async def stream_transcribe(
         self,
@@ -89,6 +141,7 @@ class AliyunParaformerASRProvider(BaseASRProvider):
     ) -> AsyncIterator[TranscriptChunk]:
         if not self.api_key:
             logger.warning('AliyunParaformerASRProvider 未配置 API Key，无法启动实时转写')
+            await self._notify_status(False, '未配置云端语音 API Key，已切换为录音留存模式')
             await self._drain_queue(audio_queue)
             return
 
@@ -235,6 +288,7 @@ class AliyunParaformerASRProvider(BaseASRProvider):
                                     logger.info(
                                         f'云端 ASR 会话参数已生效 (fun-asr + server_vad, 声纹引擎={diarizer.engine_name})'
                                     )
+                                    await self._notify_status(True, '云端实时语音识别已连接')
                                 elif ev_type == 'input_audio_buffer.speech_started':
                                     speech_start_wall_ms = int(time.time() * 1000)
                                     active_item_id = str(ev.get('item_id') or '') or None
@@ -322,6 +376,8 @@ class AliyunParaformerASRProvider(BaseASRProvider):
                                         pass
                                 elif ev_type == 'error':
                                     logger.warning(f'云端 ASR 返回错误事件: {ev}')
+                                    err_msg = str((ev.get('error') or {}).get('message') or '云端语音服务异常')
+                                    await self._notify_status(False, f'云端语音服务异常：{err_msg[:100]}')
                         except asyncio.CancelledError:
                             raise
                         except Exception as exc:
@@ -349,10 +405,213 @@ class AliyunParaformerASRProvider(BaseASRProvider):
                 raise
             except Exception as exc:
                 logger.warning(f'云端实时 ASR 连接异常，将等待后续音频重连: {type(exc).__name__}: {exc}')
+                await self._notify_status(False, f'云端语音服务暂不可达（{type(exc).__name__}），已切换为录音留存模式')
                 await asyncio.sleep(1.0)
 
             if stop_requested:
                 return
+
+    async def transcribe_pcm_bytes(
+        self,
+        pcm_bytes: bytes,
+        *,
+        sample_rate: int = 16000,
+        diarizer: RealtimeSpeakerDiarizer | None = None,
+        frame_interval_sec: float = 0.02,
+    ) -> list[TranscriptChunk]:
+        """
+        将完整 16kHz 16-bit mono PCM 音频流送入云端 Realtime ASR 进行离线/补录转写。
+
+        以可控倍速推送 PCM 分片并在结尾提交缓冲，自动配合声纹区分器标注说话人；
+        若云端不可达或返回致命错误，直接抛出 RuntimeError（绝不静默降级）。
+        """
+        if not self.api_key:
+            raise RuntimeError('未配置云端语音服务 API Key，无法转写录音')
+        if not pcm_bytes:
+            return []
+
+        ws_url = _derive_realtime_ws_url(self.base_url, self.model)
+        headers = {
+            'Authorization': f'Bearer {self.api_key}',
+            'OpenAI-Beta': 'realtime=v1',
+        }
+        active_diarizer = diarizer or RealtimeSpeakerDiarizer(sample_rate=sample_rate)
+        bytes_per_sec = sample_rate * 2
+        frame_bytes = max(3200, int(bytes_per_sec * 0.1))  # 每帧 100ms
+        chunks: list[TranscriptChunk] = []
+        fatal_error: list[str] = []
+
+        # 记录已推送音频的时间偏移，便于回切声纹片段
+        pushed_audio_cursor = 0
+        speech_start_audio_ms = 0
+        last_utterance_end_audio_ms = 0
+        pending_audio_by_item: dict[str, bytes] = {}
+        pending_audio_fifo: deque[bytes] = deque(maxlen=40)
+        feeder_done = asyncio.Event()
+        last_event_monotonic = time.monotonic()
+
+        def _slice_pcm_ms(start_ms: int, end_ms: int) -> bytes:
+            s_byte = max(0, int(start_ms * bytes_per_sec / 1000)) & ~1
+            e_byte = min(len(pcm_bytes), int(end_ms * bytes_per_sec / 1000)) & ~1
+            return pcm_bytes[s_byte:e_byte] if e_byte > s_byte else b''
+
+        try:
+            async with websockets.connect(
+                ws_url,
+                additional_headers=headers,
+                open_timeout=10,
+                ping_interval=20,
+                ping_timeout=20,
+            ) as ws:
+                try:
+                    init_raw = await asyncio.wait_for(ws.recv(), timeout=5.0)
+                    init_ev = json.loads(init_raw) if isinstance(init_raw, str) else {}
+                    if init_ev.get('type') == 'error':
+                        raise RuntimeError(str((init_ev.get('error') or {}).get('message') or init_ev))
+                except TimeoutError:
+                    pass
+
+                await ws.send(
+                    json.dumps(
+                        {
+                            'type': 'session.update',
+                            'session': {
+                                'modalities': ['text'],
+                                'input_audio_format': 'pcm16',
+                                'input_audio_transcription': {'model': 'fun-asr'},
+                                'turn_detection': {
+                                    'type': 'server_vad',
+                                    'threshold': 0.15,
+                                    'silence_duration_ms': 500,
+                                    'create_response': False,
+                                },
+                            },
+                        }
+                    )
+                )
+
+                async def _feed() -> None:
+                    nonlocal pushed_audio_cursor
+                    offset = 0
+                    total = len(pcm_bytes)
+                    while offset < total:
+                        frame = pcm_bytes[offset : offset + frame_bytes]
+                        offset += len(frame)
+                        pushed_audio_cursor = offset
+                        await ws.send(
+                            json.dumps(
+                                {
+                                    'type': 'input_audio_buffer.append',
+                                    'audio': base64.b64encode(frame).decode('ascii'),
+                                }
+                            )
+                        )
+                        if frame_interval_sec > 0:
+                            await asyncio.sleep(frame_interval_sec)
+
+                    # 补 700ms 静音帮助 server_vad 收尾并触发尾句定稿
+                    silence_tail = b'\x00' * int(bytes_per_sec * 0.7)
+                    await ws.send(
+                        json.dumps(
+                            {
+                                'type': 'input_audio_buffer.append',
+                                'audio': base64.b64encode(silence_tail).decode('ascii'),
+                            }
+                        )
+                    )
+                    await asyncio.sleep(0.1)
+                    try:
+                        await ws.send(json.dumps({'type': 'input_audio_buffer.commit'}))
+                    except Exception:
+                        pass
+                    feeder_done.set()
+
+                async def _read() -> None:
+                    nonlocal speech_start_audio_ms, last_utterance_end_audio_ms, last_event_monotonic
+                    active_item_id: str | None = None
+                    while True:
+                        timeout_sec = 3.5 if feeder_done.is_set() else 25.0
+                        try:
+                            raw = await asyncio.wait_for(ws.recv(), timeout=timeout_sec)
+                        except TimeoutError:
+                            if feeder_done.is_set():
+                                break
+                            continue
+                        except websockets.ConnectionClosed:
+                            break
+                        if not isinstance(raw, str):
+                            continue
+                        last_event_monotonic = time.monotonic()
+                        try:
+                            ev = json.loads(raw)
+                        except json.JSONDecodeError:
+                            continue
+                        ev_type = ev.get('type')
+                        cur_audio_ms = int(pushed_audio_cursor * 1000 / bytes_per_sec)
+                        if ev_type == 'input_audio_buffer.speech_started':
+                            speech_start_audio_ms = int(ev.get('audio_start_ms') or cur_audio_ms)
+                            active_item_id = str(ev.get('item_id') or '') or None
+                        elif ev_type == 'input_audio_buffer.speech_stopped':
+                            stop_ms = int(ev.get('audio_end_ms') or cur_audio_ms)
+                            seg_start = speech_start_audio_ms or max(last_utterance_end_audio_ms, stop_ms - 2500)
+                            seg_pcm = _slice_pcm_ms(seg_start, stop_ms)
+                            last_utterance_end_audio_ms = max(last_utterance_end_audio_ms, stop_ms)
+                            item_id = str(ev.get('item_id') or active_item_id or '')
+                            if seg_pcm:
+                                if item_id:
+                                    pending_audio_by_item[item_id] = seg_pcm
+                                pending_audio_fifo.append(seg_pcm)
+                        elif ev_type == 'conversation.item.input_audio_transcription.completed':
+                            transcript = str(ev.get('transcript') or '').strip()
+                            if transcript:
+                                speaker_label = _extract_cloud_speaker(ev)
+                                item_id = str(ev.get('item_id') or '')
+                                end_ms = max(last_utterance_end_audio_ms, cur_audio_ms)
+                                start_ms = speech_start_audio_ms or max(0, end_ms - 1800)
+                                if not speaker_label:
+                                    seg_pcm = pending_audio_by_item.pop(item_id, b'') if item_id else b''
+                                    if not seg_pcm and pending_audio_fifo:
+                                        seg_pcm = pending_audio_fifo.popleft()
+                                    if not seg_pcm:
+                                        seg_pcm = _slice_pcm_ms(start_ms, end_ms)
+                                    speaker_label = (
+                                        active_diarizer.identify(seg_pcm, is_final=True)
+                                        if seg_pcm
+                                        else active_diarizer.current_speaker
+                                    )
+                                chunks.append(
+                                    TranscriptChunk(
+                                        speaker_label=speaker_label,
+                                        content=transcript,
+                                        start_ms=max(0, start_ms),
+                                        end_ms=max(start_ms, end_ms),
+                                        is_final=True,
+                                        confidence=0.96,
+                                        source_type='offline',
+                                    )
+                                )
+                                speech_start_audio_ms = 0
+                        elif ev_type == 'response.created':
+                            try:
+                                await ws.send(json.dumps({'type': 'response.cancel'}))
+                            except Exception:
+                                pass
+                        elif ev_type == 'error':
+                            err_msg = str((ev.get('error') or {}).get('message') or ev)
+                            logger.warning(f'离线转写云端 ASR 返回错误: {err_msg}')
+                            fatal_error.append(err_msg)
+                            if 'invalid' in err_msg.lower() or 'auth' in err_msg.lower() or 'quota' in err_msg.lower():
+                                break
+
+                feed_task = asyncio.create_task(_feed())
+                read_task = asyncio.create_task(_read())
+                await asyncio.gather(feed_task, read_task)
+        except Exception as exc:
+            raise RuntimeError(f'云端语音转写服务不可达或连接中断（{type(exc).__name__}）：{str(exc)[:160]}') from exc
+
+        if fatal_error and not chunks:
+            raise RuntimeError(f'云端语音转写失败：{fatal_error[0][:160]}')
+        return chunks
 
     @staticmethod
     async def _drain_queue(audio_queue: asyncio.Queue[bytes | None]) -> None:

@@ -17,6 +17,7 @@ from module_ai.providers.base import BaseLLMProvider
 from utils.log_util import logger
 
 _JSON_FENCE_RE = re.compile(r'```(?:json)?\s*([\s\S]*?)```', re.IGNORECASE)
+_STREAM_JSON_TIMEOUT_THRESHOLD = 90.0
 
 
 def extract_json_object(raw_text: str) -> dict[str, Any]:
@@ -91,8 +92,32 @@ class OpenAICompatLLMProvider(BaseLLMProvider):
             base_url=self.base_url,
             api_key=self.api_key,
             timeout=self.timeout_seconds,
-            max_retries=1,
+            max_retries=0,
         )
+
+    async def _collect_stream_json_text(self, kwargs: dict[str, Any]) -> str:
+        """使用流式传输收集长 JSON 响应，避免大模型思考或长输出触发 HTTP 空闲读超时。"""
+        stream_kwargs = {**kwargs, 'stream': True}
+        create_fn: Any = self._client.chat.completions.create
+        stream: Any = await create_fn(**stream_kwargs)
+        parts: list[str] = []
+        try:
+            async for chunk in stream:
+                if not chunk.choices:
+                    continue
+                delta = chunk.choices[0].delta
+                if delta and delta.content:
+                    parts.append(str(delta.content))
+        finally:
+            close_fn = getattr(stream, 'close', None)
+            if callable(close_fn):
+                try:
+                    maybe_coro = close_fn()
+                    if asyncio.iscoroutine(maybe_coro):
+                        await maybe_coro
+                except Exception:
+                    pass
+        return ''.join(parts)
 
     async def _request_json_with_model(
         self,
@@ -114,8 +139,32 @@ class OpenAICompatLLMProvider(BaseLLMProvider):
         if model_name.strip().lower() not in {'auto', 'deepseek-reasoner'}:
             kwargs['temperature'] = temperature
 
+        use_stream = self.timeout_seconds >= _STREAM_JSON_TIMEOUT_THRESHOLD
+
+        async def _call(call_kwargs: dict[str, Any]) -> str:
+            if use_stream:
+                try:
+                    text = await self._collect_stream_json_text(call_kwargs)
+                    if text.strip():
+                        return text
+                except asyncio.CancelledError:
+                    raise
+                except Exception as stream_exc:
+                    err_lower = str(stream_exc).lower()
+                    if 'temperature' in err_lower or 'response_format' in err_lower or 'json_object' in err_lower:
+                        raise
+                    logger.warning(
+                        f'模型 {model_name} 流式 JSON 调用异常({type(stream_exc).__name__}: {stream_exc})，'
+                        '回退非流式请求'
+                    )
+            create_fn: Any = self._client.chat.completions.create
+            resp: Any = await create_fn(**call_kwargs)
+            if resp.choices and resp.choices[0].message:
+                return str(resp.choices[0].message.content or '')
+            return ''
+
         try:
-            resp = await self._client.chat.completions.create(**kwargs)  # type: ignore[arg-type]
+            content = await _call(kwargs)
         except Exception as exc:
             err_msg = str(exc).lower()
             retried_kwargs = dict(kwargs)
@@ -127,13 +176,10 @@ class OpenAICompatLLMProvider(BaseLLMProvider):
                 retried_kwargs.pop('response_format', None)
                 changed = True
             if changed:
-                resp = await self._client.chat.completions.create(**retried_kwargs)  # type: ignore[arg-type]
+                content = await _call(retried_kwargs)
             else:
                 raise
 
-        content = ''
-        if resp.choices and resp.choices[0].message:
-            content = resp.choices[0].message.content or ''
         return extract_json_object(content)
 
     async def chat_json(
@@ -190,7 +236,7 @@ class OpenAICompatLLMProvider(BaseLLMProvider):
                     continue
                 delta = chunk.choices[0].delta
                 if delta and delta.content:
-                    yield delta.content
+                    yield str(delta.content)
         finally:
             close_fn = getattr(stream, 'close', None)
             if callable(close_fn):

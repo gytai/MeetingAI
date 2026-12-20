@@ -8,10 +8,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.database import DataSourceRegistry
 from exceptions.exception import ServiceException
+from module_ai.minutes_analyzer import MinutesAnalyzer
 from module_meeting.dao.meeting_dao import MeetingDao
-from module_meeting.entity.vo.meeting_vo import MinutesUpdateModel, PushFeishuRequestModel
+from module_meeting.entity.do.meeting_do import MtMeeting, MtMinutes
+from module_meeting.entity.vo.meeting_vo import MinutesAnalyzeRequestModel, MinutesUpdateModel, PushFeishuRequestModel
 from utils.common_util import CamelCaseUtil, SqlalchemyUtil
+from utils.log_util import logger
 from utils.time_util import TimezoneUtil
+
+_ISO_DATE_LENGTH = 10
 
 
 class MinutesService:
@@ -19,6 +24,14 @@ class MinutesService:
 
     # 进程内后台生成任务表：即使客户端中途刷新/断开，任务仍会独立完成落库
     _running_tasks: dict[int, asyncio.Task[dict[str, Any]]] = {}
+    # 按会议记录队尾供状态查询，按版本复用排队中或执行中的分析。
+    _running_analysis_tasks: dict[int, asyncio.Task[dict[str, Any]]] = {}
+    _analysis_by_version: dict[tuple[int, int | None], asyncio.Task[dict[str, Any]]] = {}
+
+    @classmethod
+    def is_analyzing(cls, meeting_id: int) -> bool:
+        task = cls._running_analysis_tasks.get(meeting_id)
+        return task is not None and not task.done()
 
     @classmethod
     def is_generating(cls, meeting_id: int) -> bool:
@@ -44,9 +57,9 @@ class MinutesService:
             return raw_value
         if isinstance(raw_value, str):
             text = raw_value.strip()
-            if len(text) >= 10:
+            if len(text) >= _ISO_DATE_LENGTH:
                 try:
-                    return date.fromisoformat(text[:10])
+                    return date.fromisoformat(text[:_ISO_DATE_LENGTH])
                 except ValueError:
                     return None
         return None
@@ -87,6 +100,7 @@ class MinutesService:
             'meetingId': meeting_id,
             'meetingTitle': meeting.title,
             'generating': generating,
+            'analyzing': cls.is_analyzing(meeting_id),
             'minutesSyncStatus': sync.get('minutes_sync_status'),
             'needsMinutesRegenerate': bool(sync.get('needs_minutes_regenerate', False)),
             'pendingTranscriptCount': int(sync.get('pending_transcript_count', 0)),
@@ -101,9 +115,13 @@ class MinutesService:
         query_db: AsyncSession,
         meeting_id: int,
         operator_name: str = '',
+        *,
+        background_analysis: bool = False,
+        strict_cloud: bool = False,
     ) -> dict[str, Any]:
         """
-        在独立后台协程中生成新版本纪要并自动落库行动项：
+        在独立后台协程中生成新版本纪要并自动落库行动项。
+
         1. 若前端在生成中途刷新或断开连接，后台任务不会被取消，仍会完整落盘 MySQL；
         2. 若同一会议已在生成中，则复用现有后台任务避免重复调用大模型。
         """
@@ -111,9 +129,32 @@ class MinutesService:
         if not existing_meeting:
             raise ServiceException(message='会议不存在或已被删除')
 
+        return await cls._generate_in_background(
+            meeting_id,
+            operator_name,
+            background_analysis=background_analysis,
+            strict_cloud=strict_cloud,
+        )
+
+    @classmethod
+    async def _generate_in_background(
+        cls,
+        meeting_id: int,
+        operator_name: str,
+        *,
+        background_analysis: bool = False,
+        strict_cloud: bool = False,
+    ) -> dict[str, Any]:
         task = cls._running_tasks.get(meeting_id)
         if task is None or task.done():
-            task = asyncio.create_task(cls._run_generate_detached(meeting_id, operator_name))
+            task = asyncio.create_task(
+                cls._run_generate_detached(
+                    meeting_id,
+                    operator_name,
+                    background_analysis=background_analysis,
+                    strict_cloud=strict_cloud,
+                )
+            )
             cls._running_tasks[meeting_id] = task
 
             def _cleanup(_t: asyncio.Task[Any]) -> None:
@@ -130,10 +171,40 @@ class MinutesService:
         cls,
         meeting_id: int,
         operator_name: str = '',
+        *,
+        background_analysis: bool = False,
+        strict_cloud: bool = False,
     ) -> dict[str, Any]:
         """使用独立数据库会话执行纪要生成与待办落库，避免依赖请求级生命周期。"""
         async with DataSourceRegistry.session(log_sql=False) as detached_db:
-            return await cls._generate_minutes_core(detached_db, meeting_id, operator_name)
+            return await cls._generate_minutes_core(
+                detached_db,
+                meeting_id,
+                operator_name,
+                background_analysis=background_analysis,
+                strict_cloud=strict_cloud,
+            )
+
+    @classmethod
+    async def _load_sources(
+        cls, query_db: AsyncSession, meeting_id: int, structured: dict[str, Any] | None = None
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+        transcripts = await MeetingDao.get_transcripts_by_meeting(query_db, meeting_id, is_final=True)
+        insights = await MeetingDao.get_insights_by_meeting(query_db, meeting_id)
+        qa_logs = await MeetingDao.get_qa_logs_by_meeting(query_db, meeting_id)
+        # 重分析旧版本时，只读取该版纪要覆盖的发言和问答。没有来源标记的历史记录沿用整场数据。
+        source = structured.get('_source_meta') if isinstance(structured, dict) else None
+        if isinstance(source, dict):
+            max_turn, max_qa = source.get('max_transcript_id'), source.get('max_qa_id')
+            if isinstance(max_turn, int):
+                transcripts = [turn for turn in transcripts if turn.transcript_id <= max_turn]
+            if isinstance(max_qa, int):
+                qa_logs = [qa for qa in qa_logs if qa.qa_id <= max_qa]
+        return (
+            [cls._to_snake_dict(turn) for turn in transcripts],
+            [cls._to_snake_dict(insight) for insight in insights],
+            [cls._to_snake_dict(qa) for qa in qa_logs],
+        )
 
     @classmethod
     async def _generate_minutes_core(
@@ -141,9 +212,13 @@ class MinutesService:
         query_db: AsyncSession,
         meeting_id: int,
         operator_name: str = '',
+        *,
+        background_analysis: bool = False,
+        strict_cloud: bool = False,
     ) -> dict[str, Any]:
         """
-        基于逐字稿、观点预警、问答记录调用 MinutesGenerator 生成新版本纪要，
+        基于逐字稿、观点预警和问答记录生成新版本纪要。
+
         自动保存拆解出的 mt_action_item 并将会议状态更新为 3（纪要已生成）。
         """
         from module_ai.minutes_generator import MinutesGenerator  # noqa: PLC0415
@@ -152,16 +227,20 @@ class MinutesService:
         if not meeting:
             raise ServiceException(message='会议不存在或已被删除')
 
-        transcripts_orm = await MeetingDao.get_transcripts_by_meeting(query_db, meeting_id, is_final=True)
-        insights_orm = await MeetingDao.get_insights_by_meeting(query_db, meeting_id)
-        qa_logs_orm = await MeetingDao.get_qa_logs_by_meeting(query_db, meeting_id)
-
         meeting_dict = cls._to_snake_dict(meeting)
-        transcripts = [cls._to_snake_dict(item) for item in transcripts_orm]
-        insights = [cls._to_snake_dict(item) for item in insights_orm]
-        qa_logs = [cls._to_snake_dict(item) for item in qa_logs_orm]
+        transcripts, insights, qa_logs = await cls._load_sources(query_db, meeting_id)
 
-        generated = await MinutesGenerator.generate(query_db, meeting_dict, transcripts, insights, qa_logs)
+        try:
+            generated = await MinutesGenerator.generate(
+                query_db,
+                meeting_dict,
+                transcripts,
+                insights,
+                qa_logs,
+                allow_mock_fallback=not strict_cloud,
+            )
+        except RuntimeError as exc:
+            raise ServiceException(message=str(exc)) from exc
         summary_md = str(generated.get('summary_md') or '').strip()
         if not summary_md:
             summary_md = f'# {meeting.title} 会议纪要\n\n暂无会议逐字稿内容。'
@@ -224,17 +303,193 @@ class MinutesService:
                 )
 
             created_actions = await MeetingDao.add_actions_batch_dao(query_db, actions_to_insert)
+            if not background_analysis:
+                try:
+                    report = await MinutesAnalyzer.analyze(
+                        query_db,
+                        meeting_dict,
+                        transcripts,
+                        insights,
+                        qa_logs,
+                        actions_to_insert,
+                        minutes_dict=cls._to_snake_dict(db_minutes),
+                        allow_mock_fallback=not strict_cloud,
+                    )
+                    # 插入时已 flush，必须重新赋值才能让 SQLAlchemy 跟踪 JSON 变化。
+                    db_minutes.structured_json = {**structured_payload, 'analysisReport': report}
+                except Exception as exc:
+                    logger.warning(f'会议 {meeting_id} 的纪要分析失败，继续保存正文和行动项（{type(exc).__name__}）')
             await MeetingDao.update_meeting_status_dao(query_db, meeting_id, '3', update_by=operator_name)
             await query_db.commit()
             await query_db.refresh(db_minutes)
 
+            if background_analysis:
+                cls._spawn_analysis_task(meeting_id, db_minutes.minutes_id, operator_name)
+
             result = CamelCaseUtil.transform_result(db_minutes)
             result['actionCount'] = len(created_actions)
             result['actionItems'] = [CamelCaseUtil.transform_result(act) for act in created_actions]
+            result['analyzing'] = cls.is_analyzing(meeting_id)
             return result
         except Exception as exc:
             await query_db.rollback()
             raise exc
+
+    @classmethod
+    async def _analysis_target(
+        cls, query_db: AsyncSession, meeting_id: int, minutes_id: int | None
+    ) -> tuple[MtMeeting, MtMinutes | None]:
+        meeting = await MeetingDao.get_meeting_by_id(query_db, meeting_id)
+        if not meeting:
+            raise ServiceException(message='会议不存在或已被删除')
+        if minutes_id is None:
+            versions = await MeetingDao.get_minutes_list_by_meeting(query_db, meeting_id)
+            return meeting, versions[0] if versions else None
+        minutes = await MeetingDao.get_minutes_by_id(query_db, minutes_id)
+        if not minutes or minutes.meeting_id != meeting_id:
+            raise ServiceException(message='指定的会议纪要不存在')
+        return meeting, minutes
+
+    @classmethod
+    def _analysis_status(cls, meeting: MtMeeting, minutes: MtMinutes | None) -> dict[str, Any]:
+        structured = minutes.structured_json if minutes else None
+        report = None
+        if isinstance(structured, dict):
+            report = structured.get('analysisReport') or structured.get('analysis_report')
+        return {
+            'meetingId': meeting.meeting_id,
+            'meetingTitle': meeting.title,
+            'minutesId': minutes.minutes_id if minutes else None,
+            'version': minutes.version if minutes else 0,
+            'analyzing': cls.is_analyzing(meeting.meeting_id),
+            'hasAnalysis': isinstance(report, dict) and bool(report),
+            'analysisReport': report if isinstance(report, dict) and report else None,
+        }
+
+    @classmethod
+    async def get_minutes_analysis_services(
+        cls, query_db: AsyncSession, meeting_id: int, minutes_id: int | None = None
+    ) -> dict[str, Any]:
+        meeting, minutes = await cls._analysis_target(query_db, meeting_id, minutes_id)
+        sync_map = await MeetingDao.get_meetings_minutes_sync_map(
+            query_db, [meeting_id], generating_ids={meeting_id} if cls.is_generating(meeting_id) else set()
+        )
+        sync = sync_map.get(meeting_id, {})
+        return {
+            **cls._analysis_status(meeting, minutes),
+            'needsMinutesRegenerate': bool(sync.get('needs_minutes_regenerate')),
+            'minutesSyncHint': sync.get('minutes_sync_hint') or '',
+        }
+
+    @classmethod
+    def _spawn_analysis_task(
+        cls,
+        meeting_id: int,
+        minutes_id: int | None,
+        operator_name: str = '',
+    ) -> asyncio.Task[dict[str, Any]]:
+        target = (meeting_id, minutes_id)
+        running = cls._analysis_by_version.get(target)
+        if running is not None and not running.done():
+            return running
+
+        previous = cls._running_analysis_tasks.get(meeting_id)
+
+        async def run() -> dict[str, Any]:
+            # 排队也在后台执行。只等前一个版本完成，不传播其他版本的结果或异常。
+            if previous is not None and not previous.done():
+                await asyncio.wait({previous})
+            return await cls._run_analysis_detached(meeting_id, minutes_id, operator_name)
+
+        task = asyncio.create_task(run())
+        cls._running_analysis_tasks[meeting_id] = task
+        cls._analysis_by_version[target] = task
+
+        def cleanup(finished: asyncio.Task[dict[str, Any]]) -> None:
+            if cls._analysis_by_version.get(target) is finished:
+                cls._analysis_by_version.pop(target, None)
+            if cls._running_analysis_tasks.get(meeting_id) is finished:
+                cls._running_analysis_tasks.pop(meeting_id, None)
+            if not finished.cancelled() and (error := finished.exception()):
+                logger.warning(f'会议 {meeting_id} 的后台分析失败（{type(error).__name__}）')
+
+        task.add_done_callback(cleanup)
+        return task
+
+    @classmethod
+    async def analyze_minutes_services(
+        cls,
+        query_db: AsyncSession,
+        meeting_id: int,
+        request_model: MinutesAnalyzeRequestModel,
+        operator_name: str = '',
+    ) -> dict[str, Any]:
+        meeting, minutes = await cls._analysis_target(query_db, meeting_id, request_model.minutes_id)
+        status = cls._analysis_status(meeting, minutes)
+        if status['hasAnalysis'] and not request_model.force_regenerate:
+            return status
+
+        # 在请求到达时固定版本，避免排队期间有新纪要生成导致目标漂移。
+        minutes_id = status['minutesId']
+        task = cls._spawn_analysis_task(meeting_id, minutes_id, operator_name)
+        if request_model.background and not task.done():
+            return {**status, 'analyzing': True}
+        return await asyncio.shield(task)
+
+    @classmethod
+    async def _run_analysis_detached(
+        cls, meeting_id: int, minutes_id: int | None, operator_name: str
+    ) -> dict[str, Any]:
+        # 复用正常的生成流程和任务表，首次分析与“生成纪要”同时触发也只创建一个版本。
+        creating = minutes_id is None
+        if creating:
+            generated = await cls._generate_in_background(meeting_id, operator_name)
+            minutes_id = generated['minutesId']
+
+        async with DataSourceRegistry.session(log_sql=False) as db:
+            meeting, minutes = await cls._analysis_target(db, meeting_id, minutes_id)
+            if not minutes:
+                raise ServiceException(message='会议纪要不存在')
+            status = cls._analysis_status(meeting, minutes)
+            status['analyzing'] = False
+            if creating and status['hasAnalysis']:
+                return status
+
+            transcripts, insights, qa_logs = await cls._load_sources(db, meeting_id, minutes.structured_json)
+            actions = await MeetingDao.get_actions_by_meeting(db, meeting_id, minutes_id=minutes.minutes_id)
+            report = await MinutesAnalyzer.analyze(
+                db,
+                cls._to_snake_dict(meeting),
+                transcripts,
+                insights,
+                qa_logs,
+                [cls._to_snake_dict(action) for action in actions],
+                minutes_dict=cls._to_snake_dict(minutes),
+            )
+            # 推理期间可能有人在线编辑。仅在合并写回时锁定并重读 JSON，保留最新正文和来源标记。
+            await db.refresh(minutes, ['structured_json'], with_for_update=True)
+            structured = dict(minutes.structured_json) if isinstance(minutes.structured_json, dict) else {}
+            structured.pop('analysis_report', None)
+            structured['analysisReport'] = report
+            await MeetingDao.update_minutes_dao(
+                db, minutes.minutes_id, {'structured_json': structured, 'update_by': operator_name}
+            )
+            await db.commit()
+            return {**status, 'hasAnalysis': True, 'analysisReport': report}
+
+    @staticmethod
+    def _merge_edited_structure(previous: dict[str, Any] | None, edited: dict[str, Any]) -> dict[str, Any]:
+        merged = dict(edited)
+        if not isinstance(previous, dict):
+            return merged
+        if '_source_meta' in previous:
+            merged.setdefault('_source_meta', previous['_source_meta'])
+        # 显式传入任一别名（包括 null）均视为主动替换。
+        if 'analysisReport' not in merged and 'analysis_report' not in merged:
+            for key in ('analysisReport', 'analysis_report'):
+                if key in previous:
+                    merged[key] = previous[key]
+        return merged
 
     @classmethod
     async def update_minutes_services(
@@ -258,17 +513,12 @@ class MinutesService:
         if not existing:
             raise ServiceException(message='会议纪要不存在')
 
-        merged_structured = existing.structured_json
-        if update_model.structured_json is not None:
-            merged_structured = dict(update_model.structured_json)
-            if (
-                isinstance(existing.structured_json, dict)
-                and '_source_meta' in existing.structured_json
-                and '_source_meta' not in merged_structured
-            ):
-                merged_structured['_source_meta'] = existing.structured_json['_source_meta']
-
         try:
+            merged_structured = existing.structured_json
+            if update_model.structured_json is not None:
+                await query_db.refresh(existing, ['structured_json'], with_for_update=True)
+                merged_structured = cls._merge_edited_structure(existing.structured_json, update_model.structured_json)
+
             if update_model.create_new_version:
                 next_version = await MeetingDao.get_next_minutes_version(query_db, existing.meeting_id)
                 saved = await MeetingDao.add_minutes_dao(
@@ -321,6 +571,32 @@ class MinutesService:
         content_bytes = (minutes.summary_md or '').encode('utf-8')
         return filename, content_bytes
 
+    @staticmethod
+    def _synced_action_pairs(push_result: dict[str, Any]) -> list[tuple[int, str]]:
+        synced_pairs: list[tuple[int, str]] = []
+        raw_synced_list = (
+            push_result.get('synced_actions')
+            or push_result.get('syncedActions')
+            or push_result.get('action_results')
+            or []
+        )
+        if isinstance(raw_synced_list, list):
+            for entry in raw_synced_list:
+                if not isinstance(entry, dict):
+                    continue
+                aid = entry.get('action_id') or entry.get('actionId')
+                guid = entry.get('feishu_task_guid') or entry.get('feishuTaskGuid') or entry.get('guid')
+                if aid is not None and guid:
+                    synced_pairs.append((int(aid), str(guid)))
+
+        raw_guid_map = push_result.get('task_guid_map') or push_result.get('action_task_guids') or {}
+        if isinstance(raw_guid_map, dict):
+            for aid_key, guid_val in raw_guid_map.items():
+                if guid_val:
+                    synced_pairs.append((int(aid_key), str(guid_val)))
+
+        return synced_pairs
+
     @classmethod
     async def push_minutes_to_feishu_services(
         cls,
@@ -330,7 +606,8 @@ class MinutesService:
         operator_name: str = '',
     ) -> dict[str, Any]:
         """
-        一键同步飞书：创建云文档 + 发送群卡片 + 同步关联待办为飞书任务，
+        一键同步飞书云文档、群卡片及关联待办。
+
         并回写 mt_minutes 与 mt_action_item.feishu_task_guid。
 
         :param query_db: 异步数据库会话
@@ -395,27 +672,7 @@ class MinutesService:
         mode = str(push_result.get('mode') or 'mock')
         push_status = str(push_result.get('push_status') or push_result.get('pushStatus') or '1')
 
-        synced_pairs: list[tuple[int, str]] = []
-        raw_synced_list = (
-            push_result.get('synced_actions')
-            or push_result.get('syncedActions')
-            or push_result.get('action_results')
-            or []
-        )
-        if isinstance(raw_synced_list, list):
-            for entry in raw_synced_list:
-                if not isinstance(entry, dict):
-                    continue
-                aid = entry.get('action_id') or entry.get('actionId')
-                guid = entry.get('feishu_task_guid') or entry.get('feishuTaskGuid') or entry.get('guid')
-                if aid is not None and guid:
-                    synced_pairs.append((int(aid), str(guid)))
-
-        raw_guid_map = push_result.get('task_guid_map') or push_result.get('action_task_guids') or {}
-        if isinstance(raw_guid_map, dict):
-            for aid_key, guid_val in raw_guid_map.items():
-                if guid_val:
-                    synced_pairs.append((int(aid_key), str(guid_val)))
+        synced_pairs = cls._synced_action_pairs(push_result)
 
         try:
             await MeetingDao.update_minutes_dao(

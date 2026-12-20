@@ -21,12 +21,20 @@
             <h1 class="room-title">{{ meetingTitle }}</h1>
             <span class="timer-pill">{{ formattedDuration }}</span>
             <el-tag
-              :type="providerMode === 'cloud' ? 'success' : 'info'"
+              :type="serviceDegraded ? 'warning' : providerMode === 'cloud' ? 'success' : 'info'"
               size="small"
               effect="dark"
             >
-              {{ providerModeLabel }}
+              {{ serviceDegraded ? '录音留存模式（服务不可达）' : providerModeLabel }}
             </el-tag>
+            <el-button
+              size="small"
+              plain
+              class="rec-drawer-btn"
+              @click="openRecordingsDrawer"
+            >
+              已存录音 ({{ recordingCount }}段)
+            </el-button>
           </div>
           <div class="room-sub-row">
             <span>唤醒词：<b>{{ wakeWord }}</b></span>
@@ -66,7 +74,15 @@
           icon="Microphone"
           @click="toggleMicrophone"
         >
-          {{ micActive ? '关闭麦克风（实时转写中）' : '开启麦克风' }}
+          {{
+            micActive
+              ? serviceDegraded
+                ? '停止录音并保存本段'
+                : '关闭麦克风（实时转写并录音中）'
+              : serviceDegraded
+                ? '开始在线录音留存'
+                : '开启麦克风'
+          }}
           <span
             v-if="micActive"
             class="rms-meter"
@@ -76,6 +92,17 @@
               :style="{ width: `${Math.min(100, Math.round(micRms * 320))}%` }"
             />
           </span>
+        </el-button>
+
+        <!-- 录音分段保存按钮（开麦中可随时切分存为多段） -->
+        <el-button
+          v-if="micActive"
+          size="small"
+          type="info"
+          plain
+          @click="handleSaveRecordingSegment"
+        >
+          保存本段并续录
         </el-button>
 
         <!-- 立即巡检挑错 -->
@@ -97,10 +124,43 @@
           :loading="endingMeeting"
           @click="handleEndMeeting"
         >
-          结束会议并生成纪要
+          {{ serviceDegraded ? '结束会议并保存录音' : '结束会议并生成纪要' }}
         </el-button>
       </div>
     </header>
+
+    <!-- 语音/大模型服务不可达时的在线录音留存提醒条 -->
+    <div
+      v-if="serviceDegraded"
+      class="degraded-banner"
+    >
+      <div class="degraded-banner-left">
+        <span class="degraded-pill">离线录音留存模式</span>
+        <span class="degraded-text">
+          当前{{ !asrAvailable ? '语音识别服务' : '' }}{{ !asrAvailable && !llmAvailable ? '与' : '' }}{{ !llmAvailable ? '大模型服务' : '' }}不可达
+          <template v-if="serviceStatusReason">（{{ serviceStatusReason }}）</template>。
+          您仍可正常点击「开始在线录音留存」分段存储多段原声，待服务恢复后再手动点击「重新转写并汇总」。
+        </span>
+      </div>
+      <div class="degraded-banner-actions">
+        <el-button
+          size="small"
+          type="warning"
+          plain
+          @click="handleRecheckServiceHealth"
+        >
+          重新检测服务
+        </el-button>
+        <el-button
+          size="small"
+          type="primary"
+          plain
+          @click="openRecordingsDrawer"
+        >
+          管理已存录音 ({{ recordingCount }})
+        </el-button>
+      </div>
+    </div>
 
     <!-- 主体双栏工作台 -->
     <main class="room-main">
@@ -606,6 +666,104 @@
         </div>
       </aside>
     </main>
+
+    <!-- 本场会议已保存的多段录音管理抽屉 -->
+    <el-drawer
+      v-model="recordingsDrawerOpen"
+      title="本场已保存录音段"
+      size="440px"
+      append-to-body
+    >
+      <div class="drawer-rec-body">
+        <div class="drawer-rec-head">
+          <span>共 {{ savedRecordings.length }} 段录音（{{ pendingRecordingCount }} 段待转写）</span>
+          <el-button
+            size="small"
+            type="primary"
+            plain
+            @click="roomImportOpen = true"
+          >
+            导入离线录音
+          </el-button>
+        </div>
+
+        <div
+          v-if="savedRecordings.length === 0"
+          class="drawer-rec-empty"
+        >
+          暂未保存录音段。开启麦克风录音后，点击「保存本段并续录」或关闭麦克风时将自动留存原声。
+        </div>
+
+        <div
+          v-else
+          class="drawer-rec-list"
+        >
+          <div
+            v-for="(rec, idx) in savedRecordings"
+            :key="rec.recordingId"
+            class="drawer-rec-card"
+          >
+            <div class="drawer-rec-row">
+              <div class="drawer-rec-info">
+                <span class="drawer-rec-idx">#{{ idx + 1 }}</span>
+                <span class="drawer-rec-title">{{ rec.title || rec.fileName }}</span>
+              </div>
+              <el-tag
+                size="small"
+                :type="rec.transcribeStatus === 'completed' ? 'success' : rec.transcribeStatus === 'failed' ? 'danger' : 'warning'"
+              >
+                {{
+                  rec.transcribeStatus === 'completed'
+                    ? '已转写'
+                    : rec.transcribeStatus === 'failed'
+                      ? '失败'
+                      : '待转写'
+                }}
+              </el-tag>
+            </div>
+            <div class="drawer-rec-meta">
+              <span>{{ rec.sourceType === 'offline_import' ? '离线导入' : '在线录音' }}</span>
+              <span>·</span>
+              <span>{{ formatRecDuration(rec.durationMs) }}</span>
+              <span>·</span>
+              <span>{{ formatRecBytes(rec.fileSize) }}</span>
+            </div>
+            <div class="drawer-rec-ops">
+              <el-button
+                size="small"
+                link
+                type="primary"
+                @click="toggleDrawerAudio(rec)"
+              >
+                {{ drawerPlayingId === rec.recordingId ? '收起试听' : '试听原声' }}
+              </el-button>
+              <el-button
+                size="small"
+                link
+                type="danger"
+                @click="handleDeleteDrawerRecording(rec)"
+              >
+                删除
+              </el-button>
+            </div>
+            <audio
+              v-if="drawerPlayingId === rec.recordingId && drawerAudioUrls[rec.recordingId]"
+              :src="drawerAudioUrls[rec.recordingId]"
+              controls
+              autoplay
+              class="drawer-audio-player"
+            />
+          </div>
+        </div>
+      </div>
+    </el-drawer>
+
+    <ImportRecordingDialog
+      v-model="roomImportOpen"
+      :meeting-id="meetingId"
+      :meeting-name="meetingTitle"
+      @imported="refreshRoomRecordings"
+    />
   </div>
 </template>
 
@@ -617,11 +775,14 @@ import modal from '@/plugins/modal'
 import XiaoMeiAvatar from '@/components/MeetingAvatar/XiaoMeiAvatar.vue'
 import {
   buildMeetingWsUrl,
+  deleteMeetingRecording,
   endMeeting,
   feedbackInsight,
+  fetchMeetingRecordingBlob,
   getMeeting,
   listMeetingInsights,
   listMeetingQaLogs,
+  listMeetingRecordings,
   listMeetingTranscripts,
   startMeeting,
   unwrapListResponse,
@@ -629,6 +790,7 @@ import {
   type InsightFeedback,
   type InsightItem,
   type InterjectMode,
+  type MeetingRecordingItem,
   type TranscriptItem,
   type WsAvatarStatePayload,
   type WsErrorPayload,
@@ -636,13 +798,16 @@ import {
   type WsProactiveInsightPayload,
   type WsQaDeltaPayload,
   type WsQaDonePayload,
+  type WsRecordingSavedPayload,
   type WsRollingSummaryPayload,
   type WsServerEnvelope,
+  type WsServiceStatusPayload,
   type WsSessionReadyPayload,
   type WsSpeakerRenamedPayload,
   type WsTranscriptUpdatePayload,
   type WsTtsAudioPayload,
 } from '@/api/meeting'
+import ImportRecordingDialog from '../components/ImportRecordingDialog.vue'
 
 interface QaDisplayItem {
   turnId: string
@@ -702,6 +867,20 @@ const providerMode = ref('cloud')
 const rollingSummary = ref('')
 const summaryExpanded = ref(false)
 const endingMeeting = ref(false)
+
+// 服务可达状态 & 多段录音留存态
+const asrAvailable = ref(true)
+const llmAvailable = ref(true)
+const serviceStatusReason = ref('')
+const recordingCount = ref(0)
+const pendingRecordingCount = ref(0)
+const recordingsDrawerOpen = ref(false)
+const roomImportOpen = ref(false)
+const savedRecordings = ref<MeetingRecordingItem[]>([])
+const drawerPlayingId = ref<number | null>(null)
+const drawerAudioUrls = ref<Record<number, string>>({})
+
+const serviceDegraded = computed(() => !asrAvailable.value || !llmAvailable.value)
 
 // WebSocket 状态
 const wsStatus = ref<'connecting' | 'connected' | 'disconnected'>('connecting')
@@ -1096,7 +1275,47 @@ function handleServerMessage(msg: WsServerEnvelope<Record<string, unknown>>) {
       if (p.interjectMode) interjectMode.value = p.interjectMode
       if (p.providerMode) providerMode.value = p.providerMode
       if (p.rollingSummary) rollingSummary.value = p.rollingSummary
+      if (typeof p.recordingCount === 'number') recordingCount.value = p.recordingCount
+      if (typeof p.pendingRecordingCount === 'number') {
+        pendingRecordingCount.value = p.pendingRecordingCount
+      }
+      if (typeof p.asrAvailable === 'boolean') asrAvailable.value = p.asrAvailable
+      if (typeof p.llmAvailable === 'boolean') llmAvailable.value = p.llmAvailable
+      if (typeof p.serviceStatusReason === 'string') serviceStatusReason.value = p.serviceStatusReason
       avatarState.value = normalizeAvatarState(p.state)
+      break
+    }
+
+    case 'SERVICE_STATUS': {
+      const p = msg.payload as unknown as WsServiceStatusPayload
+      const prevDegraded = serviceDegraded.value
+      asrAvailable.value = Boolean(p.asrAvailable)
+      llmAvailable.value = Boolean(p.llmAvailable)
+      serviceStatusReason.value = p.reason || ''
+      if (p.effectiveMode) providerMode.value = p.effectiveMode
+      if (!prevDegraded && (!asrAvailable.value || !llmAvailable.value)) {
+        ElNotification({
+          title: '已切换为在线录音留存模式',
+          message:
+            p.reason ||
+            '当前语音或大模型服务不可达，您的录音仍会安全保存在服务器，待服务恢复后可手动重新转写汇总。',
+          type: 'warning',
+          duration: 6000,
+        })
+      }
+      break
+    }
+
+    case 'RECORDING_SAVED': {
+      const p = msg.payload as unknown as WsRecordingSavedPayload
+      recordingCount.value = p.recordingCount ?? recordingCount.value + 1
+      pendingRecordingCount.value = p.pendingRecordingCount ?? pendingRecordingCount.value
+      ElMessage.success(
+        `已保存录音段「${p.title}」（${formatRecDuration(p.durationMs)}），共 ${recordingCount.value} 段`
+      )
+      if (recordingsDrawerOpen.value) {
+        void refreshRoomRecordings()
+      }
       break
     }
 
@@ -1794,7 +2013,12 @@ async function toggleMicrophone() {
 
     micMonitorRafId = requestAnimationFrame(monitorMic)
     await requestScreenWakeLock()
-    ElMessage.success(`麦克风已开启（${finalTrack?.label || '默认麦克风'}，${inputSampleRate}Hz→16kHz 实时推流）`)
+    sendWsMessage('CONTROL', { action: 'start_recording', sampleRate: 16000 })
+    ElMessage.success(
+      serviceDegraded.value
+        ? `在线录音留存已开始（${finalTrack?.label || '默认麦克风'}，音频将自动分段保存）`
+        : `麦克风已开启（${finalTrack?.label || '默认麦克风'}，${inputSampleRate}Hz→16kHz 实时推流并同步留存原声）`
+    )
   } catch {
     ElMessage.error('无法访问麦克风，请检查浏览器麦克风权限设置')
     stopMicrophone()
@@ -1802,11 +2026,16 @@ async function toggleMicrophone() {
 }
 
 function stopMicrophone() {
+  const wasActive = micActive.value
   micActive.value = false
   micRms.value = 0
   interimText.value = ''
   interimSpeaker.value = ''
   vadHighStartMs = 0
+
+  if (wasActive && ws && ws.readyState === WebSocket.OPEN) {
+    sendWsMessage('CONTROL', { action: 'stop_recording' })
+  }
 
   if (micMonitorRafId !== null) {
     cancelAnimationFrame(micMonitorRafId)
@@ -1881,9 +2110,94 @@ async function handleInsightFeedback(item: InsightItem, fb: InsightFeedback) {
   ElMessage.success(fb === '1' ? '已采纳该建议，将写入会后纪要' : '已忽略该提醒')
 }
 
-async function handleEndMeeting() {
+function handleSaveRecordingSegment() {
+  if (!micActive.value) return
+  if (sendWsMessage('CONTROL', { action: 'save_recording_segment' })) {
+    ElMessage.info('正在保存当前录音段并继续录制下一段...')
+  }
+}
+
+function handleRecheckServiceHealth() {
+  if (sendWsMessage('CONTROL', { action: 'check_service_health' })) {
+    ElMessage.info('正在重新检测语音与大模型服务连通性...')
+  }
+}
+
+async function refreshRoomRecordings() {
+  if (!meetingId.value) return
   try {
-    await modal.confirm('确定结束本场会议并立即生成结构化会议纪要与行动项待办吗？')
+    const res = await listMeetingRecordings(meetingId.value)
+    const rows = unwrapListResponse(res)
+    savedRecordings.value = rows
+    recordingCount.value = rows.length
+    pendingRecordingCount.value = rows.filter((r) =>
+      ['pending', 'failed', 'transcribing'].includes(String(r.transcribeStatus || 'pending'))
+    ).length
+  } catch {
+    // ignore
+  }
+}
+
+function openRecordingsDrawer() {
+  recordingsDrawerOpen.value = true
+  void refreshRoomRecordings()
+}
+
+function formatRecDuration(ms: number): string {
+  if (!ms || ms <= 0) return '0秒'
+  const sec = Math.max(1, Math.round(ms / 1000))
+  const m = Math.floor(sec / 60)
+  const s = sec % 60
+  return m > 0 ? `${m}分${s}秒` : `${s}秒`
+}
+
+function formatRecBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 B'
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+}
+
+async function toggleDrawerAudio(rec: MeetingRecordingItem) {
+  if (drawerPlayingId.value === rec.recordingId) {
+    drawerPlayingId.value = null
+    return
+  }
+  if (!drawerAudioUrls.value[rec.recordingId]) {
+    try {
+      const blob = await fetchMeetingRecordingBlob(rec.recordingId)
+      drawerAudioUrls.value[rec.recordingId] = URL.createObjectURL(blob)
+    } catch {
+      ElMessage.error('加载音频失败')
+      return
+    }
+  }
+  drawerPlayingId.value = rec.recordingId
+}
+
+async function handleDeleteDrawerRecording(rec: MeetingRecordingItem) {
+  try {
+    await modal.confirm(`确定删除录音段「${rec.title || rec.fileName}」吗？`)
+  } catch {
+    return
+  }
+  await deleteMeetingRecording(rec.recordingId)
+  if (drawerAudioUrls.value[rec.recordingId]) {
+    URL.revokeObjectURL(drawerAudioUrls.value[rec.recordingId])
+    delete drawerAudioUrls.value[rec.recordingId]
+  }
+  if (drawerPlayingId.value === rec.recordingId) {
+    drawerPlayingId.value = null
+  }
+  ElMessage.success('已删除录音段')
+  await refreshRoomRecordings()
+}
+
+async function handleEndMeeting() {
+  const confirmText = serviceDegraded.value
+    ? '当前语音或大模型服务不可达，确定结束本场会议并安全保存全部录音吗？待服务恢复后可手动重新转写并汇总纪要。'
+    : '确定结束本场会议并立即生成结构化会议纪要与行动项待办吗？'
+  try {
+    await modal.confirm(confirmText)
   } catch {
     return
   }
@@ -1892,9 +2206,15 @@ async function handleEndMeeting() {
   stopMicrophone()
   endingMeeting.value = true
   try {
-    await endMeeting(meetingId.value, { autoGenerateMinutes: true })
-    ElMessage.success('会议已结束，结构化纪要已生成！')
-    router.push(`/meeting/minutes/${meetingId.value}`)
+    const res = await endMeeting(meetingId.value, { autoGenerateMinutes: !serviceDegraded.value })
+    const data = res?.data
+    if (data?.minutesId) {
+      ElMessage.success('会议已结束，结构化纪要已生成！')
+      router.push(`/meeting/minutes/${meetingId.value}`)
+    } else {
+      ElMessage.success(data?.minutesSkippedReason || '会议已结束，原始录音已安全保存！')
+      router.push({ path: `/meeting/minutes/${meetingId.value}`, query: { tab: 'transcript' } })
+    }
   } finally {
     endingMeeting.value = false
   }
@@ -1991,6 +2311,9 @@ onBeforeUnmount(() => {
   if (ttsAudioCtx) {
     void ttsAudioCtx.close().catch(() => {})
     ttsAudioCtx = null
+  }
+  for (const url of Object.values(drawerAudioUrls.value)) {
+    URL.revokeObjectURL(url)
   }
 })
 </script>
@@ -2099,6 +2422,147 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.rec-drawer-btn {
+  background: #1e293b;
+  border-color: #334155;
+  color: #e2e8f0;
+  &:hover {
+    background: #334155;
+    color: #ffffff;
+  }
+}
+
+.degraded-banner {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 8px 18px;
+  background: #fffbeb;
+  border-bottom: 1px solid #fde68a;
+  color: #92400e;
+  font-size: 13px;
+}
+
+.degraded-banner-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 260px;
+}
+
+.degraded-pill {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #f59e0b;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.degraded-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.drawer-rec-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.drawer-rec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 600;
+  color: #334155;
+}
+
+.drawer-rec-empty {
+  padding: 28px 14px;
+  text-align: center;
+  color: #64748b;
+  font-size: 13px;
+  background: #f8fafc;
+  border-radius: 10px;
+  border: 1px dashed #cbd5e1;
+  line-height: 1.7;
+}
+
+.drawer-rec-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.drawer-rec-card {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.drawer-rec-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.drawer-rec-info {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.drawer-rec-idx {
+  font-size: 11px;
+  font-weight: 700;
+  color: #2563eb;
+  background: #dbeafe;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.drawer-rec-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #0f172a;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drawer-rec-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #64748b;
+}
+
+.drawer-rec-ops {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.drawer-audio-player {
+  width: 100%;
+  height: 36px;
 }
 
 .rms-meter {

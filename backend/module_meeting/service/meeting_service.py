@@ -77,6 +77,7 @@ class MeetingService:
         :return: 分页对象或会议字典列表
         """
         from module_meeting.service.minutes_service import MinutesService  # noqa: PLC0415
+        from module_meeting.service.recording_service import RecordingService  # noqa: PLC0415
 
         result = await MeetingDao.get_meeting_list(query_db, query_object, is_page=is_page)
         rows = result.rows if isinstance(result, PageModel) else result
@@ -90,10 +91,13 @@ class MeetingService:
             sync_map = await MeetingDao.get_meetings_minutes_sync_map(
                 query_db, meeting_ids, generating_ids=generating_ids
             )
+            rec_stats_map = await MeetingDao.get_meetings_recording_stats_map(query_db, meeting_ids)
             for row in rows:
                 if not isinstance(row, dict) or row.get('meetingId') is None:
                     continue
-                sync = sync_map.get(int(row['meetingId']))
+                mid = int(row['meetingId'])
+                sync = sync_map.get(mid)
+                rec_stats = rec_stats_map.get(mid, {'recording_count': 0, 'pending_recording_count': 0})
                 if sync:
                     row.update(
                         {
@@ -106,6 +110,13 @@ class MeetingService:
                             'minutesSyncHint': sync['minutes_sync_hint'],
                         }
                     )
+                row.update(
+                    {
+                        'recordingCount': rec_stats['recording_count'],
+                        'pendingRecordingCount': rec_stats['pending_recording_count'],
+                        'reprocessing': RecordingService.is_reprocessing(mid),
+                    }
+                )
         return result
 
     @classmethod
@@ -119,6 +130,7 @@ class MeetingService:
         :raises ServiceException: 会议不存在
         """
         from module_meeting.service.minutes_service import MinutesService  # noqa: PLC0415
+        from module_meeting.service.recording_service import RecordingService  # noqa: PLC0415
 
         meeting = await MeetingDao.get_meeting_by_id(query_db, meeting_id)
         if not meeting:
@@ -129,10 +141,15 @@ class MeetingService:
             [meeting_id],
             generating_ids={meeting_id} if MinutesService.is_generating(meeting_id) else set(),
         )
+        rec_stats = (await MeetingDao.get_meetings_recording_stats_map(query_db, [meeting_id])).get(
+            meeting_id, {'recording_count': 0, 'pending_recording_count': 0}
+        )
         base_dict = SqlalchemyUtil.base_to_dict(meeting, 'no_case')
         base_dict.update(counts)
         if meeting_id in sync_map:
             base_dict.update(sync_map[meeting_id])
+        base_dict.update(rec_stats)
+        base_dict['reprocessing'] = RecordingService.is_reprocessing(meeting_id)
         return MeetingDetailModel(**base_dict)
 
     @classmethod
@@ -335,28 +352,49 @@ class MeetingService:
             await query_db.rollback()
             raise exc
 
+        rec_stats = (await MeetingDao.get_meetings_recording_stats_map(query_db, [meeting_id])).get(
+            meeting_id, {'recording_count': 0, 'pending_recording_count': 0}
+        )
+        final_turns = await MeetingDao.get_transcripts_by_meeting(query_db, meeting_id, is_final=True)
         result_data: dict[str, Any] = {
             'meetingId': meeting_id,
             'status': '2',
             'minutesId': None,
             'minutesVersion': None,
             'actionCount': 0,
+            'recordingCount': rec_stats['recording_count'],
+            'pendingRecordingCount': rec_stats['pending_recording_count'],
+            'minutesSkippedReason': '',
         }
         msg = '会议已结束'
 
         if end_request.auto_generate_minutes:
-            minutes_result = await MinutesService.generate_minutes_services(
-                query_db, meeting_id, operator_name=operator_name
-            )
-            result_data.update(
-                {
-                    'status': '3',
-                    'minutesId': minutes_result.get('minutesId'),
-                    'minutesVersion': minutes_result.get('version'),
-                    'actionCount': minutes_result.get('actionCount', 0),
-                }
-            )
-            msg = '会议已结束，结构化纪要已生成'
+            if not final_turns and rec_stats['pending_recording_count'] > 0:
+                reason = (
+                    f'已安全保存 {rec_stats["pending_recording_count"]} 段待转写录音，'
+                    '待语音与大模型服务正常后，请手动点击「重新转写并汇总」'
+                )
+                result_data['minutesSkippedReason'] = reason
+                msg = f'会议已结束，{reason}'
+            else:
+                try:
+                    minutes_result = await MinutesService.generate_minutes_services(
+                        query_db, meeting_id, operator_name=operator_name, strict_cloud=True
+                    )
+                    result_data.update(
+                        {
+                            'status': '3',
+                            'minutesId': minutes_result.get('minutesId'),
+                            'minutesVersion': minutes_result.get('version'),
+                            'actionCount': minutes_result.get('actionCount', 0),
+                        }
+                    )
+                    msg = '会议已结束，结构化纪要已生成'
+                except Exception as exc:
+                    reason = f'纪要暂未生成（{str(exc)[:120]}），录音与对话原文已安全保存，可稍后手动重新汇总'
+                    logger.warning(f'结束会议 {meeting_id} 时跳过自动生成纪要: {exc}')
+                    result_data['minutesSkippedReason'] = reason
+                    msg = f'会议已结束，{reason}'
 
         return msg, result_data
 

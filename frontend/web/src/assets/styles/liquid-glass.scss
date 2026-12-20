@@ -93,6 +93,15 @@ html.liquid-glass {
   --lg-surface-well: rgba(255, 255, 255, 0.52);
   --lg-surface-well-focus: rgba(255, 255, 255, 0.82);
 
+  /* 表格固定列融色实底（彻底防横向滚动透字重影） */
+  --lg-table-fixed-bg: #f4f8ff;
+  --lg-table-fixed-header-bg: #eef4fe;
+  --lg-table-fixed-hover-bg: #ffffff;
+  --lg-table-fixed-current-bg: #e8f2ff;
+  --lg-table-fixed-divider: rgba(148, 163, 184, 0.30);
+  --lg-table-fixed-shadow-right: inset -10px 0 10px -10px rgba(15, 42, 84, 0.22);
+  --lg-table-fixed-shadow-left: inset 10px 0 10px -10px rgba(15, 42, 84, 0.22);
+
   /* 侧边栏与顶栏玻璃 */
   --lg-sidebar-dark-bg: linear-gradient(
     180deg,
@@ -202,6 +211,15 @@ html.liquid-glass.dark {
   );
   --lg-surface-well: rgba(8, 13, 27, 0.46);
   --lg-surface-well-focus: rgba(12, 20, 40, 0.68);
+
+  /* 表格固定列融色实底（暗黑模式） */
+  --lg-table-fixed-bg: #111a30;
+  --lg-table-fixed-header-bg: #16213b;
+  --lg-table-fixed-hover-bg: #1c2a4a;
+  --lg-table-fixed-current-bg: #182a4e;
+  --lg-table-fixed-divider: rgba(148, 163, 184, 0.22);
+  --lg-table-fixed-shadow-right: inset -10px 0 10px -10px rgba(0, 4, 18, 0.72);
+  --lg-table-fixed-shadow-left: inset 10px 0 10px -10px rgba(0, 4, 18, 0.72);
 
   --lg-sidebar-dark-bg: linear-gradient(
     180deg,
@@ -646,6 +664,8 @@ html.liquid-glass {
     --el-table-border-color: var(--lg-border-subtle) !important;
     --el-table-text-color: var(--lg-text-primary) !important;
     --el-table-header-text-color: var(--lg-text-secondary) !important;
+    --el-table-fixed-right-column: var(--lg-table-fixed-shadow-right);
+    --el-table-fixed-left-column: var(--lg-table-fixed-shadow-left);
 
     th.el-table__cell {
       background-color: var(--lg-surface-subtle) !important;
@@ -658,8 +678,92 @@ html.liquid-glass {
       background-color: transparent !important;
     }
 
-    .el-table__body tr:hover > td.el-table__cell {
+    .el-table__body tr:hover > td.el-table__cell,
+    .el-table__body tr.hover-row > td.el-table__cell {
       background-color: var(--lg-surface-hover) !important;
+    }
+
+    /* 固定列融色实底：横向滚动时彻底遮挡底层滑过文字，避免透明重影 */
+    .el-table__header-wrapper th.el-table__cell.el-table-fixed-column--left,
+    .el-table__header-wrapper th.el-table__cell.el-table-fixed-column--right,
+    .el-table__header-wrapper th.el-table__fixed-right-patch,
+    .el-table__header-wrapper td.el-table__fixed-right-patch {
+      background-color: var(--lg-table-fixed-header-bg) !important;
+      z-index: calc(var(--el-table-index, 1) + 2);
+    }
+
+    .el-table__body-wrapper td.el-table__cell.el-table-fixed-column--left,
+    .el-table__body-wrapper td.el-table__cell.el-table-fixed-column--right,
+    .el-table__body-wrapper td.el-table__fixed-right-patch,
+    .el-table__footer-wrapper td.el-table__cell.el-table-fixed-column--left,
+    .el-table__footer-wrapper td.el-table__cell.el-table-fixed-column--right {
+      background-color: var(--lg-table-fixed-bg) !important;
+      z-index: calc(var(--el-table-index, 1) + 2);
+    }
+
+    .el-table__body tr.current-row > td.el-table__cell.el-table-fixed-column--left,
+    .el-table__body tr.current-row > td.el-table__cell.el-table-fixed-column--right {
+      background-color: var(--lg-table-fixed-current-bg) !important;
+    }
+
+    .el-table__body tr:hover > td.el-table__cell.el-table-fixed-column--left,
+    .el-table__body tr:hover > td.el-table__cell.el-table-fixed-column--right,
+    .el-table__body tr.hover-row > td.el-table__cell.el-table-fixed-column--left,
+    .el-table__body tr.hover-row > td.el-table__cell.el-table-fixed-column--right,
+    .el-table__body tr.hover-row.current-row > td.el-table__cell.el-table-fixed-column--left,
+    .el-table__body tr.hover-row.current-row > td.el-table__cell.el-table-fixed-column--right,
+    .el-table__body tr.hover-row.el-table__row--striped > td.el-table__cell.el-table-fixed-column--left,
+    .el-table__body tr.hover-row.el-table__row--striped > td.el-table__cell.el-table-fixed-column--right {
+      background-color: var(--lg-table-fixed-hover-bg) !important;
+    }
+
+    /* 表格够宽无需横向滚动时，固定列保持与普通列一致的通透玻璃质感 */
+    &.is-scrolling-none {
+      .el-table__header-wrapper th.el-table__cell.el-table-fixed-column--left,
+      .el-table__header-wrapper th.el-table__cell.el-table-fixed-column--right,
+      .el-table__header-wrapper th.el-table__fixed-right-patch,
+      .el-table__header-wrapper td.el-table__fixed-right-patch {
+        background-color: var(--lg-surface-subtle) !important;
+      }
+
+      .el-table__body-wrapper td.el-table__cell.el-table-fixed-column--left,
+      .el-table__body-wrapper td.el-table__cell.el-table-fixed-column--right,
+      .el-table__body-wrapper td.el-table__fixed-right-patch,
+      .el-table__footer-wrapper td.el-table__cell.el-table-fixed-column--left,
+      .el-table__footer-wrapper td.el-table__cell.el-table-fixed-column--right {
+        background-color: transparent !important;
+      }
+
+      .el-table__body tr.current-row > td.el-table__cell.el-table-fixed-column--left,
+      .el-table__body tr.current-row > td.el-table__cell.el-table-fixed-column--right {
+        background-color: var(--el-table-current-row-bg-color) !important;
+      }
+
+      .el-table__body tr:hover > td.el-table__cell.el-table-fixed-column--left,
+      .el-table__body tr:hover > td.el-table__cell.el-table-fixed-column--right,
+      .el-table__body tr.hover-row > td.el-table__cell.el-table-fixed-column--left,
+      .el-table__body tr.hover-row > td.el-table__cell.el-table-fixed-column--right,
+      .el-table__body tr.hover-row.current-row > td.el-table__cell.el-table-fixed-column--left,
+      .el-table__body tr.hover-row.current-row > td.el-table__cell.el-table-fixed-column--right,
+      .el-table__body tr.hover-row.el-table__row--striped > td.el-table__cell.el-table-fixed-column--left,
+      .el-table__body tr.hover-row.el-table__row--striped > td.el-table__cell.el-table-fixed-column--right {
+        background-color: var(--lg-surface-hover) !important;
+      }
+    }
+
+    /* 横向滚动遮挡时，在固定列边界加一条柔和分割线配合光学投影 */
+    &.is-scrolling-left,
+    &.is-scrolling-middle {
+      .el-table-fixed-column--right.is-first-column {
+        border-left: 1px solid var(--lg-table-fixed-divider) !important;
+      }
+    }
+
+    &.is-scrolling-right,
+    &.is-scrolling-middle {
+      .el-table-fixed-column--left.is-last-column {
+        border-right: 1px solid var(--lg-table-fixed-divider) !important;
+      }
     }
 
     &::before,

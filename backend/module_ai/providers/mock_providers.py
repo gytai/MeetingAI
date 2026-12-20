@@ -9,10 +9,12 @@
 """
 
 import asyncio
+import json
 import math
 import re
 from collections.abc import AsyncIterator
 from datetime import timedelta
+from itertools import pairwise
 from typing import Any
 
 from module_ai.providers.base import (
@@ -25,6 +27,10 @@ from module_ai.providers.base import (
 from utils.time_util import TimezoneUtil
 
 _SENTENCE_SPLIT_RE = re.compile(r'([。！？；\n!?])')
+_FULL_CHAPTER_COUNT = 4
+_TOPIC_PAUSE_MS = 15000
+_TOPIC_CHANGE = re.compile(r'^(?:接下来|再来看|下一个议题|下面讨论|转到|最后[，、我们]|第[二三四五六\d]+[个项点])')
+_TOPIC_TERMS = re.compile(r'供应链|流程优化|风险|预算|成本|排期|合规|上线|压测|采购|自动化|交付|研发|AI|数据|客户|产品')
 _WAN_NUMBER_RE = re.compile(r'(\d+(?:\.\d+)?)\s*万')
 _DATE_RE = re.compile(r'(\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?|\d{1,2}月\d{1,2}[日号])')
 
@@ -116,10 +122,12 @@ class MockLLMProvider(BaseLLMProvider):
         # 短暂异步让出事件循环，模拟推理耗时并支持及时取消
         await asyncio.sleep(0.12)
         if (
-            '会议纪要专家' in system_prompt
-            or '全程会议逐字稿' in user_prompt
-            or '"action_items"' in user_prompt
+            '会议纪要深度分析专家' in system_prompt
+            or '"sceneInsight"' in user_prompt
+            or '"calloutParagraphs"' in user_prompt
         ):
+            return self._generate_analysis_report_json(user_prompt)
+        if '会议纪要专家' in system_prompt or '全程会议逐字稿' in user_prompt or '"action_items"' in user_prompt:
             return self._generate_minutes_json(user_prompt)
         return self._inspect_slow_brain_json(user_prompt)
 
@@ -194,7 +202,7 @@ class MockLLMProvider(BaseLLMProvider):
         turns: list[tuple[str, str]],
         existing_insights: str,
     ) -> dict[str, Any] | None:
-        if '预算超出预设红线' in existing_insights or 'rule_violation' in existing_insights and '预算' in existing_insights:
+        if '预算超出预设红线' in existing_insights or ('rule_violation' in existing_insights and '预算' in existing_insights):
             return None
 
         rule_caps = [float(m.group(1)) for m in _WAN_NUMBER_RE.finditer(context_rules or '')]
@@ -220,10 +228,10 @@ class MockLLMProvider(BaseLLMProvider):
             return None
 
         if budget_cap is not None and spoken_amount is not None:
-            cap_str = f'{int(budget_cap)}' if budget_cap.is_integer() else f'{budget_cap:g}'
-            amt_str = f'{int(spoken_amount)}' if spoken_amount.is_integer() else f'{spoken_amount:g}'
+            cap_str = f'{int(budget_cap)}' if float(budget_cap).is_integer() else f'{budget_cap:g}'
+            amt_str = f'{int(spoken_amount)}' if float(spoken_amount).is_integer() else f'{spoken_amount:g}'
             diff = spoken_amount - budget_cap
-            diff_str = f'{int(diff)}' if diff.is_integer() else f'{diff:g}'
+            diff_str = f'{int(diff)}' if float(diff).is_integer() else f'{diff:g}'
             spoken_script = (
                 f'不好意思打断一下，刚才提到的{amt_str}万预算比会前定的{cap_str}万红线超了{diff_str}万，要不要再确认一下？'
             )
@@ -373,6 +381,32 @@ class MockLLMProvider(BaseLLMProvider):
     # 2. 前台快对话脑（流式口语回复 + 被打断自然承接）
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _budget_reply(context_rules: str, recent_raw: str, prefix: str) -> str:
+        rule_nums = [m.group(1) for m in _WAN_NUMBER_RE.finditer(context_rules)]
+        turn_nums = [m.group(1) for m in _WAN_NUMBER_RE.finditer(recent_raw)]
+        if rule_nums and turn_nums:
+            cap = rule_nums[0]
+            proposed = turn_nums[-1]
+            try:
+                diff = float(proposed) - float(cap)
+                if diff > 0:
+                    diff_s = f'{int(diff)}' if float(diff).is_integer() else f'{diff:g}'
+                    return (
+                        f'{prefix}根据会前规则，本次总预算上限是{cap}万元，但刚才讨论里提到的方案是{proposed}万元，'
+                        f'超出了{diff_s}万元。建议要么削减非核心采购项控制在{cap}万以内，要么补充财务和法务审批后再拍板。'
+                    )
+            except ValueError:
+                pass
+            return (
+                f'{prefix}会前定的预算红线是{cap}万元，刚才讨论提到的数字是{proposed}万元，'
+                '目前还在可控范围内，不过采购前记得走完财务和法务双审批。'
+            )
+        return (
+            f'{prefix}根据现有记录，会前明确要求严控总预算并走财务法务审批，'
+            '刚才讨论里的具体拆分明细还可以再补充确认一下。'
+        )
+
     def _build_fast_brain_reply(self, user_prompt: str) -> str:
         context_rules = _extract_section(user_prompt, '会前预设规则', ['当前会议滚动摘要'])
         rolling_summary = _extract_section(user_prompt, '当前会议滚动摘要', ['最近几分钟会议原话'])
@@ -392,29 +426,7 @@ class MockLLMProvider(BaseLLMProvider):
 
         # 预算相关提问
         if any(k in question for k in ('预算', '费用', '超支', '超了', '多少钱', '成本', '红线', '采购')):
-            rule_nums = [m.group(1) for m in _WAN_NUMBER_RE.finditer(context_rules)]
-            turn_nums = [m.group(1) for m in _WAN_NUMBER_RE.finditer(recent_raw)]
-            if rule_nums and turn_nums:
-                cap = rule_nums[0]
-                proposed = turn_nums[-1]
-                try:
-                    diff = float(proposed) - float(cap)
-                    if diff > 0:
-                        diff_s = f'{int(diff)}' if diff.is_integer() else f'{diff:g}'
-                        return (
-                            f'{prefix}根据会前规则，本次总预算上限是{cap}万元，但刚才讨论里提到的方案是{proposed}万元，'
-                            f'超出了{diff_s}万元。建议要么削减非核心采购项控制在{cap}万以内，要么补充财务和法务审批后再拍板。'
-                        )
-                except ValueError:
-                    pass
-                return (
-                    f'{prefix}会前定的预算红线是{cap}万元，刚才讨论提到的数字是{proposed}万元，'
-                    '目前还在可控范围内，不过采购前记得走完财务和法务双审批。'
-                )
-            return (
-                f'{prefix}根据现有记录，会前明确要求严控总预算并走财务法务审批，'
-                '刚才讨论里的具体拆分明细还可以再补充确认一下。'
-            )
+            return self._budget_reply(context_rules, recent_raw, prefix)
 
         # 总结类提问
         if any(k in question for k in ('总结', '梳理', '刚才', '回顾', '聊了什么', '讲了啥', '结论')):
@@ -458,6 +470,86 @@ class MockLLMProvider(BaseLLMProvider):
     # 3. 会后结构化纪要与行动项生成
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _minutes_topics_and_decisions(
+        meeting_title: str, joined_all: str, participants: list[str], turns: list[tuple[str, str]]
+    ) -> tuple[list[str], list[str]]:
+        # 提取议题
+        topics: list[str] = []
+        if any(k in joined_all for k in ('预算', '采购', '费用', '万')):
+            topics.append('Q2 采购预算评估与成本控制红线对齐')
+        if any(k in joined_all for k in ('上线', '排期', '压测', '测试', '发布')):
+            topics.append('产品上线排期、安全合规与压测验收计划')
+        if any(k in joined_all for k in ('硬件', '全向麦', '数字人', '一体机', '方案')):
+            topics.append('核心产品技术方案与交付节奏评审')
+        if not topics:
+            topics = [f'{meeting_title} 核心方案评审', '里程碑节点与职责分工确认']
+
+        # 提取核心结论
+        decisions: list[str] = []
+        if any(k in joined_all for k in ('预算', '10万', '10 万', '红线')):
+            decisions.append('严格遵循会前预算红线，超支部分需重新评估采购方案或走管理层专项审批。')
+        if any(k in joined_all for k in ('压测', '合规', '测试', '上线')):
+            decisions.append('上线前必须完整预留安全合规审批与性能压测窗口，严禁带病上线。')
+        if turns:
+            decisions.append(f'由 {", ".join(participants[:3])} 牵头按议定时间节点推进各模块交付并定期同步进展。')
+        else:
+            decisions.append('明确本次会议各议题的责任人与里程碑节点，会后通过飞书任务闭环跟踪。')
+
+        return topics, decisions
+
+    @staticmethod
+    def _minutes_open_questions(insights_raw: str, joined_all: str) -> list[str]:
+        # 提取风险提示与待定分歧（优先纳入真实已采纳观点）
+        open_questions: list[str] = []
+        for line in insights_raw.splitlines():
+            clean_line = line.strip().lstrip('-•* ')
+            if clean_line and clean_line not in {'暂无', '无', '(无)'}:
+                open_questions.append(clean_line[:120])
+        if not open_questions:
+            if any(k in joined_all for k in ('15万', '超预算')):
+                open_questions.append('预算超支预警：讨论方案金额高于预设预算红线，需财务二次复核。')
+            if any(k in joined_all for k in ('跳过压测', '直接上线', '5月15')):
+                open_questions.append('上线合规风险：需补充 5 天压测与安全法务验收排期。')
+        if not open_questions:
+            open_questions.append('部分细化排期与外部依赖交付时间待会后二次确认。')
+
+        return open_questions
+
+    @staticmethod
+    def _generate_analysis_report_json(user_prompt: str) -> dict[str, Any]:
+        # 工厂会加载本模块，在实际调用时复用分析器的契约校验，避免循环导入。
+        from module_ai.minutes_analyzer import _normalize_analysis_report, build_analysis_context  # noqa: PLC0415
+
+        _, marker, payload = user_prompt.partition('【会议资料】')
+        if marker:
+            context = json.loads(payload)
+        else:
+            # 兼容直接使用原纪要模板、纯文本逐字稿调用本地模型。
+            labels = dict(re.findall(r'(会议主题|开始时间|结束时间|会前预设规则)[：:】]\s*([^\n]+)', user_prompt))
+            meeting = {
+                'title': labels.get('会议主题'),
+                'contextRules': labels.get('会前预设规则'),
+                'startTime': _prompt_time(labels.get('开始时间', '')),
+                'endTime': _prompt_time(labels.get('结束时间', '')),
+            }
+            lines = _extract_section(user_prompt, '全程会议逐字稿', ['行动项清单', '行动项'])
+            if not lines:
+                lines = '\n'.join(re.findall(r'(?m)^\[\d+:[\d:]+\].+$', user_prompt))
+            turns = _prompt_turns(lines)
+            actions = _extract_section(user_prompt, '行动项清单', ['全程会议逐字稿']) or _extract_section(
+                user_prompt, '行动项', ['全程会议逐字稿']
+            )
+            context = build_analysis_context(
+                meeting, turns, [], [], [{'title': line} for line in actions.splitlines() if line != '无']
+            )
+            for key, header in (('insights', '会中已采纳/重要观点提醒'), ('qaLogs', '会中与小美的问答记录')):
+                section = _extract_section(
+                    user_prompt, header, ['全程会议逐字稿', '会中与小美的问答记录', '行动项清单']
+                )
+                context[key] = [line for line in section.splitlines() if line and line != '无']
+        return _normalize_analysis_report(build_mock_analysis(context), context)
+
     def _generate_minutes_json(self, user_prompt: str) -> dict[str, Any]:
         title_m = re.search(r'- 会议主题：(.+)', user_prompt)
         host_m = re.search(r'- 主持人：(.+)', user_prompt)
@@ -482,41 +574,8 @@ class MockLLMProvider(BaseLLMProvider):
 
         joined_all = f'{transcripts_raw}\n{insights_raw}\n{qa_raw}'
 
-        # 提取议题
-        topics: list[str] = []
-        if any(k in joined_all for k in ('预算', '采购', '费用', '万')):
-            topics.append('Q2 采购预算评估与成本控制红线对齐')
-        if any(k in joined_all for k in ('上线', '排期', '压测', '测试', '发布')):
-            topics.append('产品上线排期、安全合规与压测验收计划')
-        if any(k in joined_all for k in ('硬件', '全向麦', '数字人', '一体机', '方案')):
-            topics.append('核心产品技术方案与交付节奏评审')
-        if not topics:
-            topics = [f'{meeting_title} 核心方案评审', '里程碑节点与职责分工确认']
-
-        # 提取核心结论
-        decisions: list[str] = []
-        if any(k in joined_all for k in ('预算', '10万', '10 万', '红线')):
-            decisions.append('严格遵循会前预算红线，超支部分需重新评估采购方案或走管理层专项审批。')
-        if any(k in joined_all for k in ('压测', '合规', '测试', '上线')):
-            decisions.append('上线前必须完整预留安全合规审批与性能压测窗口，严禁带病上线。')
-        if turns:
-            decisions.append(f'由 {", ".join(participants[:3])} 牵头按议定时间节点推进各模块交付并定期同步进展。')
-        else:
-            decisions.append('明确本次会议各议题的责任人与里程碑节点，会后通过飞书任务闭环跟踪。')
-
-        # 提取风险提示与待定分歧（优先纳入真实已采纳观点）
-        open_questions: list[str] = []
-        for line in insights_raw.splitlines():
-            clean_line = line.strip().lstrip('-•* ')
-            if clean_line and clean_line not in {'暂无', '无', '(无)'}:
-                open_questions.append(clean_line[:120])
-        if not open_questions:
-            if any(k in joined_all for k in ('15万', '超预算')):
-                open_questions.append('预算超支预警：讨论方案金额高于预设预算红线，需财务二次复核。')
-            if any(k in joined_all for k in ('跳过压测', '直接上线', '5月15')):
-                open_questions.append('上线合规风险：需补充 5 天压测与安全法务验收排期。')
-        if not open_questions:
-            open_questions.append('部分细化排期与外部依赖交付时间待会后二次确认。')
+        topics, decisions = self._minutes_topics_and_decisions(meeting_title, joined_all, participants, turns)
+        open_questions = self._minutes_open_questions(insights_raw, joined_all)
 
         # 构造 4 条结构化待办（按北京日期计算截止日）
         today = TimezoneUtil.to_business_time(TimezoneUtil.utc_now(), 'Asia/Shanghai').date()
@@ -527,7 +586,7 @@ class MockLLMProvider(BaseLLMProvider):
 
         p0 = participants[0]
         p1 = participants[1] if len(participants) > 1 else p0
-        p2 = participants[2] if len(participants) > 2 else p1
+        p2 = participants[min(2, len(participants) - 1)]
 
         action_items: list[dict[str, Any]] = [
             {
@@ -569,11 +628,9 @@ class MockLLMProvider(BaseLLMProvider):
         # 讨论要点（结合真实逐字稿）
         discussion_lines: list[str] = []
         if turns:
-            for spk, txt in turns[:10]:
-                discussion_lines.append(f'- **{spk}**：{txt}')
+            discussion_lines.extend(f'- **{spk}**：{txt}' for spk, txt in turns[:10])
         else:
-            for topic in topics:
-                discussion_lines.append(f'- 围绕「{topic}」进行了充分讨论并明确了推进方向。')
+            discussion_lines.extend(f'- 围绕「{topic}」进行了充分讨论并明确了推进方向。' for topic in topics)
 
         qa_section = ''
         qa_lines = [ln.strip() for ln in qa_raw.splitlines() if ln.strip() and ln.strip() not in {'暂无', '无', '(无)'}]
@@ -608,6 +665,263 @@ class MockLLMProvider(BaseLLMProvider):
             },
             'action_items': action_items,
         }
+
+
+def _prompt_time(label: str) -> str:
+    """旧模板直接展示北京时间，未注明偏移时也按北京时间读取。"""
+    label = label.removesuffix('（北京时间）').strip()
+    return label if re.search(r'(?:Z|[+-]\d\d:\d\d)$', label) else f'{label}+08:00'
+
+
+def _prompt_turns(lines: str) -> list[dict[str, Any]]:
+    turns = []
+    for line in lines.splitlines():
+        if '暂无逐字稿记录' in line:
+            continue
+        stamp = re.match(r'^\[(?:(\d+):)?(\d+):(\d+)\]', line.strip())
+        seconds = 0
+        if stamp:
+            hours, minutes, seconds = map(int, stamp.groups('0'))
+            seconds += hours * 3600 + minutes * 60
+        for speaker, content in _parse_transcript_lines(line):
+            turns.append({'speaker': speaker, 'content': content, 'startMs': seconds * 1000})
+    return turns
+
+
+def _analysis_comparison(context: dict[str, Any], tasks: list[str]) -> dict[str, Any]:
+    clauses = [
+        clause.strip()
+        for turn in context['transcripts']
+        for clause in re.split(r'[，。；！？\n]', turn['content'])
+        if clause.strip()
+    ]
+    current = [text for text in clauses if re.search(r'目前|现状|现在|当前|现有|依赖|痛点|手工|人工', text)]
+    target = [text for text in clauses if re.search(r'目标|改为|计划|希望|建议|未来|自动化|方案', text)]
+    if current and target and current != target:
+        left, right = ('当前情况', current[:3]), ('目标与提议', target[:3])
+    elif context['contextRules'] and clauses:
+        left, right = ('会前约束', [context['contextRules']]), ('会中讨论', clauses[:3])
+    else:
+        left = ('讨论依据', clauses[:2] or [context['title']])
+        right = ('跟进行动', tasks[:3]) if tasks else ('待确认', ['哪些提议已获确认？由谁负责验收？'])
+    return {
+        'kind': 'compare',
+        'title': f'{left[0]}与{right[0]}',
+        'compare': {
+            'left': {'title': left[0], 'bullets': left[1]},
+            'right': {'title': right[0], 'bullets': right[1]},
+        },
+    }
+
+
+_MOCK_NOISE_RE = re.compile(
+    r'^(?:[嗯哦啊哈哎喂额呃好行对是的吧呀嘛呢哼]+|'
+    r'(?:hello|hi|hey|ok|okay|test|testing)(?:[\s,，.。!！]*)+|'
+    r'[うんはいええ]+|'
+    r'我?测试(?:一下)?|等我(?:一下)?|听得见吗|喂喂|1\s*\+\s*1\s*=\s*\d+|4\s*\+\s*4\s*=\s*\d+)$',
+    re.IGNORECASE,
+)
+
+
+def _is_mock_noise(text: str) -> bool:
+    cleaned = re.sub(r'[\s，。！？；、,.!?;:~～\-—]+', '', text or '')
+    if not cleaned:
+        return True
+    if _MOCK_NOISE_RE.match(cleaned):
+        return True
+    return len(cleaned) <= 2 and not re.search(r'\d', cleaned)
+
+
+def _clean_turns_for_mock(turns: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    meaningful = [t for t in turns if not _is_mock_noise(str(t.get('content') or ''))]
+    return meaningful if meaningful else turns
+
+
+def _analysis_speakers(turns: list[dict[str, Any]]) -> dict[str, Any]:
+    # 每人取本段信息最完整的实质发言，过滤口头禅与试麦杂音。
+    cleaned = _clean_turns_for_mock(turns)
+    quotes: dict[str, str] = {}
+    for turn in cleaned:
+        name = turn['speaker']
+        if len(turn['content']) > len(quotes.get(name, '')):
+            quotes[name] = turn['content']
+    return {
+        'kind': 'speakers',
+        'title': '核心发言提炼',
+        'groups': [{'title': name, 'icon': 'chat', 'bullets': [text]} for name, text in quotes.items()],
+        'quotes': [{'speaker': name, 'quote': text} for name, text in list(quotes.items())[:2]],
+    }
+
+
+def _analysis_scene(context: dict[str, Any], scene_type: str) -> dict[str, Any]:
+    turns, actions = context['transcripts'], context['actionItems']
+    text = '\n'.join(turn['content'] for turn in turns)
+    goals = [t['content'] for t in turns if re.search(r'目标|目的|计划|希望|需要', t['content'])]
+    decisions = [
+        t['content']
+        for t in turns
+        if re.search(r'确认|同意|确定|决定|达成|就按', t['content'])
+        and not re.search(r'待确认|未确认|未达成|不确定|不同意|[？?]', t['content'])
+    ]
+    risks = context['insights'] or [t['content'] for t in turns if re.search(r'风险|超支|缺少|隐患', t['content'])]
+    complete = sum(1 for a in actions if a['assigneeName'] != '待定' and a['dueDate'])
+    gaps = list(risks)
+    if not decisions:
+        gaps.append('未找到明确的决策记录，建议核实哪些提议已通过。')
+    if complete < len(actions):
+        gaps.append(f'有 **{len(actions) - complete}** 项行动缺少负责人或截止日期。')
+    if not actions:
+        gaps.append('未记录行动项，建议确认是否需要安排后续工作。')
+    highlights = (decisions or goals or text.splitlines())[:3]
+    # 本地评分按可观察到的证据给分，缺乏记录时不推断会议结论。
+    dimensions = [
+        ('目标清晰度', 90 if goals else 50 if turns else 0, goals[0] if goals else '缺少明确的目标陈述'),
+        ('风险识别度', 85 if risks else 40 if context['contextRules'] else 0, risks[0] if risks else '未记录具体风险'),
+        (
+            '决策闭环率',
+            90 if decisions and actions else 65 if decisions else 0,
+            f'找到 {len(decisions)} 条决策相关发言',
+        ),
+        (
+            '行动可执行性',
+            round(100 * complete / max(1, len(actions))),
+            f'{len(actions)} 项行动中有 {complete} 项明确了负责人和期限',
+        ),
+    ]
+    focus = highlights[0].rstrip('。') if highlights else '尚无定稿发言，请结合纪要核实。'
+    return {
+        'sceneType': scene_type,
+        'executiveSummary': f'围绕「{context["title"]}」的讨论重点是“{focus[:100]}”。记录了 {len(actions)} 项行动。'
+        if turns
+        else f'「{context["title"]}」尚无定稿发言，已记录 {len(actions)} 项行动。',
+        'dimensions': [
+            {'dimension': label, 'score': score, 'comment': comment} for label, score, comment in dimensions
+        ],
+        'highlights': highlights or [focus],
+        'risksAndGaps': gaps or ['建议按约定时间核实行动项交付情况。'],
+    }
+
+
+def _analysis_segment(
+    context: dict[str, Any], turns: list[dict[str, Any]], tasks: list[str], index: int, count: int
+) -> dict[str, Any]:
+    title = context['title']
+    first, last = index == 0, index == count - 1
+    review = index == count - 2
+    effective_turns = _clean_turns_for_mock(turns)
+    lines = [f'**{t["speaker"]}**：{t["content"]}' for t in effective_turns]
+    groups = []
+    if lines:
+        groups.append({'title': '讨论要点', 'icon': 'target' if first else 'chat', 'bullets': lines[:5]})
+    if first and context['contextRules']:
+        groups.append({'title': '会前约束', 'icon': 'shield', 'bullets': [context['contextRules']]})
+    if review and context['qaLogs']:
+        groups.append({'title': '小美问答', 'icon': 'robot', 'bullets': context['qaLogs']})
+    if last and tasks:
+        groups.append({'title': '行动项与期限', 'icon': 'calendar', 'bullets': tasks})
+
+    if first:
+        heading = f'{title} · 议题与背景'
+        guidance = '建议对照会前约束核实讨论范围。' if context['contextRules'] else '建议核实本次会议的目标与验收口径。'
+    elif last:
+        heading = '行动分工与后续跟进'
+        guidance = '建议逐项确认交付物和验收方式。' if tasks else '尚无行动项记录，建议核实负责人和截止日期。'
+    elif review:
+        heading = '风险与问答核对' if context['insights'] or context['qaLogs'] else '讨论焦点与待确认事项'
+        guidance = '请区分会上提议和已确认事项，并记录仍待解决的问题。'
+    else:
+        heading = '方案与实施条件'
+        guidance = '建议逐项核对提议的实施条件和依赖。'
+
+    keywords = list(dict.fromkeys(_TOPIC_TERMS.findall('\n'.join(t['content'] for t in effective_turns))))
+    topic_candidate = ''
+    if keywords:
+        topic_candidate = '与'.join(keywords[:2])
+    elif effective_turns:
+        longest_clause = max(
+            (c.strip() for t in effective_turns for c in re.split(r'[，。！？；\n]', t['content']) if c.strip()),
+            key=len,
+            default='',
+        )
+        if not _is_mock_noise(longest_clause):
+            topic_candidate = longest_clause[:18]
+    if topic_candidate and not first:
+        heading = f'{heading} · {topic_candidate}'
+    insights = context['insights'] if review and context['insights'] else [guidance]
+    if not groups:
+        fallback = context['minutesSummary'][:200] if first and context['minutesSummary'] else insights[0]
+        groups.append({'title': heading, 'icon': 'flag', 'bullets': [fallback]})
+    focus = groups[0]['bullets'][0]
+    paragraphs = list(dict.fromkeys([focus, groups[-1]['bullets'][0], *lines[1:3]]))
+    summary = ' '.join(t['content'] for t in effective_turns[:2]) or focus
+    modules: list[dict[str, Any]] = [
+        {
+            'kind': 'list_cards' if last or (review and count == _FULL_CHAPTER_COUNT) else 'list_watermark',
+            'title': heading,
+            'groups': groups,
+        }
+    ]
+    if index == 1:
+        modules.append(_analysis_comparison(context, tasks))
+    if effective_turns:
+        modules.append(_analysis_speakers(effective_turns))
+    modules.append({'kind': 'insights', 'title': 'AI 洞察', 'insights': insights})
+    offset = turns[0]['startMs'] // 1000 if turns else 0
+    offset = offset or context['durationSec'] * index // count
+    return {
+        'title': heading,
+        'summary': summary,
+        'modules': modules,
+        'timestamp': f'{offset // 3600:02d}:{offset // 60 % 60:02d}:{offset % 60:02d}',
+        'calloutParagraphs': paragraphs,
+    }
+
+
+def _chapter_groups(turns: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """在均分点附近优先选择明确的转场语或较长停顿，保留原始发言次序。"""
+    size = len(turns)
+    if size < _FULL_CHAPTER_COUNT:
+        return [turns[i : i + 1] for i in range(3)]
+
+    def is_transition(i: int) -> bool:
+        previous_end = int(turns[i - 1]['endMs'])
+        pause = previous_end > 0 and int(turns[i]['startMs']) - previous_end >= _TOPIC_PAUSE_MS
+        return pause or bool(_TOPIC_CHANGE.match(turns[i]['content']))
+
+    boundaries = [0]
+    radius = max(1, size // (2 * _FULL_CHAPTER_COUNT))
+    for chapter in range(1, _FULL_CHAPTER_COUNT):
+        middle = round(chapter * size / _FULL_CHAPTER_COUNT)
+        first = max(boundaries[-1] + 1, middle - radius)
+        last = min(size - (_FULL_CHAPTER_COUNT - chapter), middle + radius)
+        choices = range(first, last + 1)
+        cut = min(choices, key=lambda i, target=middle: (not is_transition(i), abs(i - target)))
+        boundaries.append(cut)
+    boundaries.append(size)
+    return [turns[start:end] for start, end in pairwise(boundaries)]
+
+
+def build_mock_analysis(context: dict[str, Any]) -> dict[str, Any]:
+    """按发言先后提取本地分析草稿，稀疏记录以规则、问答和行动补足三个视角。"""
+    turns = context['transcripts']
+    tasks = []
+    for action in context['actionItems']:
+        status = {'1': '进行中', '2': '已完成', '3': '已取消'}.get(action['status'], '待处理')
+        detail = f'，{action["taskDetail"]}' if action['taskDetail'] else ''
+        tasks.append(
+            f'[{status}] **{action["assigneeName"]}** · {action["taskTitle"]}{detail}（截止 **{action["dueDate"] or "待定"}**）'
+        )
+    groups = _chapter_groups(turns)
+    segments = [_analysis_segment(context, group, tasks, i, len(groups)) for i, group in enumerate(groups)]
+    title = context['title']
+    topic_text = title + '\n' + '\n'.join(t['content'] for t in turns)
+    tags = list(dict.fromkeys(_TOPIC_TERMS.findall(topic_text)))
+    scene_type = next((f'{word}会' for word in ('规划', '评审', '复盘', '协调', '周例') if word in title), '专题讨论会')
+    return {
+        'hero': {'category': scene_type, 'title': title, 'tags': tags[:4] or [title]},
+        'segments': segments,
+        'sceneInsight': _analysis_scene(context, scene_type),
+    }
 
 
 class MockTTSProvider(BaseTTSProvider):

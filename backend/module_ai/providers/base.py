@@ -32,10 +32,12 @@ class AIConfigBundle:
     slow_brain_threshold: int = 8
     slow_brain_cooldown: int = 180
     followup_window: int = 10
-    feishu_mode: str = 'mock'
+    feishu_mode: str = 'mock'  # mock | real | webhook
     feishu_app_id: str = ''
     feishu_app_secret: str = ''
     feishu_default_chat_id: str = 'oc_demo_product_group'
+    feishu_webhook_url: str = ''
+    feishu_webhook_secret: str = ''
 
 
 @dataclass(slots=True)

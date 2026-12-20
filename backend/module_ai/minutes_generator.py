@@ -168,6 +168,8 @@ class MinutesGenerator:
         transcripts: list[dict[str, Any]],
         insights: list[dict[str, Any]],
         qa_logs: list[dict[str, Any]],
+        *,
+        allow_mock_fallback: bool = True,
     ) -> dict[str, Any]:
         """
         生成结构化会议纪要与行动项清单。
@@ -177,6 +179,7 @@ class MinutesGenerator:
         :param transcripts: 逐字稿字典列表
         :param insights: 慢思考观点字典列表
         :param qa_logs: 问答日志字典列表
+        :param allow_mock_fallback: 云端模型调用失败时是否允许降级本地 mock 引擎
         :return: `{"summary_md": str, "structured_json": dict, "action_items": list[dict]}`
         """
         cfg = await AIProviderFactory.load_config(db)
@@ -197,6 +200,9 @@ class MinutesGenerator:
         try:
             raw = await strong_llm.chat_json(MINUTES_SYSTEM_PROMPT, user_prompt, temperature=0.2)
         except Exception as exc:
+            is_cloud = getattr(cfg, 'effective_mode', 'mock') == 'cloud'
+            if not allow_mock_fallback and is_cloud:
+                raise RuntimeError(f'云端大模型服务不可达，无法生成纪要（{type(exc).__name__}）：{str(exc)[:160]}') from exc
             logger.warning(f'强推理模型生成纪要失败，自动降级本地演示纪要引擎: {type(exc).__name__}: {exc}')
             raw = await MockLLMProvider().chat_json(MINUTES_SYSTEM_PROMPT, user_prompt, temperature=0.2)
 

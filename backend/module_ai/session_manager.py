@@ -10,7 +10,9 @@ import base64
 import json
 import time
 import uuid
+import wave
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from fastapi import WebSocket, WebSocketDisconnect
@@ -20,6 +22,7 @@ from starlette.websockets import WebSocketState
 from common.types import DbUtcDateTime
 from config.database import DataSourceRegistry
 from module_ai.fast_brain import ActiveTurn, FastBrain, append_recent_qa
+from module_ai.offline_transcriber import allocate_recording_path
 from module_ai.prompts import detect_wake_word, is_followup_exit
 from module_ai.providers.base import AIConfigBundle, TranscriptChunk
 from module_ai.providers.factory import AIProviderFactory
@@ -29,6 +32,7 @@ from utils.time_util import TimezoneUtil
 
 _REDIS_STATE_TTL_SECONDS = 4 * 3600
 _RECENT_TURNS_MAX_ITEMS = 30
+_MIN_RECORDING_PCM_BYTES = 9600  # 约 0.3 秒 @ 16kHz 16-bit mono
 
 
 def _now_ms() -> int:
@@ -59,6 +63,19 @@ class MeetingSession:
     redis: Any = None
     slow_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     speaker_aliases: dict[str, str] = field(default_factory=dict)
+    # 在线双轨录音留存上下文（无论云端 ASR/LLM 是否可达，均完整保存多段 WAV）
+    recording_writer: wave.Wave_write | None = None
+    recording_rel_path: str = ''
+    recording_abs_path: Path | None = None
+    recording_pcm_bytes: int = 0
+    recording_sample_rate: int = 16000
+    recording_segment_no: int = 0
+    recording_live_turns: int = 0
+    recording_operator: str = ''
+    recording_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    asr_available: bool = True
+    llm_available: bool = True
+    service_status_reason: str = ''
 
 
 class MeetingSessionManager:
@@ -115,6 +132,7 @@ class MeetingSessionManager:
         """
         session = self._sessions.pop(meeting_id, None)
         if session is not None:
+            await self._finalize_recording_segment(session, broadcast=False)
             await self._cancel_session_tasks(session)
             for ws in list(session.websockets):
                 try:
@@ -188,6 +206,13 @@ class MeetingSessionManager:
 
         # 握手成功 -> 立即下发 SESSION_READY
         rolling_summary = await self._get_rolling_summary(session)
+        rec_count, pending_rec_count = await self._load_recording_counts(meeting_id)
+        session.recording_segment_no = max(session.recording_segment_no, rec_count)
+        if isinstance(user_info, dict):
+            session.recording_operator = str(
+                user_info.get('user_name') or user_info.get('userName') or session.recording_operator or ''
+            )
+
         await self._send_ws(
             websocket,
             'SESSION_READY',
@@ -199,8 +224,15 @@ class MeetingSessionManager:
                 'interjectMode': str(meta.get('interject_mode') or '2'),
                 'providerMode': cfg.effective_mode,
                 'rollingSummary': rolling_summary,
+                'recordingCount': rec_count,
+                'pendingRecordingCount': pending_rec_count,
+                'asrAvailable': session.asr_available,
+                'llmAvailable': session.llm_available,
+                'serviceStatusReason': session.service_status_reason,
             },
         )
+        # 异步探测语音与大模型服务实时可达性，完成后广播 SERVICE_STATUS（不阻塞握手）
+        asyncio.create_task(self._probe_and_broadcast_service_status(session))
 
         default_asker = (
             str(user_info.get('nick_name') or user_info.get('nickName') or user_info.get('user_name') or user_info.get('userName') or '参会人')
@@ -265,8 +297,9 @@ class MeetingSessionManager:
             logger.warning(f'会议 {meeting_id} WebSocket 循环异常: {type(exc).__name__}: {exc}')
         finally:
             session.websockets.discard(websocket)
-            # 若该会议室已无在线连接，释放实时后台协程避免空转泄漏
+            # 若该会议室已无在线连接，自动封口未保存的录音段并释放后台协程
             if not session.websockets:
+                await self._finalize_recording_segment(session, broadcast=False)
                 await self._cancel_session_tasks(session)
 
     # ------------------------------------------------------------------
@@ -276,6 +309,7 @@ class MeetingSessionManager:
     async def _handle_binary_audio(self, session: MeetingSession, pcm_bytes: bytes) -> None:
         if not pcm_bytes:
             return
+        await self._write_recording_pcm(session, pcm_bytes, sample_rate=16000)
         await self._ensure_asr_pipeline(session)
         if session.audio_queue is not None:
             if session.audio_queue.full():
@@ -301,7 +335,9 @@ class MeetingSessionManager:
             except Exception:
                 pcm_bytes = b''
             if pcm_bytes:
-                await self._ensure_asr_pipeline(session, sample_rate=int(payload.get('sampleRate') or 16000))
+                sample_rate = int(payload.get('sampleRate') or 16000)
+                await self._write_recording_pcm(session, pcm_bytes, sample_rate=sample_rate)
+                await self._ensure_asr_pipeline(session, sample_rate=sample_rate)
                 if session.audio_queue is not None:
                     await session.audio_queue.put(pcm_bytes)
 
@@ -516,6 +552,13 @@ class MeetingSessionManager:
                     new_speaker=new_speaker,
                     transcript_id=transcript_id,
                 )
+        elif action == 'start_recording':
+            await self._ensure_recording_segment_open(session, sample_rate=int(payload.get('sampleRate') or 16000))
+        elif action in {'stop_recording', 'save_recording_segment'}:
+            custom_title = str(payload.get('title') or '').strip()
+            await self._finalize_recording_segment(session, title=custom_title, broadcast=True)
+        elif action == 'check_service_health':
+            asyncio.create_task(self._probe_and_broadcast_service_status(session))
 
     # ------------------------------------------------------------------
     # 转写摄取、唤醒词 / 追问窗口检测、双脑调度
@@ -540,6 +583,8 @@ class MeetingSessionManager:
             seq_no = session.seq_no
             transcript_id = await self._persist_transcript(session.meeting_id, seq_no, chunk)
             session.new_final_turns_since_slow += 1
+            if session.recording_writer is not None and chunk.source_type == 'realtime':
+                session.recording_live_turns += 1
             await self._push_recent_turn_redis(session, seq_no, transcript_id, chunk)
 
         await self._broadcast(
@@ -782,14 +827,242 @@ class MeetingSessionManager:
                     self._schedule_alert_reset(session, delay_sec=5.0)
 
     # ------------------------------------------------------------------
-    # ASR 流式监听管线
+    # ASR 流式监听管线与在线双轨录音留存
     # ------------------------------------------------------------------
+
+    async def _probe_and_broadcast_service_status(self, session: MeetingSession) -> None:
+        """探测云端 ASR / LLM 可达性，并将结果推送给会议室前端以决定是否提示进入离线录音模式。"""
+        try:
+            async with DataSourceRegistry.session(log_sql=False) as db:
+                health = await AIProviderFactory.check_service_health(db)
+        except Exception as exc:
+            logger.debug(f'会议 {session.meeting_id} 服务健康探测异常: {exc}')
+            return
+
+        session.asr_available = bool(health.get('asrOk', True))
+        session.llm_available = bool(health.get('llmOk', True))
+        reasons: list[str] = []
+        if not session.asr_available and health.get('asrMessage'):
+            reasons.append(str(health['asrMessage']))
+        if not session.llm_available and health.get('llmMessage'):
+            reasons.append(str(health['llmMessage']))
+        session.service_status_reason = '；'.join(reasons)
+
+        await self._broadcast(
+            session,
+            'SERVICE_STATUS',
+            {
+                'effectiveMode': health.get('effectiveMode', 'mock'),
+                'asrAvailable': session.asr_available,
+                'llmAvailable': session.llm_available,
+                'allAvailable': bool(session.asr_available and session.llm_available),
+                'asrMessage': health.get('asrMessage', ''),
+                'llmMessage': health.get('llmMessage', ''),
+                'reason': session.service_status_reason,
+                'recordingOnlyMode': not session.asr_available or not session.llm_available,
+            },
+        )
+
+    async def _ensure_recording_segment_open(self, session: MeetingSession, sample_rate: int = 16000) -> None:
+        async with session.recording_lock:
+            if session.recording_writer is not None:
+                return
+            rel_path, abs_path = allocate_recording_path(session.meeting_id, '.wav')
+            wf = wave.open(str(abs_path), 'wb')
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(sample_rate)
+            session.recording_writer = wf
+            session.recording_rel_path = rel_path
+            session.recording_abs_path = abs_path
+            session.recording_pcm_bytes = 0
+            session.recording_sample_rate = sample_rate
+            session.recording_live_turns = 0
+
+    async def _write_recording_pcm(
+        self, session: MeetingSession, pcm_bytes: bytes, *, sample_rate: int = 16000
+    ) -> None:
+        if not pcm_bytes:
+            return
+        async with session.recording_lock:
+            if session.recording_writer is None:
+                rel_path, abs_path = allocate_recording_path(session.meeting_id, '.wav')
+                wf = wave.open(str(abs_path), 'wb')
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(sample_rate)
+                session.recording_writer = wf
+                session.recording_rel_path = rel_path
+                session.recording_abs_path = abs_path
+                session.recording_pcm_bytes = 0
+                session.recording_sample_rate = sample_rate
+                session.recording_live_turns = 0
+            try:
+                session.recording_writer.writeframes(pcm_bytes)
+                session.recording_pcm_bytes += len(pcm_bytes)
+            except Exception as exc:
+                logger.warning(f'会议 {session.meeting_id} 写入录音 WAV 帧失败: {exc}')
+
+    async def _finalize_recording_segment(
+        self,
+        session: MeetingSession,
+        *,
+        title: str = '',
+        broadcast: bool = True,
+    ) -> dict[str, Any] | None:
+        """将当前在线录制的 WAV 音频封口并落库到 mt_meeting_recording。"""
+        async with session.recording_lock:
+            writer = session.recording_writer
+            rel_path = session.recording_rel_path
+            abs_path = session.recording_abs_path
+            pcm_bytes = session.recording_pcm_bytes
+            sample_rate = session.recording_sample_rate or 16000
+            live_turns = session.recording_live_turns
+
+            session.recording_writer = None
+            session.recording_rel_path = ''
+            session.recording_abs_path = None
+            session.recording_pcm_bytes = 0
+            session.recording_live_turns = 0
+
+            if writer is None:
+                return None
+            try:
+                writer.close()
+            except Exception:
+                pass
+
+        if abs_path is None or pcm_bytes < _MIN_RECORDING_PCM_BYTES or not abs_path.is_file():
+            if abs_path is not None and abs_path.is_file():
+                try:
+                    abs_path.unlink()
+                except OSError:
+                    pass
+            return None
+
+        duration_ms = int((pcm_bytes / 2) * 1000 / max(1, sample_rate))
+        file_size = abs_path.stat().st_size
+        session.recording_segment_no += 1
+        now_utc = TimezoneUtil.utc_now()
+        beijing_now = TimezoneUtil.to_business_time(now_utc, 'Asia/Shanghai')
+        seg_title = title.strip()[:128] if title and title.strip() else (
+            f'在线录音 #{session.recording_segment_no} ({beijing_now.strftime("%H:%M:%S")})'
+        )
+        file_name = f'meeting_{session.meeting_id}_seg{session.recording_segment_no}_{beijing_now.strftime("%H%M%S")}.wav'
+
+        # 若本段录制期间实时 ASR 正常产出了定稿逐字稿，标记 completed；否则标记 pending 供事后一键转写
+        transcribe_status = 'completed' if (session.asr_available and live_turns > 0) else 'pending'
+        transcribed_at = now_utc if transcribe_status == 'completed' else None
+
+        rec_id = 0
+        try:
+            async with DataSourceRegistry.session(log_sql=False) as db:
+                stmt = text(
+                    'INSERT INTO mt_meeting_recording ('
+                    'meeting_id, title, source_type, file_name, file_path, file_size, mime_type, '
+                    'duration_ms, transcribe_status, transcribe_error, transcript_count, transcribed_at, '
+                    'del_flag, create_by, create_time, update_by, update_time'
+                    ') VALUES ('
+                    ':meeting_id, :title, :source_type, :file_name, :file_path, :file_size, :mime_type, '
+                    ':duration_ms, :transcribe_status, :transcribe_error, :transcript_count, :transcribed_at, '
+                    ':del_flag, :create_by, :now, :update_by, :now'
+                    ')'
+                ).bindparams(
+                    bindparam('now', type_=DbUtcDateTime()),
+                    bindparam('transcribed_at', type_=DbUtcDateTime()),
+                )
+                res = await db.execute(
+                    stmt,
+                    {
+                        'meeting_id': session.meeting_id,
+                        'title': seg_title,
+                        'source_type': 'online_recording',
+                        'file_name': file_name,
+                        'file_path': rel_path,
+                        'file_size': file_size,
+                        'mime_type': 'audio/wav',
+                        'duration_ms': duration_ms,
+                        'transcribe_status': transcribe_status,
+                        'transcribe_error': '',
+                        'transcript_count': live_turns,
+                        'transcribed_at': transcribed_at,
+                        'del_flag': '0',
+                        'create_by': session.recording_operator[:64],
+                        'update_by': session.recording_operator[:64],
+                        'now': now_utc,
+                    },
+                )
+                await db.commit()
+                rec_id = int(res.lastrowid or 0)
+        except Exception as exc:
+            logger.warning(f'会议 {session.meeting_id} 录音段入库失败: {exc}')
+            return None
+
+        rec_count, pending_rec_count = await self._load_recording_counts(session.meeting_id)
+        payload = {
+            'recordingId': rec_id,
+            'meetingId': session.meeting_id,
+            'title': seg_title,
+            'sourceType': 'online_recording',
+            'fileName': file_name,
+            'fileSize': file_size,
+            'durationMs': duration_ms,
+            'transcribeStatus': transcribe_status,
+            'transcriptCount': live_turns,
+            'recordingCount': rec_count,
+            'pendingRecordingCount': pending_rec_count,
+        }
+        if broadcast and session.websockets:
+            await self._broadcast(session, 'RECORDING_SAVED', payload)
+        logger.info(
+            f'会议 {session.meeting_id} 已保存录音段 #{rec_id} ({seg_title}, {duration_ms}ms, status={transcribe_status})'
+        )
+        return payload
+
+    @staticmethod
+    async def _load_recording_counts(meeting_id: int) -> tuple[int, int]:
+        try:
+            async with DataSourceRegistry.session(log_sql=False) as db:
+                stmt = text(
+                    "SELECT COUNT(*) AS total, "
+                    "SUM(CASE WHEN transcribe_status IN ('pending', 'failed', 'transcribing') THEN 1 ELSE 0 END) AS pending "
+                    "FROM mt_meeting_recording WHERE meeting_id = :meeting_id AND del_flag = '0'"
+                )
+                row = (await db.execute(stmt, {'meeting_id': meeting_id})).mappings().first()
+                if not row:
+                    return 0, 0
+                return int(row.get('total') or 0), int(row.get('pending') or 0)
+        except Exception:
+            return 0, 0
 
     async def _ensure_asr_pipeline(self, session: MeetingSession, sample_rate: int = 16000) -> None:
         if session.asr_task is not None and not session.asr_task.done():
             return
         cfg = await self._load_ai_config()
-        asr_provider = AIProviderFactory.get_asr(cfg)
+
+        async def _on_asr_status(available: bool, reason: str) -> None:
+            changed = session.asr_available != available
+            session.asr_available = available
+            if not available:
+                session.service_status_reason = reason
+            elif session.llm_available:
+                session.service_status_reason = ''
+            if changed:
+                await self._broadcast(
+                    session,
+                    'SERVICE_STATUS',
+                    {
+                        'effectiveMode': cfg.effective_mode,
+                        'asrAvailable': session.asr_available,
+                        'llmAvailable': session.llm_available,
+                        'allAvailable': bool(session.asr_available and session.llm_available),
+                        'asrMessage': reason,
+                        'reason': session.service_status_reason,
+                        'recordingOnlyMode': not session.asr_available or not session.llm_available,
+                    },
+                )
+
+        asr_provider = AIProviderFactory.get_asr(cfg, on_status_change=_on_asr_status)
         session.audio_queue = asyncio.Queue(maxsize=200)
 
         async def _asr_loop() -> None:
@@ -802,6 +1075,7 @@ class MeetingSessionManager:
                 raise
             except Exception as exc:
                 logger.warning(f'会议 {session.meeting_id} ASR 流异常: {type(exc).__name__}: {exc}')
+                await _on_asr_status(False, f'语音识别流异常（{type(exc).__name__}），已持续留存录音')
 
         session.asr_task = asyncio.create_task(_asr_loop())
 
