@@ -84,6 +84,7 @@ export interface MeetingForm {
   feishuChatId?: string
   feishuChatName?: string
   remark?: string
+  seriesKey?: string
 }
 
 export interface MeetingEndRequest {

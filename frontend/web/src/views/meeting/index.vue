@@ -593,6 +593,16 @@
             />
           </el-select>
         </el-form-item>
+        <el-form-item
+          label="会议系列"
+          prop="seriesKey"
+        >
+          <el-input
+            v-model="form.seriesKey"
+            placeholder="如「数据工程部周会」；同系列新建会议自动带出上期未完成待办"
+            clearable
+          />
+        </el-form-item>
       </el-form>
 
       <template #footer>
@@ -680,6 +690,7 @@ const createDefaultForm = (): MeetingForm => ({
   cooldownSeconds: 180,
   feishuChatId: '',
   feishuChatName: '',
+  seriesKey: '',
 })
 
 const form = reactive<MeetingForm>(createDefaultForm())
@@ -869,6 +880,7 @@ async function handleUpdate(row: MeetingItem) {
       cooldownSeconds: detail.cooldownSeconds ?? 180,
       feishuChatId: detail.feishuChatId ?? '',
       feishuChatName: detail.feishuChatName ?? '',
+      seriesKey: detail.seriesKey ?? '',
     })
     dialogOpen.value = true
   } catch {

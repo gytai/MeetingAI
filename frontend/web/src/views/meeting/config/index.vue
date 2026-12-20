@@ -622,7 +622,7 @@
             active-value="1"
             inactive-value="0"
           />
-          <span class="form-tip" style="margin-left: 12px">企微 real 接入待选型后补，当前未填 Webhook 时走 mock 稳定回执</span>
+          <span class="form-tip" style="margin-left: 12px">企微群机器人仅支持推送（纪要卡片/催办/连通测试），不支持企微侧待办状态回写；未填 Webhook 时走 mock 稳定回执</span>
         </el-form-item>
         <el-form-item label="企微 Webhook">
           <el-input
