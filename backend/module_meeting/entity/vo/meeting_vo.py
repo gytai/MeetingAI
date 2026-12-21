@@ -398,3 +398,31 @@ class FeishuWebhookTestRequestModel(CamelModel):
 
     webhook_url: str | None = Field(default=None, description='可选：实时表单中的 Webhook 地址，不传则使用已保存配置')
     webhook_secret: str | None = Field(default=None, description='可选：实时表单中的签名校验密钥')
+
+
+class InitUploadRequestModel(CamelModel):
+    """分片上传 initUpload 请求体（v0.2 桌面客户端上传协议 5.1）。"""
+
+    local_recording_id: str = Field(min_length=1, max_length=128, description='客户端本地录音ID（幂等身份之一）')
+    file_name: str = Field(min_length=1, max_length=255, description='原始文件名（含扩展名）')
+    content_type: str | None = Field(
+        default=None, max_length=64, description='客户端声明的 MIME（空或 octet-stream 时按扩展名规范化）'
+    )
+    file_size: int = Field(ge=0, description='文件总字节数（0 拒绝，>500MB 返回 413）')
+    file_sha256: str | None = Field(default=None, max_length=64, description='可选：整文件 SHA-256（小写hex）')
+
+
+class CompleteUploadRequestModel(CamelModel):
+    """分片上传 completeUpload 请求体（v0.2 桌面客户端上传协议 5.4）。"""
+
+    meeting_id: int = Field(description='会议ID（须与会话归属一致）')
+    file_sha256: str | None = Field(default=None, max_length=64, description='整文件 SHA-256（提供则合并后校验）')
+    total_chunks: int = Field(ge=1, description='客户端声明的总分片数（须与会话一致）')
+    total_bytes: int = Field(ge=0, description='客户端声明的总字节数（须与会话一致）')
+
+
+class AbortUploadRequestModel(CamelModel):
+    """分片上传 abortUpload 请求体（v0.2 桌面客户端上传协议 5.5）。"""
+
+    meeting_id: int = Field(description='会议ID')
+    reason: str | None = Field(default=None, max_length=128, description='可选：取消原因（如 user_cancelled）')

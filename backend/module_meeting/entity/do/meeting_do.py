@@ -593,3 +593,116 @@ class MtActionReminder(Base):
     create_time: Mapped[datetime | None] = mapped_column(
         DbUtcDateTime(), nullable=True, default=TimezoneUtil.utc_now, comment='催办时间（UTC）'
     )
+
+
+class MtUploadSession(Base):
+    """桌面客户端分片上传会话表（v0.2 M1 分片上传协议）。"""
+
+    __tablename__ = 'mt_upload_session'
+    __table_args__ = (
+        Index('idx_mt_upload_meeting_status', 'meeting_id', 'status'),
+        Index('idx_mt_upload_idem', 'create_by', 'idempotency_key'),
+        {'comment': '桌面客户端分片上传会话表'},
+    )
+
+    upload_id: Mapped[str] = mapped_column(
+        String(64), primary_key=True, nullable=False, comment='上传会话ID（upl_前缀）'
+    )
+    meeting_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey('mt_meeting.meeting_id', ondelete='CASCADE'),
+        nullable=False,
+        comment='会议ID',
+    )
+    local_recording_id: Mapped[str] = mapped_column(
+        String(128), nullable=False, server_default="''", default='', comment='客户端本地录音ID（幂等身份之一）'
+    )
+    file_name: Mapped[str] = mapped_column(
+        String(255), nullable=False, server_default="''", default='', comment='原始文件名'
+    )
+    content_type: Mapped[str] = mapped_column(
+        String(64), nullable=False, server_default="'audio/wav'", default='audio/wav', comment='规范化MIME类型'
+    )
+    file_size: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, server_default='0', default=0, comment='文件总字节数'
+    )
+    file_sha256: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, comment='整文件SHA-256（可选，complete 时校验）'
+    )
+    chunk_size: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default='4194304', default=4194304, comment='分片大小（字节，默认4MB）'
+    )
+    total_chunks: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default='0', default=0, comment='总分片数 ceil(fileSize/4MB)'
+    )
+    received_bytes: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, server_default='0', default=0, comment='已收分片字节数'
+    )
+    status: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        server_default="'uploading'",
+        default='uploading',
+        comment='会话状态（uploading上传中 / completed已完成 / aborted已中止）',
+    )
+    idempotency_key: Mapped[str | None] = mapped_column(
+        String(128), nullable=True, comment='客户端 X-Idempotency-Key（同账号内唯一复用会话）'
+    )
+    transcription_job_id: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, comment='唯一转写触发记录ID（首次 complete 生成，重复 complete 复用）'
+    )
+    recording_id: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True, comment='complete 合并后生成的录音段ID（mt_meeting_recording）'
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(DbUtcDateTime(), nullable=True, comment='会话过期时间（UTC）')
+    create_by: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, server_default="''", default='', comment='创建者'
+    )
+    create_time: Mapped[datetime | None] = mapped_column(
+        DbUtcDateTime(), nullable=True, default=TimezoneUtil.utc_now, comment='创建时间（UTC）'
+    )
+    update_by: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, server_default="''", default='', comment='更新者'
+    )
+    update_time: Mapped[datetime | None] = mapped_column(
+        DbUtcDateTime(),
+        nullable=True,
+        default=TimezoneUtil.utc_now,
+        onupdate=TimezoneUtil.utc_now,
+        comment='更新时间（UTC）',
+    )
+
+
+class MtUploadChunk(Base):
+    """分片上传分片表（每片一条记录，分片字节落盘存储）。"""
+
+    __tablename__ = 'mt_upload_chunk'
+    __table_args__ = (
+        UniqueConstraint('upload_id', 'seq', name='uk_mt_upload_chunk_seq'),
+        {'comment': '分片上传分片表（按 uploadId+seq 唯一）'},
+    )
+
+    chunk_id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, 'sqlite'),
+        primary_key=True,
+        nullable=False,
+        autoincrement=True,
+        comment='分片记录ID',
+    )
+    upload_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey('mt_upload_session.upload_id', ondelete='CASCADE'),
+        nullable=False,
+        comment='上传会话ID',
+    )
+    seq: Mapped[int] = mapped_column(Integer, nullable=False, comment='分片序号（0 起连续）')
+    size: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default='0', default=0, comment='分片字节数')
+    sha256: Mapped[str] = mapped_column(
+        String(64), nullable=False, server_default="''", default='', comment='分片内容SHA-256（小写hex）'
+    )
+    storage_path: Mapped[str] = mapped_column(
+        String(500), nullable=False, server_default="''", default='', comment='分片字节服务端相对存储路径'
+    )
+    create_time: Mapped[datetime | None] = mapped_column(
+        DbUtcDateTime(), nullable=True, default=TimezoneUtil.utc_now, comment='入库时间（UTC）'
+    )
