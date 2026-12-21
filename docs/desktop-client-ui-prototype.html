@@ -1,0 +1,965 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light" />
+    <title>MeetingAI 桌面客户端 · v0.2 前台会议管理原型</title>
+    <style>
+      :root {
+        --primary: #409eff;
+        --primary-deep: #2563eb;
+        --primary-soft: #e9f3ff;
+        --success: #10b981;
+        --warning: #f59e0b;
+        --danger: #ef4444;
+        --ink: #0f172a;
+        --ink-2: #334155;
+        --muted: #64748b;
+        --muted-light: #94a3b8;
+        --line: #e2e8f0;
+        --line-soft: rgba(148, 163, 184, 0.19);
+        --canvas: #edf4ff;
+        --sidebar: #1a1f2e;
+        --sidebar-2: #141824;
+        --sidebar-text: #bfcbd9;
+        --glass: rgba(255, 255, 255, 0.68);
+        --glass-strong: rgba(255, 255, 255, 0.82);
+        --shadow: 0 20px 56px rgba(15, 42, 84, 0.13), 0 2px 9px rgba(15, 23, 42, 0.05);
+        --font:
+          Helvetica Neue, Helvetica, PingFang SC, Hiragino Sans GB, Microsoft YaHei, Arial, sans-serif;
+      }
+
+      * { box-sizing: border-box; }
+      html, body { min-height: 100%; }
+      body {
+        margin: 0;
+        min-width: 1100px;
+        color: var(--ink);
+        background:
+          radial-gradient(circle at 9% 7%, rgba(56, 189, 248, 0.22), transparent 29%),
+          radial-gradient(circle at 92% 4%, rgba(129, 140, 248, 0.19), transparent 28%),
+          linear-gradient(145deg, #eef4ff 0%, #e6f0ff 42%, #f1effe 75%, #e7f6f9 100%);
+        font-family: var(--font);
+        -webkit-font-smoothing: antialiased;
+        text-rendering: optimizeLegibility;
+      }
+
+      button, input, select, textarea { font: inherit; }
+      button { cursor: pointer; }
+      .hidden { display: none !important; }
+      .screen { min-height: 100vh; }
+
+      .login-screen {
+        display: grid;
+        place-items: center;
+        padding: 44px;
+        position: relative;
+        overflow: hidden;
+      }
+      .login-screen::before,
+      .login-screen::after {
+        content: '';
+        position: absolute;
+        width: 420px;
+        height: 420px;
+        border-radius: 50%;
+        filter: blur(12px);
+        opacity: .48;
+        pointer-events: none;
+      }
+      .login-screen::before { left: -160px; bottom: -130px; background: rgba(56, 189, 248, .21); }
+      .login-screen::after { right: -160px; top: -150px; background: rgba(129, 140, 248, .2); }
+      .login-layout {
+        width: min(1120px, 100%);
+        min-height: 655px;
+        display: grid;
+        grid-template-columns: 1.06fr .94fr;
+        overflow: hidden;
+        position: relative;
+        z-index: 1;
+        border: 1px solid rgba(255, 255, 255, .84);
+        border-radius: 27px;
+        background: rgba(255, 255, 255, .48);
+        box-shadow: 0 28px 80px rgba(31, 57, 109, .17), inset 0 1px 0 rgba(255, 255, 255, .78);
+        backdrop-filter: blur(26px) saturate(175%);
+      }
+      .login-intro {
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        padding: 54px 56px 46px;
+        color: #f8fbff;
+        background:
+          radial-gradient(circle at 82% 18%, rgba(64, 158, 255, .38), transparent 29%),
+          radial-gradient(circle at 22% 92%, rgba(45, 212, 191, .18), transparent 34%),
+          linear-gradient(160deg, #17233a 0%, #1a1f2e 55%, #121826 100%);
+      }
+      .brand-lockup { display: flex; align-items: center; gap: 13px; }
+      .brand-mark {
+        width: 43px; height: 43px; border-radius: 14px;
+        display: grid; place-items: center;
+        color: #fff; font-size: 19px; font-weight: 800;
+        background: linear-gradient(135deg, #60b4ff, #2563eb);
+        box-shadow: 0 10px 26px rgba(37, 99, 235, .42), inset 0 1px rgba(255, 255, 255, .58);
+      }
+      .brand-name { font-size: 18px; font-weight: 720; letter-spacing: .01em; }
+      .brand-sub { margin-top: 3px; color: rgba(226, 232, 240, .62); font-size: 12px; }
+      .intro-copy { max-width: 480px; margin-top: 74px; }
+      .eyebrow { color: #80c2ff; font-size: 12px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
+      .intro-copy h1 { margin: 14px 0 18px; font-size: 41px; line-height: 1.15; letter-spacing: -.04em; font-weight: 760; }
+      .intro-copy p { margin: 0; color: rgba(226, 232, 240, .73); line-height: 1.9; font-size: 15px; }
+      .intro-points { display: grid; grid-template-columns: repeat(3, 1fr); gap: 11px; margin-top: 34px; }
+      .intro-point {
+        padding: 14px 12px; min-height: 84px; border-radius: 14px;
+        border: 1px solid rgba(255, 255, 255, .12); background: rgba(255, 255, 255, .07);
+      }
+      .intro-point strong { display: block; font-size: 19px; margin-bottom: 6px; }
+      .intro-point span { color: rgba(226, 232, 240, .66); font-size: 11px; line-height: 1.45; }
+      .intro-foot { color: rgba(226, 232, 240, .45); font-size: 12px; }
+
+      .login-panel { padding: 78px 72px 52px; background: rgba(255, 255, 255, .74); }
+      .login-panel h2 { margin: 0 0 9px; font-size: 27px; letter-spacing: -.025em; }
+      .login-panel .helper { margin: 0 0 32px; color: var(--muted); font-size: 13px; line-height: 1.6; }
+      .field { margin-bottom: 18px; }
+      .field label { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; color: var(--ink-2); font-size: 12px; font-weight: 700; }
+      .field label .optional { color: var(--muted-light); font-weight: 500; }
+      .control-wrap { position: relative; }
+      .control-wrap input, .control-wrap select, .control-wrap textarea {
+        width: 100%; border: 1px solid #d8e2ef; border-radius: 11px; outline: none;
+        color: var(--ink); background: rgba(255, 255, 255, .84); transition: .18s ease;
+      }
+      .control-wrap input, .control-wrap select { height: 46px; padding: 0 14px; }
+      .control-wrap textarea { padding: 12px 14px; resize: vertical; min-height: 92px; }
+      .control-wrap input:focus, .control-wrap select:focus, .control-wrap textarea:focus { border-color: rgba(64, 158, 255, .8); box-shadow: 0 0 0 4px rgba(64, 158, 255, .12); }
+      .input-prefix { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
+      .has-prefix input { padding-left: 42px; }
+      .server-hint { display: flex; gap: 7px; align-items: center; margin-top: 8px; color: var(--muted); font-size: 11px; }
+      .server-hint .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--success); }
+      .checkline { display: flex; align-items: center; gap: 9px; margin: 23px 0 25px; color: var(--muted); font-size: 12px; }
+      .checkline input { width: 15px; height: 15px; accent-color: var(--primary); }
+      .primary-button, .secondary-button, .quiet-button, .danger-button {
+        border-radius: 10px; border: 1px solid transparent; transition: .18s ease; font-weight: 700;
+      }
+      .primary-button {
+        height: 46px; padding: 0 18px; color: #fff;
+        background: linear-gradient(135deg, #4aa8ff, #2563eb);
+        box-shadow: 0 8px 19px rgba(37, 99, 235, .24), inset 0 1px rgba(255, 255, 255, .42);
+      }
+      .primary-button:hover { transform: translateY(-1px); box-shadow: 0 11px 24px rgba(37, 99, 235, .3), inset 0 1px rgba(255, 255, 255, .42); }
+      .primary-button:active { transform: translateY(0); }
+      .login-submit { width: 100%; font-size: 14px; }
+      .login-links { display: flex; align-items: center; justify-content: space-between; margin-top: 22px; color: var(--muted); font-size: 11px; }
+      .text-button { border: 0; padding: 0; color: var(--primary-deep); background: transparent; font-weight: 700; }
+      .form-error { display: none; margin: 0 0 15px; padding: 10px 12px; border-radius: 9px; color: #b91c1c; border: 1px solid #fecaca; background: #fff1f2; font-size: 12px; line-height: 1.45; }
+      .form-error.is-visible { display: block; }
+
+      .workspace-screen { min-height: 100vh; padding: 22px; }
+      .desktop-shell {
+        width: min(1480px, calc(100vw - 44px)); min-height: calc(100vh - 44px); margin: auto;
+        display: grid; grid-template-columns: 234px minmax(0, 1fr); overflow: hidden;
+        border: 1px solid rgba(255, 255, 255, .78); border-radius: 24px;
+        background: rgba(255, 255, 255, .52); box-shadow: var(--shadow); backdrop-filter: blur(25px) saturate(175%);
+      }
+      .sidebar {
+        display: flex; flex-direction: column; padding: 25px 14px 16px; color: var(--sidebar-text);
+        background:
+          radial-gradient(circle at 16% 3%, rgba(64, 158, 255, .18), transparent 25%),
+          linear-gradient(175deg, #20283c 0%, var(--sidebar) 48%, var(--sidebar-2) 100%);
+      }
+      .sidebar .brand-lockup { margin: 0 10px 46px; }
+      .sidebar .brand-mark { width: 37px; height: 37px; border-radius: 11px; font-size: 16px; }
+      .sidebar .brand-name { color: #f8fbff; font-size: 15px; }
+      .sidebar .brand-sub { color: rgba(191, 203, 217, .53); font-size: 10px; }
+      .nav-label { margin: 0 12px 9px; color: rgba(191, 203, 217, .42); font-size: 10px; font-weight: 700; letter-spacing: .11em; text-transform: uppercase; }
+      .nav-list { display: grid; gap: 5px; }
+      .nav-item {
+        min-height: 44px; display: flex; align-items: center; gap: 11px; width: 100%; padding: 0 12px;
+        border: 1px solid transparent; border-radius: 10px; color: var(--sidebar-text); background: transparent; text-align: left; font-size: 13px; transition: .18s ease;
+      }
+      .nav-item svg { width: 17px; height: 17px; opacity: .74; }
+      .nav-item:hover { color: #fff; background: rgba(255, 255, 255, .07); }
+      .nav-item.is-active { color: #fff; border-color: rgba(128, 194, 255, .18); background: linear-gradient(135deg, rgba(64, 158, 255, .25), rgba(64, 158, 255, .11)); box-shadow: inset 3px 0 var(--primary); }
+      .nav-item.is-active svg { color: #7cc3ff; opacity: 1; }
+      .sidebar-spacer { flex: 1; }
+      .offline-signal { margin: 0 3px 18px; padding: 12px; border: 1px solid rgba(245, 158, 11, .2); border-radius: 11px; background: rgba(245, 158, 11, .08); }
+      .offline-signal .signal-top { display: flex; align-items: center; gap: 7px; color: #fbbf24; font-size: 11px; font-weight: 700; }
+      .offline-signal p { margin: 7px 0 0; color: rgba(226, 232, 240, .58); font-size: 10px; line-height: 1.5; }
+      .user-card { display: flex; align-items: center; gap: 9px; padding: 12px 8px 5px; border-top: 1px solid rgba(255, 255, 255, .09); }
+      .avatar { width: 31px; height: 31px; display: grid; place-items: center; flex: 0 0 auto; border-radius: 50%; color: #075985; background: linear-gradient(135deg, #bae6fd, #7dd3fc); font-size: 11px; font-weight: 800; }
+      .user-info { min-width: 0; }
+      .user-info strong { display: block; color: #f8fbff; font-size: 11px; }
+      .user-info span { display: block; margin-top: 2px; overflow: hidden; color: rgba(191, 203, 217, .56); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+
+      .main-area { min-width: 0; display: flex; flex-direction: column; background: rgba(247, 251, 255, .52); }
+      .topbar { height: 75px; display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 0 28px; border-bottom: 1px solid rgba(148, 163, 184, .14); background: rgba(255, 255, 255, .36); }
+      .topbar-title { display: flex; align-items: center; gap: 10px; }
+      .topbar-title h2 { margin: 0; font-size: 15px; letter-spacing: -.01em; }
+      .topbar-title .crumb { color: var(--muted); font-size: 12px; }
+      .topbar-actions { display: flex; align-items: center; gap: 12px; }
+      .connection-pill { display: flex; align-items: center; gap: 8px; padding: 8px 11px; border: 1px solid rgba(16, 185, 129, .21); border-radius: 9px; color: #047857; background: rgba(236, 253, 245, .73); font-size: 11px; font-weight: 700; }
+      .connection-pill.is-offline { color: #b45309; border-color: rgba(245, 158, 11, .25); background: rgba(255, 251, 235, .84); }
+      .status-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 14%, transparent); }
+      .icon-button { width: 34px; height: 34px; display: grid; place-items: center; border: 1px solid rgba(148, 163, 184, .2); border-radius: 9px; color: var(--muted); background: rgba(255, 255, 255, .58); transition: .18s ease; }
+      .icon-button:hover { color: var(--primary-deep); border-color: rgba(64, 158, 255, .31); background: #fff; }
+      .content { min-height: 0; flex: 1; overflow: auto; padding: 30px 32px 40px; }
+      .page { max-width: 1120px; margin: 0 auto; }
+      .page-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; margin-bottom: 24px; }
+      .page-heading h1 { margin: 0; font-size: 25px; letter-spacing: -.035em; }
+      .page-heading p { margin: 8px 0 0; color: var(--muted); font-size: 13px; line-height: 1.55; }
+      .heading-actions { display: flex; gap: 9px; align-items: center; }
+      .secondary-button { height: 39px; padding: 0 14px; color: var(--ink-2); border-color: #d5e0ee; background: rgba(255, 255, 255, .66); font-size: 12px; }
+      .secondary-button:hover { color: var(--primary-deep); border-color: rgba(64, 158, 255, .4); background: #fff; }
+      .secondary-button svg, .primary-button svg { vertical-align: -3px; margin-right: 6px; }
+      .heading-actions .primary-button { height: 39px; font-size: 12px; }
+      .sync-banner {
+        display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 20px; padding: 13px 15px;
+        border: 1px solid rgba(245, 158, 11, .24); border-radius: 12px; background: linear-gradient(135deg, rgba(255, 251, 235, .88), rgba(255, 247, 218, .7));
+      }
+      .sync-banner .sync-copy { display: flex; align-items: center; gap: 10px; min-width: 0; }
+      .sync-banner .sync-icon { width: 29px; height: 29px; display: grid; place-items: center; flex: 0 0 auto; border-radius: 9px; color: #b45309; background: rgba(245, 158, 11, .14); }
+      .sync-banner strong { display: block; color: #92400e; font-size: 12px; }
+      .sync-banner span { display: block; margin-top: 3px; color: #a16207; font-size: 11px; }
+      .quiet-button { min-height: 31px; padding: 0 11px; color: #a16207; border-color: rgba(245, 158, 11, .27); background: rgba(255, 255, 255, .4); font-size: 11px; }
+      .quiet-button:hover { background: rgba(255, 255, 255, .76); }
+      .stat-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 13px; margin-bottom: 21px; }
+      .stat-card, .glass-card { border: 1px solid rgba(255, 255, 255, .78); border-radius: 16px; background: var(--glass); box-shadow: 0 8px 26px rgba(15, 42, 84, .07), inset 0 1px rgba(255, 255, 255, .72); backdrop-filter: blur(20px) saturate(170%); }
+      .stat-card { padding: 16px 17px; }
+      .stat-card .stat-label { color: var(--muted); font-size: 11px; }
+      .stat-card .stat-number { display: block; margin-top: 10px; font-size: 25px; letter-spacing: -.04em; }
+      .stat-card .stat-foot { display: flex; align-items: center; gap: 5px; margin-top: 9px; color: var(--muted); font-size: 10px; }
+      .stat-foot .trend-up { color: #059669; font-weight: 700; }
+      .stat-foot .trend-warn { color: #b45309; font-weight: 700; }
+      .stat-card.stat-live { border-left: 3px solid #10b981; }
+      .stat-card.stat-today { border-left: 3px solid #0ea5e9; }
+      .stat-card.stat-minutes { border-left: 3px solid #8b5cf6; }
+      .stat-card.stat-pending { border-left: 3px solid #f59e0b; }
+      .home-grid { display: grid; grid-template-columns: minmax(0, 1.48fr) minmax(286px, .83fr); gap: 18px; align-items: start; }
+      .section-card { padding: 20px; }
+      .section-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 17px; }
+      .section-head h3 { margin: 0; font-size: 15px; letter-spacing: -.02em; }
+      .section-head p { margin: 5px 0 0; color: var(--muted); font-size: 11px; }
+      .section-link { padding: 0; color: var(--primary-deep); border: 0; background: transparent; font-size: 11px; font-weight: 700; }
+      .focus-meeting { position: relative; overflow: hidden; padding: 22px; color: #fff; border-radius: 15px; background: linear-gradient(135deg, #1e40af 0%, #2563eb 52%, #2aa9ff 100%); box-shadow: 0 13px 26px rgba(37, 99, 235, .2), inset 0 1px rgba(255, 255, 255, .35); }
+      .focus-meeting::after { content: ''; position: absolute; width: 210px; height: 210px; right: -83px; top: -90px; border-radius: 50%; background: rgba(255, 255, 255, .11); }
+      .focus-meeting .focus-top { position: relative; z-index: 1; display: flex; justify-content: space-between; align-items: center; }
+      .focus-badge { padding: 5px 9px; border-radius: 99px; color: #dbeafe; background: rgba(255, 255, 255, .15); font-size: 10px; }
+      .focus-time { color: rgba(255, 255, 255, .74); font-size: 11px; }
+      .focus-meeting h2 { position: relative; z-index: 1; margin: 24px 0 7px; font-size: 22px; letter-spacing: -.035em; }
+      .focus-meeting p { position: relative; z-index: 1; margin: 0; color: rgba(255, 255, 255, .78); font-size: 12px; }
+      .focus-bottom { position: relative; z-index: 1; display: flex; align-items: center; justify-content: space-between; margin-top: 22px; }
+      .attendees { display: flex; align-items: center; }
+      .attendee { width: 27px; height: 27px; display: grid; place-items: center; margin-right: -6px; border: 2px solid rgba(37, 99, 235, .55); border-radius: 50%; color: #0c4a6e; background: #bae6fd; font-size: 9px; font-weight: 800; }
+      .attendee:nth-child(2) { color: #713f12; background: #fde68a; }
+      .attendee:nth-child(3) { color: #064e3b; background: #a7f3d0; }
+      .attendee-count { margin-left: 12px; color: rgba(255, 255, 255, .72); font-size: 11px; }
+      .focus-meeting .light-button { height: 35px; padding: 0 14px; border: 0; border-radius: 9px; color: #1d4ed8; background: #fff; font-size: 12px; font-weight: 800; box-shadow: 0 5px 14px rgba(15, 23, 42, .14); }
+      .meeting-row { display: grid; grid-template-columns: 56px minmax(0, 1fr) auto; align-items: center; gap: 13px; min-height: 71px; padding: 11px 0; border-bottom: 1px solid rgba(148, 163, 184, .15); }
+      .meeting-row:last-child { border-bottom: 0; padding-bottom: 0; }
+      .date-tile { width: 49px; height: 49px; display: grid; place-items: center; align-content: center; gap: 2px; border-radius: 12px; color: #1d4ed8; background: #e9f3ff; }
+      .date-tile strong { font-size: 17px; line-height: 1; }
+      .date-tile span { font-size: 9px; font-weight: 700; }
+      .meeting-main { min-width: 0; }
+      .meeting-main strong { display: block; overflow: hidden; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+      .meeting-meta { display: flex; align-items: center; gap: 10px; margin-top: 7px; color: var(--muted); font-size: 10px; }
+      .meeting-meta .state { display: inline-flex; align-items: center; gap: 4px; }
+      .meeting-meta .state-dot { width: 5px; height: 5px; border-radius: 50%; background: #94a3b8; }
+      .meeting-meta .state-dot.live { background: var(--success); }
+      .meeting-meta .state-dot.pending { background: var(--warning); }
+      .meeting-row .row-action { color: var(--primary-deep); border: 0; background: transparent; font-size: 11px; font-weight: 700; }
+      .mini-stack { display: grid; gap: 13px; }
+      .quick-card { padding: 17px 18px; }
+      .quick-card .quick-icon { width: 31px; height: 31px; display: grid; place-items: center; margin-bottom: 11px; border-radius: 10px; color: var(--primary-deep); background: var(--primary-soft); }
+      .quick-card h3 { margin: 0; font-size: 13px; }
+      .quick-card p { margin: 7px 0 0; color: var(--muted); font-size: 11px; line-height: 1.55; }
+      .quick-card .quick-action, .upload-summary .quick-action { display: inline-flex; margin-top: 13px; padding: 0; color: var(--primary-deep); border: 0; background: transparent; font-size: 11px; font-weight: 700; }
+      .upload-summary { padding: 17px 18px; }
+      .upload-summary .upload-line { display: flex; align-items: center; gap: 10px; }
+      .upload-file-icon { width: 31px; height: 31px; display: grid; place-items: center; flex: 0 0 auto; border-radius: 10px; color: #047857; background: #dcfce7; }
+      .upload-file-main { min-width: 0; flex: 1; }
+      .upload-file-main strong { display: block; overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+      .upload-file-main span { display: block; margin-top: 4px; color: var(--muted); font-size: 10px; }
+      .success-label { color: #047857 !important; font-weight: 700; }
+      .progress-track { height: 5px; margin: 13px 0 0; overflow: hidden; border-radius: 99px; background: #e2e8f0; }
+      .progress-track i { display: block; width: 100%; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #34d399, #10b981); }
+      .state-strip { display: grid; grid-template-columns: repeat(3, 1fr); gap: 9px; margin-top: 18px; }
+      .state-chip { padding: 11px 10px; border: 1px solid var(--line-soft); border-radius: 11px; background: rgba(255, 255, 255, .4); }
+      .state-chip .state-label { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 10px; }
+      .state-chip .state-label i { width: 7px; height: 7px; border-radius: 50%; background: #cbd5e1; }
+      .state-chip.is-recording .state-label i { background: #ef4444; box-shadow: 0 0 0 3px rgba(239, 68, 68, .12); }
+      .state-chip.is-done .state-label i { background: #10b981; }
+      .state-chip strong { display: block; margin-top: 7px; font-size: 11px; }
+
+      .detail-heading { align-items: center; margin-bottom: 20px; }
+      .back-link { display: inline-flex; align-items: center; gap: 7px; padding: 0; margin-bottom: 11px; color: var(--muted); border: 0; background: transparent; font-size: 11px; }
+      .back-link:hover { color: var(--primary-deep); }
+      .detail-title-line { display: flex; align-items: center; gap: 10px; }
+      .detail-title-line h1 { font-size: 25px; }
+      .tag { display: inline-flex; align-items: center; gap: 5px; min-height: 25px; padding: 0 8px; border-radius: 99px; font-size: 10px; font-weight: 700; }
+      .tag-live { color: #047857; background: #d1fae5; }
+      .tag-ready { color: #1d4ed8; background: #dbeafe; }
+      .tag-warn { color: #a16207; background: #fef3c7; }
+      .detail-layout { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(286px, .7fr); gap: 18px; align-items: start; }
+      .recording-card { padding: 22px; }
+      .recording-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 18px; border-bottom: 1px solid rgba(148, 163, 184, .15); }
+      .recording-top h3 { margin: 0; font-size: 15px; }
+      .recording-top p { margin: 6px 0 0; color: var(--muted); font-size: 11px; }
+      .timer { color: var(--ink-2); font-size: 30px; letter-spacing: .04em; font-variant-numeric: tabular-nums; }
+      .timer.is-recording { color: #dc2626; }
+      .waveform { height: 108px; display: flex; align-items: center; gap: 4px; margin: 21px 0; padding: 17px 15px; overflow: hidden; border-radius: 13px; background: linear-gradient(180deg, #f6faff, #eef5ff); }
+      .waveform span { width: 5px; height: var(--h); border-radius: 99px; background: linear-gradient(180deg, #60a5fa, #2563eb); opacity: .75; transform-origin: center; }
+      .waveform.is-recording span { animation: pulse 1.1s ease-in-out infinite alternate; animation-delay: var(--d); }
+      @keyframes pulse { to { transform: scaleY(.46); opacity: .45; } }
+      .recording-controls { display: flex; align-items: center; justify-content: center; gap: 11px; }
+      .round-control { width: 43px; height: 43px; display: grid; place-items: center; border: 1px solid #d6e2ef; border-radius: 50%; color: var(--ink-2); background: rgba(255, 255, 255, .68); transition: .18s ease; }
+      .round-control:hover { color: var(--primary-deep); border-color: rgba(64, 158, 255, .4); background: #fff; }
+      .round-control.record { width: 51px; height: 51px; color: #fff; border: 0; background: linear-gradient(135deg, #ef4444, #dc2626); box-shadow: 0 8px 18px rgba(220, 38, 38, .23); }
+      .round-control.record.is-active { background: linear-gradient(135deg, #f97316, #ea580c); }
+      .recording-status { display: flex; justify-content: center; align-items: center; gap: 7px; margin-top: 13px; color: var(--muted); font-size: 11px; }
+      .recording-status .live-dot { width: 7px; height: 7px; border-radius: 50%; background: #94a3b8; }
+      .recording-status.is-active { color: #b91c1c; }
+      .recording-status.is-active .live-dot { background: #ef4444; box-shadow: 0 0 0 4px rgba(239, 68, 68, .12); animation: blink 1.2s ease-in-out infinite; }
+      @keyframes blink { 50% { opacity: .3; } }
+      .device-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 19px; padding: 13px 14px; border: 1px solid rgba(148, 163, 184, .18); border-radius: 11px; background: rgba(255, 255, 255, .46); }
+      .device-main { display: flex; align-items: center; gap: 10px; min-width: 0; }
+      .device-icon { width: 29px; height: 29px; display: grid; place-items: center; flex: 0 0 auto; border-radius: 8px; color: #1d4ed8; background: #e8f1ff; }
+      .device-text { min-width: 0; }
+      .device-text strong { display: block; font-size: 11px; }
+      .device-text span { display: block; margin-top: 3px; overflow: hidden; color: var(--muted); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+      .device-change { padding: 0; color: var(--primary-deep); border: 0; background: transparent; font-size: 10px; font-weight: 700; }
+      .detail-tabs { display: flex; gap: 3px; padding: 4px; margin-bottom: 15px; border-radius: 10px; background: rgba(226, 232, 240, .62); }
+      .detail-tab { height: 32px; flex: 1; border: 0; border-radius: 7px; color: var(--muted); background: transparent; font-size: 11px; font-weight: 700; }
+      .detail-tab.is-active { color: var(--primary-deep); background: rgba(255, 255, 255, .84); box-shadow: 0 2px 7px rgba(15, 42, 84, .08); }
+      .info-list { display: grid; gap: 12px; }
+      .info-item { display: flex; align-items: flex-start; gap: 10px; }
+      .info-item .info-icon { width: 28px; height: 28px; display: grid; place-items: center; flex: 0 0 auto; border-radius: 8px; color: var(--muted); background: #f1f5f9; }
+      .info-item strong { display: block; font-size: 11px; }
+      .info-item span { display: block; margin-top: 4px; color: var(--muted); font-size: 10px; line-height: 1.45; }
+      .side-note { margin-top: 15px; padding: 14px; border: 1px solid rgba(64, 158, 255, .15); border-radius: 11px; background: rgba(233, 243, 255, .56); }
+      .side-note strong { color: #1d4ed8; font-size: 11px; }
+      .side-note p { margin: 6px 0 0; color: #47617e; font-size: 10px; line-height: 1.55; }
+      .minutes-pane, .actions-pane, .transcript-pane { display: none; }
+      .minutes-pane.is-active, .actions-pane.is-active, .transcript-pane.is-active { display: block; }
+      .summary-card { padding: 19px; margin-bottom: 14px; }
+      .summary-card h3 { margin: 0; font-size: 14px; }
+      .summary-card p { margin: 12px 0 0; color: var(--ink-2); font-size: 12px; line-height: 1.75; }
+      .key-points { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 16px; }
+      .key-point { padding: 12px; border-radius: 10px; background: rgba(241, 245, 249, .72); }
+      .key-point span { display: block; color: var(--muted); font-size: 10px; }
+      .key-point strong { display: block; margin-top: 5px; font-size: 11px; line-height: 1.45; }
+      .action-list { display: grid; gap: 9px; }
+      .action-item { display: flex; align-items: flex-start; gap: 10px; padding: 13px 14px; border: 1px solid rgba(148, 163, 184, .16); border-radius: 11px; background: rgba(255, 255, 255, .45); }
+      .action-item input { width: 16px; height: 16px; margin-top: 1px; accent-color: var(--success); }
+      .action-item strong { display: block; font-size: 12px; line-height: 1.45; }
+      .action-meta { display: flex; gap: 9px; margin-top: 6px; color: var(--muted); font-size: 10px; }
+      .action-meta .owner { color: #1d4ed8; }
+      .action-item.is-done strong { color: var(--muted); text-decoration: line-through; }
+      .transcript-line { display: grid; grid-template-columns: 53px 88px 1fr; gap: 11px; padding: 13px 0; border-bottom: 1px solid rgba(148, 163, 184, .14); }
+      .transcript-line:last-child { border-bottom: 0; }
+      .transcript-time { color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+      .transcript-speaker { color: #1d4ed8; font-size: 11px; font-weight: 700; }
+      .transcript-copy { color: var(--ink-2); font-size: 11px; line-height: 1.6; }
+
+      .reminder-grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(280px, .72fr); gap: 18px; }
+      .reminder-list { display: grid; gap: 10px; }
+      .reminder-item { display: grid; grid-template-columns: 35px minmax(0, 1fr) auto; gap: 11px; align-items: center; padding: 14px; border: 1px solid rgba(148, 163, 184, .15); border-radius: 11px; background: rgba(255, 255, 255, .5); }
+      .reminder-icon { width: 33px; height: 33px; display: grid; place-items: center; border-radius: 9px; color: #a16207; background: #fef3c7; }
+      .reminder-item strong { display: block; font-size: 12px; }
+      .reminder-item span { display: block; margin-top: 5px; color: var(--muted); font-size: 10px; }
+      .reminder-time { color: #a16207 !important; font-weight: 700; }
+      .empty-card { padding: 43px 25px; text-align: center; }
+      .empty-illustration { width: 50px; height: 50px; display: grid; place-items: center; margin: 0 auto 13px; border-radius: 16px; color: var(--muted); background: #f1f5f9; }
+      .empty-card h3 { margin: 0; font-size: 13px; }
+      .empty-card p { margin: 8px auto 0; max-width: 250px; color: var(--muted); font-size: 11px; line-height: 1.6; }
+      .settings-grid { display: grid; grid-template-columns: 215px minmax(0, 1fr); gap: 17px; align-items: start; }
+      .settings-menu { padding: 8px; }
+      .settings-link { width: 100%; display: flex; align-items: center; gap: 9px; padding: 11px 10px; border: 0; border-radius: 8px; color: var(--muted); background: transparent; text-align: left; font-size: 11px; }
+      .settings-link:hover { background: rgba(233, 243, 255, .65); color: var(--primary-deep); }
+      .settings-link.is-active { color: var(--primary-deep); background: #e9f3ff; font-weight: 700; }
+      .settings-link svg { width: 15px; height: 15px; }
+      .settings-panel { padding: 21px; }
+      .settings-panel h3 { margin: 0; font-size: 15px; }
+      .settings-panel > p { margin: 7px 0 22px; color: var(--muted); font-size: 11px; }
+      .settings-section { padding: 18px 0; border-top: 1px solid rgba(148, 163, 184, .14); }
+      .settings-section:first-of-type { padding-top: 0; border-top: 0; }
+      .settings-section h4 { margin: 0 0 13px; font-size: 12px; }
+      .setting-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 45px; }
+      .setting-row + .setting-row { border-top: 1px solid rgba(148, 163, 184, .11); }
+      .setting-copy strong { display: block; font-size: 11px; }
+      .setting-copy span { display: block; margin-top: 4px; color: var(--muted); font-size: 10px; }
+      .switch { position: relative; width: 35px; height: 20px; flex: 0 0 auto; }
+      .switch input { position: absolute; opacity: 0; }
+      .switch span { position: absolute; inset: 0; border-radius: 99px; background: #cbd5e1; transition: .18s ease; }
+      .switch span::after { content: ''; position: absolute; width: 16px; height: 16px; top: 2px; left: 2px; border-radius: 50%; background: #fff; box-shadow: 0 1px 4px rgba(15, 23, 42, .2); transition: .18s ease; }
+      .switch input:checked + span { background: var(--primary); }
+      .switch input:checked + span::after { transform: translateX(15px); }
+      .server-state { display: flex; align-items: center; gap: 8px; padding: 11px 12px; margin-bottom: 15px; border: 1px solid rgba(16, 185, 129, .2); border-radius: 9px; color: #047857; background: #ecfdf5; font-size: 11px; }
+      .server-state .status-dot { width: 6px; height: 6px; }
+
+      .modal-backdrop { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 24px; background: rgba(15, 23, 42, .42); backdrop-filter: blur(7px); }
+      .modal { width: min(520px, 100%); max-height: calc(100vh - 48px); overflow: auto; padding: 23px; border: 1px solid rgba(255, 255, 255, .86); border-radius: 18px; background: rgba(255, 255, 255, .91); box-shadow: 0 24px 75px rgba(15, 23, 42, .22); }
+      .modal.modal-wide { width: min(630px, 100%); }
+      .modal-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 15px; margin-bottom: 20px; }
+      .modal-head h3 { margin: 0; font-size: 17px; }
+      .modal-head p { margin: 6px 0 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
+      .modal-close { width: 29px; height: 29px; display: grid; place-items: center; border: 0; border-radius: 8px; color: var(--muted); background: #f1f5f9; }
+      .modal-close:hover { color: var(--ink); background: #e2e8f0; }
+      .modal-footer { display: flex; justify-content: flex-end; gap: 9px; padding-top: 17px; margin-top: 18px; border-top: 1px solid var(--line-soft); }
+      .modal-footer .primary-button, .modal-footer .secondary-button { height: 37px; font-size: 11px; }
+      .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
+      .form-grid .field.full { grid-column: 1 / -1; }
+      .radio-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
+      .radio-card { display: flex; align-items: flex-start; gap: 8px; padding: 11px; border: 1px solid #d8e2ef; border-radius: 10px; background: rgba(255, 255, 255, .72); }
+      .radio-card input { margin-top: 2px; accent-color: var(--primary); }
+      .radio-card strong { display: block; font-size: 11px; }
+      .radio-card span { display: block; margin-top: 4px; color: var(--muted); font-size: 10px; line-height: 1.35; }
+      .device-options { display: grid; gap: 10px; }
+      .device-option { display: flex; align-items: center; gap: 11px; padding: 13px; border: 1px solid #d8e2ef; border-radius: 11px; background: #fff; }
+      .device-option:has(input:checked) { border-color: rgba(64, 158, 255, .58); background: #f4f9ff; box-shadow: 0 0 0 3px rgba(64, 158, 255, .1); }
+      .device-option input { accent-color: var(--primary); }
+      .device-option .device-symbol { width: 31px; height: 31px; display: grid; place-items: center; border-radius: 8px; color: #1d4ed8; background: #e9f3ff; }
+      .device-option strong { display: block; font-size: 11px; }
+      .device-option span { display: block; margin-top: 4px; color: var(--muted); font-size: 10px; }
+      .level-meter { display: flex; align-items: center; gap: 3px; margin-left: auto; }
+      .level-meter i { width: 3px; height: 16px; border-radius: 99px; background: #93c5fd; }
+      .level-meter i:nth-child(2), .level-meter i:nth-child(3) { height: 11px; }
+      .level-meter i:nth-child(4) { height: 7px; background: #cbd5e1; }
+      .dropzone { display: grid; place-items: center; min-height: 170px; padding: 23px; border: 1px dashed #98bce8; border-radius: 13px; color: var(--muted); background: linear-gradient(145deg, rgba(233, 243, 255, .56), rgba(255, 255, 255, .58)); text-align: center; transition: .18s ease; }
+      .dropzone:hover, .dropzone.is-dragging { border-color: var(--primary); background: #f3f8ff; }
+      .dropzone-icon { width: 42px; height: 42px; display: grid; place-items: center; margin-bottom: 10px; border-radius: 13px; color: var(--primary-deep); background: #e9f3ff; }
+      .dropzone strong { display: block; color: var(--ink-2); font-size: 12px; }
+      .dropzone span { display: block; margin-top: 5px; font-size: 10px; }
+      .upload-file-preview { display: flex; align-items: center; gap: 10px; margin-top: 12px; padding: 11px; border: 1px solid #d8e2ef; border-radius: 10px; background: #fff; }
+      .upload-file-preview strong { display: block; font-size: 11px; }
+      .upload-file-preview span { display: block; margin-top: 4px; color: var(--muted); font-size: 10px; }
+      .upload-error { display: flex; align-items: flex-start; gap: 8px; margin-top: 12px; padding: 10px 11px; border: 1px solid #fecaca; border-radius: 9px; color: #b91c1c; background: #fff1f2; font-size: 10px; line-height: 1.5; }
+      .toast { position: fixed; z-index: 80; right: 32px; bottom: 29px; display: flex; align-items: center; gap: 9px; max-width: 380px; padding: 12px 14px; border: 1px solid rgba(255, 255, 255, .8); border-radius: 11px; color: var(--ink-2); background: rgba(255, 255, 255, .93); box-shadow: 0 14px 35px rgba(15, 23, 42, .17); font-size: 11px; animation: toast-in .25s ease; }
+      .toast .toast-mark { width: 21px; height: 21px; display: grid; place-items: center; border-radius: 50%; color: #047857; background: #d1fae5; }
+      .toast.is-warn .toast-mark { color: #b45309; background: #fef3c7; }
+      @keyframes toast-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+
+      .connection-error-card { margin-top: 14px; padding: 12px; border: 1px solid rgba(239, 68, 68, .18); border-radius: 11px; background: rgba(255, 241, 242, .76); }
+      .connection-error-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+      .connection-error-head strong { color: #991b1b; font-size: 11px; }
+      .connection-error-card p { margin: 8px 0 0; color: #9f1239; font-size: 10px; line-height: 1.45; }
+      .error-chip-row { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 9px; }
+      .error-chip { padding: 4px 7px; border-radius: 99px; color: #b91c1c; border: 1px solid rgba(239, 68, 68, .2); background: #fff; font-size: 9px; }
+      .v02-card { padding: 18px; }
+      .v02-card h3 { margin: 0; font-size: 14px; }
+      .v02-card p { margin: 6px 0 0; color: var(--muted); font-size: 11px; line-height: 1.55; }
+      .flow-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-top: 15px; }
+      .flow-step { position: relative; min-height: 88px; padding: 10px 9px; border: 1px solid rgba(148, 163, 184, .16); border-radius: 10px; background: rgba(255,255,255,.54); }
+      .flow-step + .flow-step::before { content: '→'; position: absolute; left: -12px; top: 30px; color: #94a3b8; font-weight: 700; }
+      .flow-step b { display: block; color: var(--primary-deep); font-size: 10px; }
+      .flow-step strong { display: block; margin-top: 8px; font-size: 11px; }
+      .flow-step span { display: block; margin-top: 4px; color: var(--muted); font-size: 9px; line-height: 1.4; }
+      .cache-row { display: flex; align-items: center; gap: 13px; margin-top: 16px; }
+      .cache-meter { height: 8px; flex: 1; overflow: hidden; border-radius: 99px; background: #e2e8f0; }
+      .cache-meter i { display: block; width: 26%; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #60a5fa, #2563eb); }
+      .cache-amount { color: var(--ink-2); font-size: 11px; font-weight: 700; white-space: nowrap; }
+      .retention-note { margin-top: 9px; color: #475569; font-size: 10px; }
+      .series-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
+      .series-fields .field.full { grid-column: 1 / -1; }
+      .series-preview { padding: 11px 12px; margin-top: 11px; border: 1px solid rgba(64, 158, 255, .18); border-radius: 10px; background: #f4f9ff; }
+      .series-preview strong { display: block; color: #1d4ed8; font-size: 11px; }
+      .series-preview span { display: block; margin-top: 5px; color: #47617e; font-size: 10px; line-height: 1.45; }
+      .platform-note { padding: 9px 10px; margin: 10px 0; border-radius: 9px; color: #1e40af; background: #eff6ff; font-size: 10px; line-height: 1.45; }
+      .push-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-top: 15px; }
+      .push-item { padding: 11px; border: 1px solid rgba(148, 163, 184, .16); border-radius: 10px; background: rgba(255,255,255,.54); }
+      .push-item strong { display: block; font-size: 11px; }
+      .push-item span { display: block; margin-top: 5px; color: var(--muted); font-size: 10px; }
+      .push-item .push-failed { color: #b91c1c; font-weight: 700; }
+      .push-item button { margin-top: 8px; padding: 0; color: var(--primary-deep); border: 0; background: transparent; font-size: 10px; font-weight: 700; }
+      .speaker-edit { display: inline-flex; gap: 5px; align-items: center; margin-left: 5px; }
+      .speaker-edit input { width: 72px; height: 24px; padding: 0 6px; border: 1px solid #d8e2ef; border-radius: 6px; font-size: 10px; }
+      .speaker-edit button { padding: 0; color: var(--primary-deep); border: 0; background: transparent; font-size: 9px; }
+      .tray-menu { display: grid; gap: 7px; padding: 12px; border-radius: 11px; background: #f8fafc; }
+      .tray-menu-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; font-size: 11px; }
+      .tray-menu-item span { color: var(--muted); font-size: 10px; }
+      .about-grid { display: grid; grid-template-columns: 1.1fr .9fr; gap: 15px; }
+      .about-block { padding: 16px; border: 1px solid rgba(148, 163, 184, .16); border-radius: 12px; background: rgba(255,255,255,.52); }
+      .about-block h3 { margin: 0; font-size: 14px; }
+      .about-block p, .about-block li { color: var(--muted); font-size: 11px; line-height: 1.6; }
+      .about-block ul { padding-left: 18px; margin: 11px 0 0; }
+      .close-warning { padding: 12px; border: 1px solid rgba(245, 158, 11, .22); border-radius: 10px; color: #92400e; background: #fffbeb; font-size: 11px; line-height: 1.5; }
+      .connection-state-list { display: grid; gap: 7px; margin-top: 11px; }
+      .connection-state { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 10px; border-radius: 8px; background: #f8fafc; font-size: 10px; }
+      .connection-state em { color: #b91c1c; font-style: normal; font-weight: 700; }
+      .settings-subnote { margin-top: 10px; padding: 9px 10px; border-radius: 8px; color: #475569; background: #f8fafc; font-size: 10px; line-height: 1.45; }
+      .security-note { margin: -12px 0 18px; color: var(--muted); font-size: 10px; line-height: 1.5; }
+      .protocol-card { margin-bottom: 21px; padding: 18px 20px; }
+      .protocol-card .section-head { margin-bottom: 12px; }
+      .protocol-card .section-head p { margin: 5px 0 0; color: var(--muted); font-size: 11px; line-height: 1.45; }
+      .protocol-disclaimer { padding: 9px 11px; border: 1px solid rgba(64, 158, 255, .2); border-radius: 9px; color: #1d4ed8; background: #eff6ff; font-size: 10px; line-height: 1.45; }
+      .protocol-example { margin-top: 8px; padding: 8px 11px; border: 1px solid rgba(16, 185, 129, .22); border-radius: 9px; color: #047857; background: #ecfdf5; font-size: 10px; line-height: 1.45; }
+      .protocol-steps { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+      .protocol-step { min-height: 72px; padding: 10px; border: 1px solid rgba(148, 163, 184, .18); border-radius: 10px; background: rgba(255,255,255,.56); }
+      .protocol-step strong { display: block; font-size: 10px; }
+      .protocol-step span { display: block; margin-top: 5px; color: var(--muted); font-size: 9px; line-height: 1.4; }
+      .protocol-step.is-current { border-color: rgba(245, 158, 11, .38); background: #fffbeb; }
+      .protocol-step.is-done { border-color: rgba(16, 185, 129, .3); background: #ecfdf5; }
+      .protocol-meta { display: flex; flex-wrap: wrap; gap: 7px 14px; margin-top: 11px; color: var(--muted); font-size: 10px; }
+      .protocol-meta b { color: var(--ink-2); }
+      .protocol-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 12px; }
+      .protocol-actions button { height: 30px; padding: 0 10px; font-size: 10px; }
+      @media (max-width: 1200px) {
+        .protocol-steps { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      }
+
+      @media (max-width: 1200px) {
+        body { min-width: 980px; }
+        .workspace-screen { padding: 14px; }
+        .desktop-shell { width: calc(100vw - 28px); min-height: calc(100vh - 28px); }
+        .content { padding: 25px 24px 34px; }
+        .login-screen { padding: 24px; }
+        .login-layout { grid-template-columns: .95fr 1.05fr; }
+        .login-intro { padding: 42px; }
+        .login-panel { padding: 58px 52px 44px; }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app">
+      <section id="login-screen" class="screen login-screen">
+        <div class="login-layout">
+          <div class="login-intro">
+            <div>
+              <div class="brand-lockup">
+                <div class="brand-mark">M</div>
+                <div>
+                  <div class="brand-name">MeetingAI</div>
+                  <div class="brand-sub">OpenMeeting 前台工作台</div>
+                </div>
+              </div>
+              <div class="intro-copy">
+                <div class="eyebrow">Desktop workspace</div>
+                <h1>把每场会议，<br />留在你的工作流里。</h1>
+                <p>连接站内会议、原生录音与智能纪要。无论网络是否稳定，重要的讨论都能安全保存并在恢复后自动同步。</p>
+                <div class="intro-points">
+                  <div class="intro-point"><strong>01</strong><span>Mac 仅支持麦克风<br />Windows 支持系统声音</span></div>
+                  <div class="intro-point"><strong>02</strong><span>断网本地留存<br />恢复后自动同步</span></div>
+                  <div class="intro-point"><strong>03</strong><span>纪要行动项<br />会后及时跟进</span></div>
+                </div>
+              </div>
+            </div>
+            <div class="intro-foot">与现有 MeetingAI Web 后台使用同一套账号与服务器</div>
+          </div>
+          <div class="login-panel">
+            <h2>登录桌面客户端</h2>
+            <p class="helper">使用现有 Web 后台账号登录。原型不发起真实请求，首次使用先确认服务器地址。登录凭据的桌面端实现应进入系统钥匙串或 Windows Credential Manager。</p>
+            <form id="login-form">
+              <div class="field">
+                <label for="server-url">服务器地址 <span class="optional">可在设置中修改</span></label>
+                <div class="control-wrap has-prefix">
+                  <span class="input-prefix">⌁</span>
+                  <input id="server-url" type="url" value="http://192.168.1.20:8000" autocomplete="url" />
+                </div>
+                <div class="server-hint"><i class="dot"></i><span>内网示例：http://IP:端口，例如 http://192.168.1.20:8000</span></div>
+                <div class="connection-error-card"><div class="connection-error-head"><strong>连接错误态预览</strong><button class="text-button" type="button" data-action="show-connection-errors">查看处理</button></div><div class="error-chip-row"><span class="error-chip">连接失败</span><span class="error-chip">超时</span><span class="error-chip">证书问题</span><span class="error-chip">登录态过期</span><span class="error-chip">版本不兼容</span></div><p>失败时保留本地会议和上传队列，修复地址或登录后可继续同步。</p></div>
+              </div>
+              <div class="field">
+                <label for="login-username">账号</label>
+                <div class="control-wrap has-prefix">
+                  <span class="input-prefix">◎</span>
+                  <input id="login-username" type="text" placeholder="输入 Web 后台账号" autocomplete="username" />
+                </div>
+              </div>
+              <div class="field">
+                <label for="login-password">密码</label>
+                <div class="control-wrap has-prefix">
+                  <span class="input-prefix">⌑</span>
+                  <input id="login-password" type="password" placeholder="输入密码" autocomplete="current-password" />
+                </div>
+              </div>
+              <label class="checkline"><input id="remember-login" type="checkbox" checked /> <span>在此设备记住登录状态</span></label><p class="security-note">桌面端只保存系统凭据引用，不落明文 cookie。登录态失效会暂停上传队列，重新核对同一服务器和账号后恢复。</p>
+              <div id="login-error" class="form-error">服务器地址不能为空，请检查后重试。</div>
+              <button class="primary-button login-submit" type="submit">登录并进入会议工作台</button>
+            </form>
+            <div class="login-links"><span>桌面客户端原型 · v0.2</span><button class="text-button" type="button" data-action="show-server-help">服务器连接说明</button></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="workspace-screen" class="screen workspace-screen hidden">
+        <div class="desktop-shell">
+          <aside class="sidebar">
+            <div class="brand-lockup">
+              <div class="brand-mark">M</div>
+              <div><div class="brand-name">MeetingAI</div><div class="brand-sub">桌面会议工作台</div></div>
+            </div>
+            <div class="nav-label">工作台</div>
+            <nav class="nav-list" aria-label="主导航">
+              <button class="nav-item is-active" data-page="home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10.5V20h13v-9.5M9.5 20v-5h5v5"/></svg><span>我的会议</span></button>
+              <button class="nav-item" data-page="reminders"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg><span>待办提醒</span><em style="margin-left:auto; min-width:18px; padding:2px 5px; border-radius:99px; color:#fef3c7; background:rgba(245,158,11,.22); font-size:9px; font-style:normal; text-align:center;">3</em></button>
+              <button class="nav-item" data-page="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4Z"/><path d="m19.4 15 .1.1a2 2 0 0 1-2.8 2.8l-.1-.1a2 2 0 0 0-3.4 1.4V19a2 2 0 0 1-4 0v-.1a2 2 0 0 0-3.4-1.4l-.1.1A2 2 0 0 1 3 14.8l.1-.1a2 2 0 0 0-1.4-3.4H1.6a2 2 0 0 1 0-4h.1A2 2 0 0 0 3.1 4l-.1-.1a2 2 0 0 1 2.8-2.8l.1.1a2 2 0 0 0 3.4-1.4V.7a2 2 0 0 1 4 0v.1a2 2 0 0 0 3.4 1.4l.1-.1A2 2 0 0 1 19.6 5l-.1.1a2 2 0 0 0 1.4 3.4h.1a2 2 0 0 1 0 4h-.1a2 2 0 0 0-1.5 2.5Z" transform="translate(0 1.5) scale(.85)"/></svg><span>设置</span></button><button class="nav-item" data-page="about"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 10v6M12 7h.01"/></svg><span>关于客户端</span></button>
+            </nav>
+            <div class="sidebar-spacer"></div>
+            <div class="offline-signal"><div class="signal-top"><span class="status-dot"></span><span>本地缓存已开启</span></div><p>网络中断时，录音会保存在本机，连接恢复后自动上传。</p></div>
+            <div class="user-card"><div class="avatar">林</div><div class="user-info"><strong id="sidebar-user">林晓</strong><span id="sidebar-server">meeting.local</span></div><button class="icon-button" style="width:27px;height:27px;margin-left:auto;background:rgba(255,255,255,.07);border-color:rgba(255,255,255,.1);color:rgba(255,255,255,.6);" data-action="logout" title="退出登录">↗</button></div>
+          </aside>
+
+          <div class="main-area">
+            <header class="topbar">
+              <div class="topbar-title"><h2 id="topbar-title">我的会议</h2><span class="crumb">/ 前台会议管理</span></div>
+              <div class="topbar-actions"><button id="connection-pill" class="connection-pill" type="button" data-action="toggle-network"><span class="status-dot"></span><span>已连接</span></button><button class="icon-button" type="button" data-action="show-tray-menu" title="托盘菜单预览">⌄</button><button class="icon-button" type="button" data-action="close-window" title="关闭窗口">×</button><button class="icon-button" type="button" data-action="show-notice" title="通知"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg></button><div class="avatar">林</div></div>
+            </header>
+            <main class="content">
+              <section id="page-home" class="page">
+                <div class="page-heading"><div><h1>早上好，林晓</h1><p>今天有 2 场会议，先看看接下来要准备什么。</p></div><div class="heading-actions"><button class="secondary-button" type="button" data-action="open-upload"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5"/><path d="M4 15v4h16v-4"/></svg>上传录音</button><button class="primary-button" type="button" data-action="open-create"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 5v14M5 12h14"/></svg>新建会议</button></div></div>
+                <div id="sync-banner" class="sync-banner"><div class="sync-copy"><div class="sync-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 12a9 9 0 0 1 15.3-6.4M21 12a9 9 0 0 1-15.3 6.4"/><path d="M18 3v4h-4M6 21v-4h4"/></svg></div><div><strong>有 1 条录音等待同步</strong><span>「产品路线图评审」录音已保存在本机，网络恢复后将自动上传，当前不影响会议纪要。</span></div></div><button class="quiet-button" type="button" data-action="sync-now">立即重试</button></div>
+                <section class="glass-card protocol-card" aria-label="离线建会与分片恢复演示"><div class="section-head"><div><h3>同步队列演示</h3><p>先持久化本地会议和录音，再幂等建会、保存真实 meetingId，最后恢复分片。</p></div><span id="protocol-status" class="tag tag-warn">原型模拟</span></div><div class="protocol-disclaimer">原型不调用真实接口。当前后端已实现登录、建会和整文件上传，initUpload / uploadChunk / queryChunks / completeUpload / abortUpload 仍待开发。</div><div class="protocol-example">容量演示：490 MB + 490 MB 两段各自合规，累计约 980 MB。默认不因跨段合计超过 500 MB 而拒绝，主人确认的会议累计策略另行启用。</div><div class="protocol-steps"><div id="protocol-step-local" class="protocol-step is-done"><strong>① 本地草稿</strong><span>localMeetingId 已持久化，录音仍受保护</span></div><div id="protocol-step-meeting" class="protocol-step is-current"><strong>② 幂等建会</strong><span id="protocol-meeting-copy">等待网络后创建并保存真实 meetingId</span></div><div id="protocol-step-init" class="protocol-step"><strong>③ initUpload</strong><span>拿到 uploadId 和 4 MB 分片大小</span></div><div id="protocol-step-query" class="protocol-step"><strong>④ queryChunks</strong><span>只补传缺失或摘要不同的片段</span></div><div id="protocol-step-complete" class="protocol-step"><strong>⑤ completeUpload</strong><span>合并校验后只触发一次转写</span></div></div><div class="protocol-meta"><span>本地会议 <b>local_mtg_01J...</b></span><span>服务器会议 <b id="protocol-server-meeting">未映射</b></span><span>队列 <b id="protocol-queue-state">waiting_meeting</b></span><span>认证 <b id="protocol-auth-state">已登录 · token 在系统凭据库</b></span></div><div class="protocol-actions"><button class="secondary-button" type="button" data-action="demo-auth-expired">演示 401 暂停</button><button class="secondary-button" type="button" data-action="demo-create-failed">演示建会失败</button><button class="quiet-button" type="button" data-action="sync-now">网络恢复并重试</button></div></section>
+                <section class="glass-card v02-card" aria-label="断网流程与缓存"><div class="section-head"><div><h3>断网也能完成一场会议</h3><p>创建、录音、上传队列和恢复同步均可离线完成</p></div><span class="tag tag-warn">离线兜底</span></div><div class="flow-grid"><div class="flow-step"><b>01</b><strong>断网检测</strong><span>连接断开后进入本地模式</span></div><div class="flow-step"><b>02</b><strong>创建会议</strong><span>会议和系列字段先写入本机</span></div><div class="flow-step"><b>03</b><strong>开始录音</strong><span>Mac 仅麦克风，Windows 可含 WASAPI</span></div><div class="flow-step"><b>04</b><strong>上传队列</strong><span>音频加密缓存并等待重试</span></div><div class="flow-step"><b>05</b><strong>恢复同步</strong><span>补传成功后触发一次转写</span></div></div><div class="cache-row"><span class="cache-amount">本地缓存 128MB · 1 条待同步</span><div class="cache-meter" aria-label="缓存占用 26%，按本地磁盘策略管理"><i></i></div><button class="section-link" type="button" data-action="show-cache">管理缓存</button></div><div class="retention-note">上传成功后本地保留 7 天自动清理，可在设置中查看清理时间。</div></section>
+                <div class="stat-grid"><div class="stat-card"><span class="stat-label">本月会议</span><strong class="stat-number">18</strong><div class="stat-foot"><span class="trend-up">↑ 12%</span><span>较上月</span></div></div><div class="stat-card stat-live"><span class="stat-label">进行中的会议</span><strong class="stat-number">1</strong><div class="stat-foot"><span class="trend-up">正在录音</span></div></div><div class="stat-card stat-minutes"><span class="stat-label">已生成纪要</span><strong class="stat-number">14</strong><div class="stat-foot"><span>最近 7 天</span></div></div><div class="stat-card stat-pending"><span class="stat-label">待跟进行动项</span><strong class="stat-number">6</strong><div class="stat-foot"><span class="trend-warn">3 项临近截止</span></div></div></div>
+                <div class="home-grid">
+                  <div class="mini-stack">
+                    <section class="glass-card section-card"><div class="section-head"><div><h3>下一场会议</h3><p>会前 10 分钟提醒，服务端数据为准，本地调度兜底</p></div><span class="tag tag-ready">今天 14:00</span></div><div class="focus-meeting"><div class="focus-top"><span class="focus-badge">产品评审</span><span class="focus-time">还有 02:18:42</span></div><h2>Q3 产品路线图评审</h2><p>产品与研发 · 预计 60 分钟 · 会议室 A-302</p><div class="focus-bottom"><div class="attendees"><span class="attendee">林</span><span class="attendee">周</span><span class="attendee">陈</span><span class="attendee-count">+5 位参会人</span></div><button class="light-button" type="button" data-action="open-detail">查看会议</button></div></div></section>
+                    <section class="glass-card section-card"><div class="section-head"><div><h3>最近会议</h3><p>点击会议进入详情，查看录音、纪要和行动项</p></div><button class="section-link" type="button" data-action="show-all-meetings">查看全部</button></div><div class="meeting-row"><div class="date-tile"><strong>19</strong><span>12月</span></div><div class="meeting-main"><strong>产品路线图评审</strong><div class="meeting-meta"><span>昨天 16:30 · 52 分钟</span><span class="state"><i class="state-dot pending"></i>1 条待同步</span></div></div><button class="row-action" type="button" data-action="open-detail">查看详情</button></div><div class="meeting-row"><div class="date-tile"><strong>18</strong><span>12月</span></div><div class="meeting-main"><strong>研发周会 · Sprint 24</strong><div class="meeting-meta"><span>周四 10:00 · 48 分钟</span><span class="state"><i class="state-dot"></i>纪要已生成</span></div></div><button class="row-action" type="button" data-action="open-detail">查看详情</button></div><div class="meeting-row"><div class="date-tile"><strong>17</strong><span>12月</span></div><div class="meeting-main"><strong>用户访谈 · 新手引导</strong><div class="meeting-meta"><span>周三 15:20 · 36 分钟</span><span class="state"><i class="state-dot live"></i>录音已上传</span></div></div><button class="row-action" type="button" data-action="open-detail">查看详情</button></div></section>
+                  </div>
+                  <div class="mini-stack"><section class="glass-card quick-card"><div class="quick-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3v18M3 12h18"/></svg></div><h3>现场开始录音</h3><p>不需要提前创建会议，也可以直接录音，稍后再补充会议主题。</p><button class="quick-action" type="button" data-action="open-create">创建并开始 →</button></section><section class="glass-card upload-summary"><div class="section-head" style="margin-bottom:13px;"><div><h3>最近导入</h3><p>上传的本地文件</p></div><span class="tag tag-ready">已完成</span></div><div class="upload-line"><div class="upload-file-icon"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h5"/><path d="M9 14h6M9 17h6"/></svg></div><div class="upload-file-main"><strong>用户访谈-12月18日.m4a</strong><span class="success-label">已上传 · 36 分钟</span></div></div><div class="progress-track"><i></i></div><button class="quick-action" type="button" data-action="open-upload">导入另一段录音 →</button></section><section class="glass-card" style="padding:17px 18px;"><div class="section-head" style="margin-bottom:11px;"><div><h3>录音状态</h3><p>桌面客户端状态实时显示</p></div></div><div class="state-strip" style="margin-top:0;"><div class="state-chip is-recording"><div class="state-label"><i></i>录音</div><strong>可开始</strong></div><div class="state-chip is-done"><div class="state-label"><i></i>上传</div><strong>已完成</strong></div><div class="state-chip"><div class="state-label"><i></i>空状态</div><strong>暂无草稿</strong></div></div></section></div>
+                </div>
+              </section>
+
+              <section id="page-detail" class="page hidden">
+                <button class="back-link" type="button" data-action="back-home"><span>←</span>返回我的会议</button>
+                <div class="page-heading detail-heading"><div><div class="detail-title-line"><h1>Q3 产品路线图评审</h1><span class="tag tag-ready">系列：数据工程部周会</span><span id="detail-status-tag" class="tag tag-ready">待开始</span></div><p>今天 14:00 · 产品与研发 · 预计 60 分钟</p></div><div class="heading-actions"><button class="secondary-button" type="button" data-action="open-device"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3v18M3 12h18"/><circle cx="12" cy="12" r="8"/></svg>录音设备</button><button class="primary-button" type="button" data-action="open-upload"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5"/><path d="M4 15v4h16v-4"/></svg>上传录音</button></div></div>
+                <div class="detail-layout"><div><section class="glass-card recording-card"><div class="recording-top"><div><h3>现场录音</h3><p id="recording-subtitle">开始后会自动生成实时转写，断网时优先保存在本机。</p></div><div id="timer" class="timer">00:00:00</div></div><div id="waveform" class="waveform"></div><div class="recording-controls"><button class="round-control" type="button" data-action="pause-recording" title="暂停录音"><svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg></button><button id="record-button" class="round-control record" type="button" data-action="toggle-recording" title="开始录音"><svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="7"/></svg></button><button class="round-control" type="button" data-action="stop-recording" title="结束并保存"><svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg></button></div><div id="recording-status" class="recording-status"><span class="live-dot"></span><span>尚未开始录音</span></div><div class="device-row"><div class="device-main"><div class="device-icon"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3Z"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"/></svg></div><div class="device-text"><strong>录音输入</strong><span id="device-label">MacBook Pro 麦克风 · Mac 仅支持麦克风</span></div></div><button class="device-change" type="button" data-action="open-device">更换设备</button></div></section><div class="detail-tabs"><button class="detail-tab is-active" data-tab="overview" type="button">会议概览</button><button class="detail-tab" data-tab="minutes" type="button">会议纪要</button><button class="detail-tab" data-tab="actions" type="button">行动项 <span style="color:#b45309;">3</span></button><button class="detail-tab" data-tab="transcript" type="button">实时原文</button></div><section id="tab-overview" class="glass-card section-card overview-pane"><div class="section-head"><div><h3>会议准备</h3><p>开始前确认录音输入，会议内容只会保存到当前服务器。设备断开时自动重选可用输入。</p></div><span class="tag tag-ready">服务器已连接</span></div><div class="info-list"><div class="info-item"><div class="info-icon">①</div><div><strong>按平台选择录音输入</strong><span>Mac 仅支持麦克风。Windows 支持麦克风与系统声音，系统声音标注为 Windows / WASAPI loopback。</span></div></div><div class="info-item"><div class="info-icon">②</div><div><strong>网络中断也不会丢录音</strong><span>桌面端会把音频片段加密保存在本机，连接恢复后显示「待同步」并自动上传。</span></div></div><div class="info-item"><div class="info-icon">③</div><div><strong>结束后查看纪要</strong><span>转写完成后，纪要和行动项会出现在下方标签页，可直接跟进负责人和截止日期。</span></div></div></div></section><section id="tab-minutes" class="minutes-pane"><div class="glass-card summary-card"><div class="section-head"><div><h3>会议纪要 <button class="section-link" type="button" data-action="edit-minutes">编辑</button></h3><p>自动整理 · 最后更新于今天 15:02</p></div><span class="tag tag-ready">已生成</span></div><p id="minutes-copy">本次评审围绕 Q3 产品路线图展开。团队确认优先完成新手引导和离线录音能力，数据看板调整到 7 月第二周开始开发。研发需要在下周一前评估音频缓存对磁盘空间的影响，并给出清理策略。</p><div class="key-points"><div class="key-point"><span>决策</span><strong>Q3 优先交付新手引导与离线录音</strong></div><div class="key-point"><span>风险</span><strong>本地缓存需要增加空间管理策略</strong></div><div class="key-point"><span>下一步</span><strong>研发周一前完成容量评估</strong></div></div><div class="push-grid"><div class="push-item"><strong>飞书推送</strong><span class="push-failed" id="feishu-status">失败 · 连接超时</span><button type="button" data-action="retry-push" data-channel="飞书">重试推送</button></div><div class="push-item"><strong>企业微信推送</strong><span id="wecom-status">已推送 · 15:03</span><button type="button" data-action="retry-push" data-channel="企业微信">再次推送</button></div></div></div></section><section id="tab-actions" class="actions-pane"><div class="glass-card summary-card"><div class="section-head"><div><h3>行动项</h3><p>从会议纪要中提取的待跟进事项 · 勾选后回写站内状态</p></div><button class="section-link" type="button" data-action="show-reminders">打开待办提醒</button></div><div class="action-list"><label class="action-item"><input type="checkbox" data-action="toggle-action" /><div><strong>完成本地录音缓存容量评估并提交清理策略</strong><div class="action-meta"><span class="owner">负责人：陈默</span><span>截止：12 月 23 日</span></div></div></label><label class="action-item"><input type="checkbox" data-action="toggle-action" /><div><strong>补充新手引导首屏的空状态和错误提示</strong><div class="action-meta"><span class="owner">负责人：林晓</span><span>截止：12 月 24 日</span></div></div></label><label class="action-item is-done"><input type="checkbox" checked data-action="toggle-action" /><div><strong>确认 Q3 路线图评审范围</strong><div class="action-meta"><span class="owner">负责人：周楠</span><span>已完成</span></div></div></label></div></div></section><section id="tab-transcript" class="transcript-pane"><div class="glass-card summary-card"><div class="section-head"><div><h3>实时原文</h3><p>按发言人整理，录音开始后持续更新</p></div><span class="tag tag-warn">等待录音</span></div><div class="transcript-line"><span class="transcript-time">00:00:03</span><span class="transcript-speaker">林晓 <button class="section-link" type="button" data-action="rename-speaker" data-speaker="林晓">重命名</button></span><span class="transcript-copy">我们先确认一下今天评审的范围，重点看 Q3 的交付顺序。</span></div><div class="transcript-line"><span class="transcript-time">00:00:21</span><span class="transcript-speaker">周楠 <button class="section-link" type="button" data-action="rename-speaker" data-speaker="周楠">重命名</button></span><span class="transcript-copy">研发这边建议把离线录音提前，里面涉及本地缓存和同步策略。</span></div><div class="transcript-line"><span class="transcript-time">00:00:38</span><span class="transcript-speaker">陈默 <button class="section-link" type="button" data-action="rename-speaker" data-speaker="陈默">重命名</button></span><span class="transcript-copy">可以，我会在下周一前补一版磁盘空间评估。</span></div></div></section></div><aside class="mini-stack"><section class="glass-card section-card"><div class="section-head"><div><h3>会议详情</h3><p>创建于 12 月 20 日 09:12</p></div></div><div class="info-list"><div class="info-item"><div class="info-icon">⌁</div><div><strong>服务器</strong><span id="detail-server">http://192.168.1.20:8000</span></div></div><div class="info-item"><div class="info-icon">◷</div><div><strong>参会人</strong><span>林晓、周楠、陈默等 8 人</span></div></div><div class="info-item"><div class="info-icon">◫</div><div><strong>内容来源</strong><span>站内创建 · 现场录音</span></div></div></div></section><section class="side-note"><strong>桌面端提示</strong><p>录音结束后，音频会先上传至服务器，再生成实时原文和会议纪要。你可以随时关闭窗口，处理会在后台继续。</p></section></aside></div>
+              </section>
+
+              <section id="page-reminders" class="page hidden"><div class="page-heading"><div><h1>待办提醒</h1><p>会议纪要里的行动项都会汇总在这里，按截止日期提醒你。服务端数据为准，本地调度兜底。</p></div><div class="heading-actions"><button class="primary-button" type="button" data-action="create-reminder">添加提醒</button></div></div><div class="reminder-grid"><section class="glass-card section-card"><div class="section-head"><div><h3>本周待跟进</h3><p>共 6 项 · 3 项临近截止 · 待办逾期提醒由服务端数据为准，本地调度兜底</p></div><span class="tag tag-warn">需要关注</span></div><div class="reminder-list"><label class="reminder-item"><div class="reminder-icon">!</div><div><strong>完成本地录音缓存容量评估并提交清理策略</strong><span>Q3 产品路线图评审 · 负责人：陈默</span></div><span class="reminder-time">明天</span></label><label class="reminder-item"><div class="reminder-icon">!</div><div><strong>补充新手引导首屏的空状态和错误提示</strong><span>Q3 产品路线图评审 · 负责人：林晓</span></div><span class="reminder-time">周三</span></label><label class="reminder-item"><div class="reminder-icon" style="color:#2563eb;background:#dbeafe;">↻</div><div><strong>整理 Sprint 24 的遗留问题，带入周会</strong><span>研发周会 · Sprint 24 · 负责人：周楠</span></div><span style="color:var(--muted);font-size:10px;">周四</span></label></div></section><div class="mini-stack"><section class="glass-card empty-card"><div class="empty-illustration"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M7 4h10v17H7z"/><path d="M9.5 8h5M9.5 12h5M9.5 16h3"/></svg></div><h3>已完成的事项会在这里</h3><p>完成行动项后，它会自动归档，方便你回顾每场会议的执行情况。</p></section><section class="glass-card section-card"><div class="section-head"><div><h3>提醒设置</h3><p>默认在截止日前 1 天提醒</p></div><button class="section-link" type="button" data-page="settings">去设置</button></div><div class="setting-row"><div class="setting-copy"><strong>桌面通知</strong><span>在系统通知中心提醒</span></div><label class="switch"><input type="checkbox" checked /><span></span></label></div></section></div></div></section>
+
+              <section id="page-settings" class="page hidden"><div class="page-heading"><div><h1>设置</h1><p>管理服务器连接、录音设备和提醒偏好。</p></div><span class="tag tag-ready">本地配置</span></div><div class="settings-grid"><div class="glass-card settings-menu"><button class="settings-link is-active" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 6h16M4 12h16M4 18h16"/></svg>连接与账号</button><button class="settings-link" type="button" data-action="open-device"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3Z"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"/></svg>录音设备</button><button class="settings-link" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg>通知与提醒</button><button class="settings-link" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3v18M3 12h18"/></svg>关于客户端</button></div><section class="glass-card settings-panel"><h3>连接与账号</h3><p>桌面端沿用现有 Web 后台登录，不会创建独立账号。</p><div class="settings-section"><h4>服务器连接</h4><div class="server-state"><span class="status-dot"></span><strong>已连接</strong><span id="settings-server">http://192.168.1.20:8000</span></div><div class="field"><label for="settings-url">服务器地址</label><div class="control-wrap"><input id="settings-url" value="http://192.168.1.20:8000" /></div></div><button class="primary-button" type="button" data-action="save-server" style="height:37px;font-size:11px;">保存并测试连接</button></div><div class="settings-section"><h4>本地数据</h4><div class="setting-row"><div class="setting-copy"><strong>断网录音本地缓存</strong><span>网络中断时保留音频，恢复后自动同步</span></div><label class="switch"><input type="checkbox" checked /><span></span></label></div><div class="setting-row"><div class="setting-copy"><strong>关闭窗口后继续上传</strong><span>上传和转写任务在后台继续运行</span></div><label class="switch"><input type="checkbox" checked /><span></span></label></div></div><div class="settings-section"><h4>桌面行为</h4><div class="setting-row"><div class="setting-copy"><strong>关闭窗口后留在托盘</strong><span>关闭主窗口不退出客户端，上传和转写继续运行</span></div><label class="switch"><input id="close-to-tray" type="checkbox" checked /><span></span></label></div><div class="setting-row"><div class="setting-copy"><strong>开机启动</strong><span>登录系统后自动启动 MeetingAI</span></div><label class="switch"><input id="startup-toggle" type="checkbox" /><span></span></label></div><div class="setting-row"><div class="setting-copy"><strong>设备热插拔自动重选</strong><span>设备断开时优先选择同平台可用麦克风</span></div><label class="switch"><input type="checkbox" checked /><span></span></label></div><button class="secondary-button" type="button" data-action="show-tray-menu" style="height:33px;font-size:10px;margin-top:10px;">预览托盘菜单</button></div><div class="settings-section"><h4>缓存与上传</h4><div class="cache-row"><span class="cache-amount">128MB · 1 条待同步</span><div class="cache-meter"><i></i></div></div><div class="settings-subnote">上传成功后本地保留 7 天自动清理。单文件上限 500MB。同一会议可追加多段，累计上限策略待确认；默认不设固定总量。</div></div><div class="settings-section"><h4>连接错误处理</h4><div class="connection-state-list"><div class="connection-state"><span>连接失败 / 超时</span><em>保留队列并重试</em></div><div class="connection-state"><span>证书问题</span><em>提示检查 HTTPS</em></div><div class="connection-state"><span>登录态过期</span><em>引导重新登录</em></div><div class="connection-state"><span>版本不兼容</span><em>阻止上传并提示升级</em></div></div></div><div class="settings-section"><h4>当前账号</h4><div class="setting-row"><div class="setting-copy"><strong id="settings-user">林晓</strong><span>已使用现有 Web 后台账号登录</span></div><button class="secondary-button" type="button" data-action="logout" style="height:33px;font-size:10px;">退出登录</button></div></div></section></div></section>
+              <section id="page-about" class="page hidden"><div class="page-heading"><div><h1>关于客户端</h1><p>安装、权限和版本信息，便于内部分发与排障。</p></div><span class="tag tag-ready">v0.2.0</span></div><div class="about-grid"><section class="glass-card about-block"><h3>MeetingAI 桌面客户端</h3><p>当前原型版本 <strong>v0.2.0</strong> · 设计稿用于 PM 和主人审查。</p><ul><li>沿用现有 MeetingAI Web 后台账号与服务器</li><li>Mac 首版仅采集麦克风，Windows 支持麦克风与 Windows / WASAPI loopback</li><li>上传上限为单文件 500MB，同一会议可追加多段，累计上限策略待确认</li></ul></section><section class="glass-card about-block"><h3>内部安装说明</h3><ol><li>从内部制品库下载对应系统安装包</li><li>首次启动输入内网地址，例如 http://IP:端口</li><li>使用现有 Web 后台账号登录并完成权限授权</li></ol><p><strong>不对外发布。</strong>安装包、日志和缓存只通过内部渠道传递。</p></section><section class="glass-card about-block"><h3>权限引导</h3><p>首次录音前按系统提示允许麦克风权限。Windows 需要额外允许系统声音捕捉，Mac 首版不请求系统声音权限。</p><button class="primary-button" type="button" data-action="show-permission-guide" style="height:37px;font-size:11px;margin-top:10px;">重新查看权限引导</button></section><section class="glass-card about-block"><h3>支持与协议</h3><p>协议草案位于 <code>docs/desktop-client-upload-protocol.md</code>。遇到连接问题先检查服务器地址、证书和登录态，离线队列会保留。</p><button class="secondary-button" type="button" data-action="show-connection-errors" style="height:37px;font-size:11px;margin-top:10px;">查看连接错误态</button></section></div></section>
+            </main>
+          </div>
+        </div>
+      </section>
+
+      <div id="modal-root" class="hidden"></div>
+      <div id="toast" class="toast hidden"><span class="toast-mark">✓</span><span id="toast-copy">已保存</span></div>
+    </div>
+    <script>
+      const state = {
+        page: 'home',
+        tab: 'overview',
+        online: true,
+        recording: 'idle',
+        startedAt: 0,
+        elapsedBefore: 0,
+        timerId: null,
+        server: 'http://192.168.1.20:8000',
+        username: '林晓',
+      };
+
+      const $ = (selector, root = document) => root.querySelector(selector);
+      const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+      $('#waveform').innerHTML = Array.from({ length: 38 }, (_, index) => `<span style="--h:${18 + ((index * 17) % 66)}%;--d:${(index % 7) * 90}ms"></span>`).join('');
+
+      function showToast(message, tone = 'success') {
+        const toast = $('#toast');
+        $('#toast-copy').textContent = message;
+        toast.classList.toggle('is-warn', tone === 'warn');
+        toast.classList.remove('hidden');
+        clearTimeout(showToast.timeout);
+        showToast.timeout = setTimeout(() => toast.classList.add('hidden'), 3200);
+      }
+
+      function setPage(page) {
+        state.page = page;
+        $$('.page').forEach((section) => section.classList.toggle('hidden', section.id !== `page-${page}`));
+        $$('.nav-item').forEach((item) => item.classList.toggle('is-active', item.dataset.page === page));
+        const titles = { home: '我的会议', detail: '会议详情', reminders: '待办提醒', settings: '设置', about: '关于客户端' };
+        $('#topbar-title').textContent = titles[page] || '我的会议';
+        $('.content').scrollTop = 0;
+      }
+
+      function openModal(markup) {
+        const root = $('#modal-root');
+        root.innerHTML = `<div class="modal-backdrop" data-action="backdrop-close">${markup}</div>`;
+        root.classList.remove('hidden');
+        // 模态框内部交互需要继续冒泡到统一的 data-action 处理器。
+        const modal = $('.modal', root);
+        if (!modal) return;
+      }
+
+      function closeModal() {
+        $('#modal-root').classList.add('hidden');
+        $('#modal-root').innerHTML = '';
+      }
+
+      function updateNetwork() {
+        const pill = $('#connection-pill');
+        pill.classList.toggle('is-offline', !state.online);
+        pill.querySelector('span:last-child').textContent = state.online ? '已连接' : '已离线';
+        const banner = $('#sync-banner');
+        if (state.online) {
+          banner.classList.remove('hidden');
+          banner.querySelector('strong').textContent = '有 1 条录音等待同步';
+          banner.querySelector('span').textContent = '「产品路线图评审」录音已保存在本机，网络恢复后将自动上传，当前不影响会议纪要。';
+          banner.querySelector('button').textContent = '立即重试';
+        } else {
+          banner.classList.remove('hidden');
+          banner.querySelector('strong').textContent = '当前处于离线模式';
+          banner.querySelector('span').textContent = '新录音会保存在本机，连接恢复后会自动同步到服务器。';
+          banner.querySelector('button').textContent = '恢复连接';
+        }
+      }
+
+      function setProtocolState(queueState, message, currentStep = 'meeting', tone = 'warn') {
+        const steps = ['local', 'meeting', 'init', 'query', 'complete'];
+        const currentIndex = steps.indexOf(currentStep);
+        steps.forEach((step, index) => {
+          const element = $(`#protocol-step-${step}`);
+          if (!element) return;
+          element.classList.toggle('is-done', index < currentIndex || queueState === 'completed');
+          element.classList.toggle('is-current', index === currentIndex && queueState !== 'completed');
+        });
+        const status = $('#protocol-status');
+        if (status) {
+          status.textContent = queueState === 'completed' ? '已完成（演示）' : message;
+          status.className = `tag ${tone === 'success' ? 'tag-ready' : 'tag-warn'}`;
+        }
+        const queue = $('#protocol-queue-state');
+        if (queue) queue.textContent = queueState;
+        const detail = $('#protocol-meeting-copy');
+        if (detail && message) detail.textContent = message;
+      }
+
+      function resumeQueueDemo() {
+        state.online = true;
+        updateNetwork();
+        closeModal();
+        setProtocolState('querying_chunks', '正在使用同一 uploadId 查询已收分片', 'query');
+        showToast('网络已恢复，先 queryChunks，再补传缺失片段');
+        window.setTimeout(() => {
+          setProtocolState('completed', '已保存 meetingId 映射，完成校验后只触发一次转写', 'complete', 'success');
+          const serverMeeting = $('#protocol-server-meeting');
+          if (serverMeeting) serverMeeting.textContent = 'mtg_demo_1001';
+          showToast('演示恢复完成，原件继续保留 7 天');
+        }, 900);
+      }
+
+      function showReLoginModal() {
+        openModal(`<div class="modal"><div class="modal-head"><div><h3>登录态已过期（401）</h3><p>上传队列已暂停，原始录音和 uploadId 都保留在本机。</p></div><button class="modal-close" type="button" data-action="close-modal">×</button></div><div class="connection-state-list"><div class="connection-state"><span>服务器地址</span><em style="color:#334155;">${state.server}</em></div><div class="connection-state"><span>重新登录</span><em>同一账号</em></div><div class="connection-state"><span>恢复顺序</span><em>先 queryChunks，再续传</em></div></div><div class="settings-subnote">原型演示不会发送真实请求。正式桌面端将把 token 放入系统钥匙串或 Windows Credential Manager，不落明文 cookie，也没有虚构的刷新接口。</div><div class="modal-footer"><button class="secondary-button" type="button" data-action="close-modal">稍后登录</button><button class="primary-button" type="button" data-action="resume-after-login">重新登录并恢复</button></div></div>`);
+      }
+
+      function formatTime(totalSeconds) {
+        const hours = Math.floor(totalSeconds / 3600).toString().padStart(2, '0');
+        const minutes = Math.floor((totalSeconds % 3600) / 60).toString().padStart(2, '0');
+        const seconds = Math.floor(totalSeconds % 60).toString().padStart(2, '0');
+        return `${hours}:${minutes}:${seconds}`;
+      }
+
+      function currentElapsed() {
+        return state.elapsedBefore + (state.recording === 'recording' ? Math.floor((Date.now() - state.startedAt) / 1000) : 0);
+      }
+
+      function updateRecordingUI() {
+        const elapsed = currentElapsed();
+        $('#timer').textContent = formatTime(elapsed);
+        const active = state.recording === 'recording';
+        const paused = state.recording === 'paused';
+        const ended = state.recording === 'ended';
+        $('#timer').classList.toggle('is-recording', active);
+        $('#waveform').classList.toggle('is-recording', active);
+        $('#record-button').classList.toggle('is-active', active);
+        $('#record-button').title = active ? '录音中' : '开始录音';
+        $('#record-button').innerHTML = active ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>' : '<svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="7"/></svg>';
+        const status = $('#recording-status');
+        status.classList.toggle('is-active', active);
+        status.querySelector('span:last-child').textContent = active ? (state.online ? '正在录音 · 实时转写已开启' : '正在录音 · 本地保存，等待同步') : paused ? '已暂停录音' : ended ? '录音已结束 · 音频已保存' : '尚未开始录音';
+        $('#detail-status-tag').textContent = active ? '录音中' : ended ? '已结束' : paused ? '已暂停' : '待开始';
+        $('#detail-status-tag').className = `tag ${active ? 'tag-live' : ended ? 'tag-ready' : 'tag-warn'}`;
+        $('#recording-subtitle').textContent = active ? (state.online ? '正在采集音频并生成实时转写，结束后会生成会议纪要。' : '网络不可用，音频将加密保存在本机，恢复后自动上传。') : '开始后会自动生成实时转写，断网时优先保存在本机。';
+      }
+
+      function startRecording() {
+        if (state.recording === 'recording') return;
+        state.recording = 'recording';
+        state.startedAt = Date.now();
+        state.timerId = setInterval(updateRecordingUI, 1000);
+        updateRecordingUI();
+        showToast(state.online ? '已开始录音，实时转写已开启' : '已开始录音，当前将保存在本机', state.online ? 'success' : 'warn');
+      }
+
+      function pauseRecording() {
+        if (state.recording !== 'recording') {
+          showToast('当前没有正在进行的录音', 'warn');
+          return;
+        }
+        state.elapsedBefore = currentElapsed();
+        state.recording = 'paused';
+        clearInterval(state.timerId);
+        updateRecordingUI();
+        showToast('录音已暂停，可继续或结束保存');
+      }
+
+      function stopRecording() {
+        if (state.recording === 'idle' || state.recording === 'ended') {
+          showToast('当前没有可结束的录音', 'warn');
+          return;
+        }
+        state.elapsedBefore = currentElapsed();
+        state.recording = 'ended';
+        clearInterval(state.timerId);
+        updateRecordingUI();
+        showToast(state.online ? '录音已结束，正在生成会议纪要' : '录音已保存在本机，等待网络恢复后同步', state.online ? 'success' : 'warn');
+      }
+
+      function showTab(tab) {
+        state.tab = tab;
+        $$('.detail-tab').forEach((button) => button.classList.toggle('is-active', button.dataset.tab === tab));
+        ['overview', 'minutes', 'actions', 'transcript'].forEach((name) => {
+          const pane = $(`#tab-${name}`);
+          if (pane) pane.classList.toggle('is-active', name === tab);
+        });
+      }
+
+      function showCreateModal() {
+        openModal(`<div class="modal"><div class="modal-head"><div><h3>新建会议</h3><p>创建后可以立即开始现场录音，也可以稍后上传本地文件。</p></div><button class="modal-close" type="button" data-action="close-modal">×</button></div><div class="form-grid"><div class="field full"><label for="meeting-title">会议主题</label><div class="control-wrap"><input id="meeting-title" value="数据工程部周会" /></div></div><div class="field"><label for="meeting-series">会议系列</label><div class="control-wrap"><select id="meeting-series"><option selected>数据工程部周会</option><option>Q3 产品路线图评审</option><option>新建系列</option></select></div></div><div class="field"><label for="meeting-date">日期</label><div class="control-wrap"><input id="meeting-date" type="date" value="2026-12-20" /></div></div><div class="field"><label for="meeting-time">开始时间</label><div class="control-wrap"><input id="meeting-time" type="time" value="14:00" /></div></div><div class="field"><label for="meeting-description">会议说明 <span class="optional">可选</span></label><div class="control-wrap"><input id="meeting-description" value="同步数据平台进展与本周阻塞。" /></div></div><div class="field full"><div class="series-preview"><strong>自动带出上期未完成待办</strong><span>数据工程部周会 · 陈默：补充缓存容量评估（逾期 1 天）；周楠：确认 WASAPI 兼容性。</span></div></div><div class="field full"><label>创建后操作</label><div class="radio-grid"><label class="radio-card"><input type="radio" name="after-create" value="record" checked /><div><strong>立即开始录音</strong><span>打开录音设备选择并进入会议详情</span></div></label><label class="radio-card"><input type="radio" name="after-create" value="later" /><div><strong>先保存会议</strong><span>稍后从我的会议进入并开始</span></div></label></div></div></div><div class="modal-footer"><button class="secondary-button" type="button" data-action="close-modal">取消</button><button class="primary-button" type="button" data-action="create-meeting">创建会议</button></div></div>`);
+      }
+
+      function showDeviceModal() {
+        openModal(`<div class="modal"><div class="modal-head"><div><h3>选择录音设备</h3><p>设备热插拔时自动重选当前平台可用输入。</p></div><button class="modal-close" type="button" data-action="close-modal">×</button></div><div class="platform-note"><strong>Mac 仅支持麦克风</strong><br />系统声音选项已移除。Windows 才支持系统声音，并明确使用 Windows / WASAPI loopback。</div><div class="device-options"><label class="device-option"><input type="radio" name="mic-device" value="mac" checked /><div class="device-symbol">⌁</div><div><strong>MacBook Pro 麦克风 · Mac</strong><span>默认输入 · 2 声道 · 48 kHz · 仅麦克风</span></div><div class="level-meter"><i></i><i></i><i></i><i></i></div></label><label class="device-option"><input type="radio" name="mic-device" value="usb" /><div class="device-symbol">⌁</div><div><strong>USB Conference Microphone</strong><span>外接输入 · Mac / Windows · 2 声道 · 48 kHz</span></div><div class="level-meter"><i></i><i></i><i></i><i></i></div></label><div class="device-option"><div class="device-symbol">◫</div><div><strong>系统声音 · Windows / WASAPI loopback</strong><span>仅 Windows 可用，Mac 首版不显示勾选项</span></div><span class="tag tag-warn" style="margin-left:auto;">Windows</span></div></div><div class="settings-subnote">设备断开时会在录音前和录音中自动重选可用麦克风，并在状态栏提示结果。</div><div class="modal-footer"><button class="secondary-button" type="button" data-action="close-modal">取消</button><button class="primary-button" type="button" data-action="save-device">保存设备</button></div></div>`);
+      }
+
+      function showUploadModal() {
+        openModal(`<div class="modal modal-wide"><div class="modal-head"><div><h3>上传录音</h3><p>支持 WAV、MP3、M4A、MP4、WEBM、OGG、OPUS、FLAC、AAC、AMR、WMA。选择器只允许这些扩展名，客户端按扩展名归一化 contentType 后再上传；当前协议落地前沿用整文件接口。单文件不超过 500MB，同一会议可追加多段，累计上限策略待确认。</p></div><button class="modal-close" type="button" data-action="close-modal">×</button></div><div id="dropzone" class="dropzone"><div><div class="dropzone-icon" style="margin-left:auto;margin-right:auto;"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5"/><path d="M4 15v4h16v-4"/></svg></div><strong>拖入录音文件，或点击选择</strong><span>单文件最大 500MB · 同一会议可追加多段 · 4MB 分片上传</span></div><input id="file-input" type="file" accept=".wav,.mp3,.m4a,.webm,.ogg,.flac,.aac,.mp4,.amr,.opus,.wma,audio/wav,audio/mpeg,audio/mp4,audio/webm,audio/ogg,audio/flac,audio/aac,audio/amr,audio/x-ms-wma" hidden /></div><div class="upload-file-preview"><div class="upload-file-icon"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h5"/></svg></div><div><strong>上次导入：用户访谈-12月18日.m4a</strong><span class="success-label">已上传 · 36 分钟</span></div><button class="section-link" type="button">查看</button></div><div class="upload-error"><span>⚠</span><span>上一次「产品路线图评审-录音.m4a」同步中断，文件仍保存在本机。关闭网络代理后可以点击“重试同步”。</span></div><div class="modal-footer"><button class="secondary-button" type="button" data-action="close-modal">取消</button><button class="quiet-button" type="button" data-action="sync-now">重试同步</button><button class="primary-button" type="button" data-action="select-upload">选择文件</button></div></div>`);
+        const dropzone = $('#dropzone');
+        const input = $('#file-input');
+        dropzone.addEventListener('click', () => input.click());
+        const allowedMime = { '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.mp4': 'audio/mp4', '.webm': 'audio/webm', '.ogg': 'audio/ogg', '.opus': 'audio/ogg', '.flac': 'audio/flac', '.aac': 'audio/aac', '.amr': 'audio/amr', '.wma': 'audio/x-ms-wma' };
+        const mimeAliases = { 'audio/x-m4a': 'audio/mp4', 'audio/x-wav': 'audio/wav', 'audio/wave': 'audio/wav', 'audio/x-flac': 'audio/flac' };
+        const inspectFile = (file) => {
+          if (!file) return;
+          const ext = `.${file.name.split('.').pop()?.toLowerCase() || ''}`;
+          const expectedMime = allowedMime[ext];
+          const browserMime = mimeAliases[(file.type || '').toLowerCase()] || (file.type || '').toLowerCase();
+          const browserMimeCompatible = !browserMime || browserMime === 'application/octet-stream' || browserMime === expectedMime || (ext === '.mp4' && browserMime === 'video/mp4') || (ext === '.webm' && browserMime === 'video/webm');
+          if (!expectedMime) { showToast('格式不支持，请选择 WAV、MP3、M4A、MP4、WEBM、OGG、OPUS、FLAC、AAC、AMR 或 WMA', 'warn'); return; }
+          if (file.size === 0) { showToast('文件为空，无法加入上传队列', 'warn'); return; }
+          if (file.size > 500 * 1024 * 1024) { showToast('单文件超过 500MB，已拒绝选择；同一会议仍可追加其他合规文件', 'warn'); return; }
+          if (!browserMimeCompatible) { showToast(`contentType ${browserMime} 与 ${ext} 不匹配，已拒绝选择`, 'warn'); return; }
+          showToast(`已选择 ${file.name} · ${expectedMime}，点击上传开始处理`);
+        };
+        input.addEventListener('change', () => inspectFile(input.files?.[0]));
+        ['dragenter', 'dragover'].forEach((eventName) => dropzone.addEventListener(eventName, (event) => { event.preventDefault(); dropzone.classList.add('is-dragging'); }));
+        ['dragleave', 'drop'].forEach((eventName) => dropzone.addEventListener(eventName, (event) => { event.preventDefault(); dropzone.classList.remove('is-dragging'); }));
+        dropzone.addEventListener('drop', (event) => inspectFile(event.dataTransfer.files?.[0]));
+      }
+
+      function showConnectionErrors() {
+        openModal(`<div class="modal modal-wide"><div class="modal-head"><div><h3>连接错误态与恢复</h3><p>所有失败都保留本地会议和上传队列，处理完成后可继续同步。</p></div><button class="modal-close" type="button" data-action="close-modal">×</button></div><div class="connection-state-list"><div class="connection-state"><span>连接失败</span><em>检查 http://IP:端口 后重试</em></div><div class="connection-state"><span>请求超时</span><em>退避重试，不阻塞录音</em></div><div class="connection-state"><span>证书问题</span><em>提示检查 HTTPS 证书链</em></div><div class="connection-state"><span>登录态过期</span><em>暂停上传并引导重新登录</em></div><div class="connection-state"><span>版本不兼容</span><em>阻止上传并提示升级客户端或服务端</em></div></div><div class="modal-footer"><button class="secondary-button" type="button" data-action="close-modal">稍后处理</button><button class="primary-button" type="button" data-action="retry-connection">重试连接</button></div></div>`);
+      }
+
+      function showTrayMenu() {
+        openModal(`<div class="modal"><div class="modal-head"><div><h3>托盘菜单</h3><p>关闭主窗口后，客户端继续在系统托盘运行。</p></div><button class="modal-close" type="button" data-action="close-modal">×</button></div><div class="tray-menu"><div class="tray-menu-item"><strong>打开 MeetingAI</strong><span>显示主窗口</span></div><div class="tray-menu-item"><strong>开始录音</strong><span>创建会议并录音</span></div><div class="tray-menu-item"><strong>暂停 / 继续上传</strong><span>当前队列 1 条</span></div><div class="tray-menu-item"><strong>退出客户端</strong><span>停止后台任务并退出</span></div></div><div class="modal-footer"><button class="primary-button" type="button" data-action="close-modal">知道了</button></div></div>`);
+      }
+
+      function showCloseWindowModal() {
+        if (state.recording === 'recording') {
+          openModal(`<div class="modal"><div class="modal-head"><div><h3>录音正在进行</h3><p>关闭窗口不会结束录音。请选择继续在托盘录音，或返回会议。</p></div><button class="modal-close" type="button" data-action="close-modal">×</button></div><div class="close-warning"><strong>录音中关闭窗口提示</strong><br />当前录音会继续保存在本机，网络恢复后自动加入上传队列。</div><div class="modal-footer"><button class="secondary-button" type="button" data-action="close-modal">返回会议</button><button class="primary-button" type="button" data-action="close-to-tray">关闭到托盘</button></div></div>`);
+        } else {
+          showToast('窗口已关闭到托盘，后台任务仍会继续');
+        }
+      }
+
+      function showCacheDetails() {
+        openModal(`<div class="modal"><div class="modal-head"><div><h3>本地缓存</h3><p>断网时创建的会议和音频会先保存在本机。</p></div><button class="modal-close" type="button" data-action="close-modal">×</button></div><div class="cache-row"><span class="cache-amount">128MB · 1 条待同步</span><div class="cache-meter"><i></i></div></div><p class="retention-note">上传成功后本地保留 7 天自动清理。当前有 1 条录音等待同步。失败或未完成数据会继续受保护。</p><div class="modal-footer"><button class="quiet-button" type="button" data-action="sync-now">立即恢复同步</button><button class="primary-button" type="button" data-action="close-modal">完成</button></div></div>`);
+      }
+
+      function showPermissionGuide() {
+        openModal(`<div class="modal"><div class="modal-head"><div><h3>权限引导</h3><p>首次录音前完成一次授权即可。</p></div><button class="modal-close" type="button" data-action="close-modal">×</button></div><div class="info-list"><div class="info-item"><div class="info-icon">1</div><div><strong>Mac</strong><span>系统设置 → 隐私与安全性 → 麦克风 → 允许 MeetingAI。Mac 首版不请求系统声音权限。</span></div></div><div class="info-item"><div class="info-icon">2</div><div><strong>Windows</strong><span>设置 → 隐私和安全性 → 麦克风，并允许系统声音捕捉（Windows / WASAPI loopback）。</span></div></div></div><div class="modal-footer"><button class="primary-button" type="button" data-action="close-modal">完成</button></div></div>`);
+      }
+
+      function showServerHelp() {
+        showToast('服务器地址示例：http://IP:端口（如 http://192.168.1.20:8000）或 https://meeting.local', 'warn');
+      }
+
+      function handleLogin(event) {
+        event.preventDefault();
+        const server = $('#server-url').value.trim();
+        const error = $('#login-error');
+        if (!server || !/^https?:\/\//i.test(server)) {
+          error.textContent = '请输入以 http:// 或 https:// 开头的服务器地址。';
+          error.classList.add('is-visible');
+          $('#server-url').focus();
+          return;
+        }
+        error.classList.remove('is-visible');
+        state.server = server.replace(/\/$/, '');
+        state.username = $('#login-username').value.trim() || '林晓';
+        $('#sidebar-user').textContent = state.username;
+        $('#settings-user').textContent = state.username;
+        const serverLabel = state.server.replace(/^https?:\/\//, '');
+        $('#sidebar-server').textContent = serverLabel;
+        $('#detail-server').textContent = state.server;
+        $('#settings-server').textContent = state.server;
+        $('#settings-url').value = state.server;
+        $('#login-screen').classList.add('hidden');
+        $('#workspace-screen').classList.remove('hidden');
+        setPage('home');
+        const authState = $('#protocol-auth-state');
+        if (authState) authState.textContent = '已登录（原型） · token 在系统凭据库';
+        showToast('原型登录成功，未发送真实请求');
+      }
+
+      function toggleNetwork() {
+        state.online = !state.online;
+        updateNetwork();
+        showToast(state.online ? '网络已恢复，开始同步本地录音' : '已切换为离线模式，录音会保存在本机', state.online ? 'success' : 'warn');
+      }
+
+      function handleAction(action, target) {
+        if (action === 'open-create') showCreateModal();
+        if (action === 'open-upload') showUploadModal();
+        if (action === 'open-device') showDeviceModal();
+        if (action === 'close-modal' || action === 'backdrop-close') closeModal();
+        if (action === 'open-detail') { closeModal(); setPage('detail'); }
+        if (action === 'back-home') setPage('home');
+        if (action === 'toggle-network') toggleNetwork();
+        if (action === 'sync-now') resumeQueueDemo();
+        if (action === 'demo-auth-expired') { const authState = $('#protocol-auth-state'); if (authState) authState.textContent = '已暂停 · 401，等待同一账号重新登录'; setProtocolState('auth_paused', '401 已暂停队列，等待同一账号重新登录', 'meeting'); showReLoginModal(); }
+        if (action === 'demo-create-failed') { setProtocolState('meeting_create_retry', '建会失败，录音保留并等待重试', 'meeting'); showToast('建会失败，未删除本地录音，稍后可用同一幂等键重试', 'warn'); }
+        if (action === 'resume-after-login') { const authState = $('#protocol-auth-state'); if (authState) authState.textContent = '已登录（原型） · token 在系统凭据库'; closeModal(); setProtocolState('waiting_meeting', '已重新登录，先用同一幂等键确认 meetingId', 'meeting'); resumeQueueDemo(); }
+        if (action === 'show-server-help') showServerHelp();
+        if (action === 'show-connection-errors') showConnectionErrors();
+        if (action === 'show-tray-menu') showTrayMenu();
+        if (action === 'close-window') showCloseWindowModal();
+        if (action === 'close-to-tray') { closeModal(); showToast('已关闭到托盘，录音和上传继续运行'); }
+        if (action === 'show-cache') showCacheDetails();
+        if (action === 'show-permission-guide') showPermissionGuide();
+        if (action === 'retry-connection') { state.online = true; updateNetwork(); closeModal(); showToast('连接已恢复，开始同步上传队列'); }
+        if (action === 'retry-push') { const channel = target?.dataset.channel || '目标渠道'; const status = channel === '飞书' ? $('#feishu-status') : $('#wecom-status'); if (status) { status.textContent = '已推送 · 刚刚'; status.classList.remove('push-failed'); } showToast(`${channel}推送已重试`); }
+        if (action === 'edit-minutes') { const copy = $('#minutes-copy'); if (copy) { const next = window.prompt('编辑会议纪要', copy.textContent); if (next?.trim()) { copy.textContent = next.trim(); showToast('会议纪要已保存'); } } }
+        if (action === 'rename-speaker') { const oldName = target?.dataset.speaker || ''; const next = window.prompt('重命名发言人', oldName); if (next?.trim()) { target.childNodes[0].textContent = `${next.trim()} `; target.dataset.speaker = next.trim(); showToast('发言人名称已保存'); } }
+        if (action === 'toggle-action') { const checkbox = target?.querySelector('input'); if (checkbox) { target.classList.toggle('is-done', checkbox.checked); showToast(checkbox.checked ? '行动项已勾选，站内状态已回写' : '行动项已取消勾选，站内状态已更新'); } }
+        if (action === 'show-notice') showToast('你有 3 条待办提醒，最近一项截止于明天', 'warn');
+        if (action === 'logout') { $('#workspace-screen').classList.add('hidden'); $('#login-screen').classList.remove('hidden'); showToast('已退出桌面客户端'); }
+        if (action === 'toggle-recording') { if (state.recording === 'recording') pauseRecording(); else startRecording(); }
+        if (action === 'pause-recording') pauseRecording();
+        if (action === 'stop-recording') stopRecording();
+        if (action === 'create-meeting') { closeModal(); setPage('detail'); showToast('会议已创建，正在打开录音设备'); setTimeout(showDeviceModal, 250); }
+        if (action === 'save-device') { const selected = $('input[name="mic-device"]:checked'); const platform = selected?.value === 'usb' ? 'USB Conference Microphone' : 'MacBook Pro 麦克风'; $('#device-label').textContent = `${platform} · Mac 仅支持麦克风；Windows 可选 Windows / WASAPI loopback`; closeModal(); showToast('录音设备已保存'); }
+        if (action === 'select-upload') { $('#file-input')?.click(); }
+        if (action === 'show-all-meetings') showToast('原型中展示最近 3 场会议');
+        if (action === 'show-reminders') setPage('reminders');
+        if (action === 'create-reminder') showToast('可在这里添加一条手动提醒');
+        if (action === 'save-server') { const url = $('#settings-url').value.trim(); if (/^https?:\/\//i.test(url)) { state.server = url.replace(/\/$/, ''); $('#settings-server').textContent = state.server; $('#detail-server').textContent = state.server; $('#sidebar-server').textContent = state.server.replace(/^https?:\/\//, ''); showToast('服务器地址已保存，连接测试通过'); } else showToast('服务器地址格式不正确', 'warn'); }
+      }
+
+      $$('.action-item input[type=checkbox]').forEach((checkbox) => checkbox.addEventListener('change', () => { const row = checkbox.closest('.action-item'); row?.classList.toggle('is-done', checkbox.checked); showToast(checkbox.checked ? '行动项已勾选，站内状态已回写' : '行动项已取消勾选，站内状态已更新'); }));
+
+      $('#login-form').addEventListener('submit', handleLogin);
+      document.addEventListener('click', (event) => {
+        const nav = event.target.closest('[data-page]');
+        if (nav) { setPage(nav.dataset.page); return; }
+        const tab = event.target.closest('[data-tab]');
+        if (tab) { showTab(tab.dataset.tab); return; }
+        const actionEl = event.target.closest('[data-action]');
+        if (actionEl) handleAction(actionEl.dataset.action, actionEl);
+      });
+      updateNetwork();
+      updateRecordingUI();
+    </script>
+  </body>
+</html>
