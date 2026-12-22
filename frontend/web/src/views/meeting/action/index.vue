@@ -137,9 +137,11 @@
     <!-- 待办列表 -->
     <el-table
       v-loading="loading"
-      :data="actionList"
+      :data="tableRows"
       border
       stripe
+      :span-method="spanMethod"
+      :row-class-name="rowClassName"
       @selection-change="handleSelectionChange"
     >
       <el-table-column
@@ -152,7 +154,37 @@
         prop="actionId"
         width="75"
         align="center"
-      />
+      >
+        <template #default="{ row }">
+          <div
+            v-if="row.isGroupHeader"
+            class="group-header"
+          >
+            <el-button
+              link
+              type="primary"
+              @click="goMeetingMinutes(row.meetingId)"
+            >
+              {{ row.groupTitle }}
+            </el-button>
+            <el-tag
+              size="small"
+              type="info"
+              effect="plain"
+            >
+              共 {{ row.groupCount }} 项
+            </el-tag>
+            <el-tag
+              size="small"
+              type="success"
+              effect="plain"
+            >
+              已完成 {{ row.groupDone }}
+            </el-tag>
+          </div>
+          <span v-else>{{ row.actionId }}</span>
+        </template>
+      </el-table-column>
       <el-table-column
         label="待办事项"
         min-width="230"
@@ -173,21 +205,6 @@
               {{ row.taskDetail }}
             </span>
           </div>
-        </template>
-      </el-table-column>
-      <el-table-column
-        label="所属会议"
-        width="170"
-        show-overflow-tooltip
-      >
-        <template #default="{ row }">
-          <el-button
-            link
-            type="primary"
-            @click="goMeetingMinutes(row.meetingId)"
-          >
-            {{ row.meetingTitle || `会议 #${row.meetingId}` }}
-          </el-button>
         </template>
       </el-table-column>
       <el-table-column
@@ -242,33 +259,9 @@
         </template>
       </el-table-column>
       <el-table-column
-        label="飞书任务 GUID"
-        width="165"
-        align="center"
-        show-overflow-tooltip
-      >
-        <template #default="{ row }">
-          <el-tag
-            v-if="row.feishuTaskGuid"
-            type="success"
-            size="small"
-            effect="plain"
-          >
-            {{ row.feishuTaskGuid }}
-          </el-tag>
-          <span
-            v-else
-            class="text-muted"
-          >
-            未同步
-          </span>
-        </template>
-      </el-table-column>
-      <el-table-column
         label="操作"
-        width="255"
+        width="190"
         align="center"
-        fixed="right"
       >
         <template #default="{ row }">
           <el-button
@@ -280,16 +273,6 @@
             @click="markDone(row as ActionItem)"
           >
             完成
-          </el-button>
-          <el-button
-            v-hasPermi="['meeting:feishu:push']"
-            link
-            type="primary"
-            icon="Promotion"
-            :loading="syncingId === row.actionId"
-            @click="handleSyncFeishu(row as ActionItem)"
-          >
-            {{ row.feishuTaskGuid ? '重推飞书' : '同步飞书' }}
           </el-button>
           <el-button
             v-hasPermi="['meeting:action:edit']"
@@ -313,13 +296,21 @@
       </el-table-column>
     </el-table>
 
-    <pagination
-      v-show="total > 0"
-      v-model:page="queryParams.pageNum"
-      v-model:limit="queryParams.pageSize"
-      :total="total"
-      @pagination="getList"
-    />
+    <div
+      v-show="meetingGroups.length > 0"
+      class="group-pagination"
+    >
+      <span class="group-pagination__summary">
+        共 {{ meetingGroups.length }} 个会议 · {{ total }} 条待办
+      </span>
+      <el-pagination
+        v-model:current-page="groupPage"
+        :page-size="GROUPS_PER_PAGE"
+        :total="meetingGroups.length"
+        layout="prev, pager, next"
+        background
+      />
+    </div>
 
     <!-- 新增 / 编辑待办弹窗 -->
     <el-dialog
@@ -471,7 +462,7 @@
 </template>
 
 <script setup lang="ts" name="MeetingAction">
-import { onMounted, reactive, ref, useTemplateRef } from 'vue'
+import { computed, onMounted, reactive, ref, useTemplateRef } from 'vue'
 import { useRouter } from 'vue-router'
 import type { FormInstance, FormRules } from 'element-plus'
 import modal from '@/plugins/modal'
@@ -480,7 +471,6 @@ import {
   delMeetingAction,
   listMeetingActions,
   listMeetings,
-  syncActionToFeishu,
   updateMeetingAction,
   type ActionForm,
   type ActionItem,
@@ -499,16 +489,19 @@ const submitting = ref(false)
 const showSearch = ref(true)
 const dialogOpen = ref(false)
 const dialogTitle = ref('新增待办')
-const syncingId = ref<number | null>(null)
 const total = ref(0)
 const actionList = ref<ActionItem[]>([])
 const meetingOptions = ref<MeetingItem[]>([])
 const selectedIds = ref<number[]>([])
 const multiple = ref(true)
+const groupPage = ref(1)
 
-const queryParams = reactive<ActionQuery & { pageNum: number; pageSize: number }>({
-  pageNum: 1,
-  pageSize: 10,
+// 一次性拉取全部待办后按会议归集，避免同一会议的待办被分页拆散
+const FETCH_PAGE_SIZE = 200
+// 分页以「会议」为单位，保证每个会议的待办完整展示
+const GROUPS_PER_PAGE = 10
+
+const queryParams = reactive<ActionQuery>({
   taskTitle: undefined,
   assigneeName: undefined,
   priority: '',
@@ -567,16 +560,107 @@ function statusTagType(status: ActionStatus): 'warning' | 'primary' | 'success' 
   return map[status] ?? 'warning'
 }
 
+type ActionTableRow = ActionItem & {
+  isGroupHeader?: boolean
+  groupTitle?: string
+  groupCount?: number
+  groupDone?: number
+}
+
+// 表格列数：选择 + ID + 待办事项 + 负责人 + 优先级 + 截止日期 + 状态 + 操作
+const TABLE_COLUMN_COUNT = 8
+
+interface ActionGroup {
+  meetingId: number
+  title: string
+  items: ActionItem[]
+}
+
+// 按会议归集：同一个会议的全部待办放进同一组
+const meetingGroups = computed<ActionGroup[]>(() => {
+  const groups = new Map<number, ActionGroup>()
+  for (const item of actionList.value) {
+    const existing = groups.get(item.meetingId)
+    if (existing) {
+      existing.items.push(item)
+      continue
+    }
+    groups.set(item.meetingId, {
+      meetingId: item.meetingId,
+      title: item.meetingTitle || `会议 #${item.meetingId}`,
+      items: [item],
+    })
+  }
+  return [...groups.values()]
+})
+
+// 当前页展示的会议分组
+const pagedGroups = computed<ActionGroup[]>(() => {
+  const start = (groupPage.value - 1) * GROUPS_PER_PAGE
+  return meetingGroups.value.slice(start, start + GROUPS_PER_PAGE)
+})
+
+// 表格数据：每个会议先插入一行组标题，再跟该会议的全部待办
+const tableRows = computed<ActionTableRow[]>(() => {
+  const rows: ActionTableRow[] = []
+  for (const group of pagedGroups.value) {
+    rows.push({
+      actionId: 0,
+      meetingId: group.meetingId,
+      taskTitle: '',
+      priority: '2',
+      status: '0',
+      isGroupHeader: true,
+      groupTitle: group.title,
+      groupCount: group.items.length,
+      groupDone: group.items.filter((item) => item.status === '2').length,
+    })
+    rows.push(...group.items)
+  }
+  return rows
+})
+
+function spanMethod({ row, columnIndex }: { row: ActionTableRow; columnIndex: number }) {
+  if (!row.isGroupHeader) {
+    return { rowspan: 1, colspan: 1 }
+  }
+  // 组标题行：隐藏选择列，其余列合并成一格显示会议信息
+  if (columnIndex === 0) {
+    return { rowspan: 0, colspan: 0 }
+  }
+  return columnIndex === 1
+    ? { rowspan: 1, colspan: TABLE_COLUMN_COUNT - 1 }
+    : { rowspan: 0, colspan: 0 }
+}
+
+function rowClassName({ row }: { row: ActionTableRow }) {
+  return row.isGroupHeader ? 'meeting-group-row' : ''
+}
+
 async function getList() {
   loading.value = true
   try {
-    const res = await listMeetingActions({
-      ...queryParams,
-      priority: queryParams.priority || undefined,
-      status: queryParams.status || undefined,
-    })
-    actionList.value = res.rows ?? []
-    total.value = res.total ?? 0
+    // 分页拉取全量待办，保证按会议归集时不会漏掉跨页的记录
+    const rows: ActionItem[] = []
+    let pageNum = 1
+    let totalCount = 0
+    for (;;) {
+      const res = await listMeetingActions({
+        ...queryParams,
+        pageNum,
+        pageSize: FETCH_PAGE_SIZE,
+        priority: queryParams.priority || undefined,
+        status: queryParams.status || undefined,
+      })
+      const pageRows = res.rows ?? []
+      rows.push(...pageRows)
+      totalCount = res.total ?? rows.length
+      if (pageRows.length === 0 || rows.length >= totalCount) break
+      pageNum += 1
+    }
+    actionList.value = rows
+    total.value = totalCount
+    groupPage.value = 1
   } finally {
     loading.value = false
   }
@@ -592,7 +676,7 @@ async function loadMeetingOptions() {
 }
 
 function handleQuery() {
-  queryParams.pageNum = 1
+  groupPage.value = 1
   getList()
 }
 
@@ -669,17 +753,6 @@ async function markDone(row: ActionItem) {
   getList()
 }
 
-async function handleSyncFeishu(row: ActionItem) {
-  syncingId.value = row.actionId
-  try {
-    const res = await syncActionToFeishu(row.actionId)
-    row.feishuTaskGuid = res.data?.feishuTaskGuid || row.feishuTaskGuid
-    modal.msgSuccess(`同步飞书任务成功：${row.feishuTaskGuid}`)
-  } finally {
-    syncingId.value = null
-  }
-}
-
 function handleDelete(row?: ActionItem) {
   const ids = row ? [row.actionId] : selectedIds.value
   if (ids.length === 0) return
@@ -737,8 +810,29 @@ onMounted(() => {
   }
 }
 
-.text-muted {
-  font-size: 12px;
-  color: #94a3b8;
+.group-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+
+  &__summary {
+    font-size: 13px;
+    color: #64748b;
+  }
+}
+
+.group-header {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  text-align: left;
+}
+
+:deep(.meeting-group-row) {
+  td {
+    background-color: #f1f5f9 !important;
+  }
 }
 </style>
