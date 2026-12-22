@@ -49,7 +49,7 @@ const isMac = appState.platform === 'darwin'
       <section class="glass-card about-block">
         <h3>支持与协议</h3>
         <p>协议位于 <code>docs/desktop-client-upload-protocol.md</code>。遇到连接问题先检查服务器地址、证书和登录态，离线队列会保留。</p>
-        <p>登录凭据只写入系统凭据库（macOS Keychain / Windows 凭据管理器），不落明文 cookie 或 localStorage。</p>
+        <p>登录凭据由 Electron safeStorage 加密存储：macOS 密钥材料在 Keychain、Windows 走 DPAPI，密文落 userData，不落明文 cookie 或 localStorage。</p>
       </section>
     </div>
   </section>

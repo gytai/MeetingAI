@@ -546,7 +546,7 @@
           </div>
           <div class="login-panel">
             <h2>登录桌面客户端</h2>
-            <p class="helper">使用现有 Web 后台账号登录。原型不发起真实请求，首次使用先确认服务器地址。登录凭据的桌面端实现应进入系统钥匙串或 Windows Credential Manager。</p>
+            <p class="helper">使用现有 Web 后台账号登录。原型不发起真实请求，首次使用先确认服务器地址。登录凭据由 Electron safeStorage 加密进入系统凭据库（macOS 密钥材料在 Keychain、Windows 走 DPAPI），不落明文 cookie。</p>
             <form id="login-form">
               <div class="field">
                 <label for="server-url">服务器地址 <span class="optional">可在设置中修改</span></label>
@@ -739,7 +739,7 @@
       }
 
       function showReLoginModal() {
-        openModal(`<div class="modal"><div class="modal-head"><div><h3>登录态已过期（401）</h3><p>上传队列已暂停，原始录音和 uploadId 都保留在本机。</p></div><button class="modal-close" type="button" data-action="close-modal">×</button></div><div class="connection-state-list"><div class="connection-state"><span>服务器地址</span><em style="color:#334155;">${state.server}</em></div><div class="connection-state"><span>重新登录</span><em>同一账号</em></div><div class="connection-state"><span>恢复顺序</span><em>先 queryChunks，再续传</em></div></div><div class="settings-subnote">原型演示不会发送真实请求。正式桌面端将把 token 放入系统钥匙串或 Windows Credential Manager，不落明文 cookie，也没有虚构的刷新接口。</div><div class="modal-footer"><button class="secondary-button" type="button" data-action="close-modal">稍后登录</button><button class="primary-button" type="button" data-action="resume-after-login">重新登录并恢复</button></div></div>`);
+        openModal(`<div class="modal"><div class="modal-head"><div><h3>登录态已过期（401）</h3><p>上传队列已暂停，原始录音和 uploadId 都保留在本机。</p></div><button class="modal-close" type="button" data-action="close-modal">×</button></div><div class="connection-state-list"><div class="connection-state"><span>服务器地址</span><em style="color:#334155;">${state.server}</em></div><div class="connection-state"><span>重新登录</span><em>同一账号</em></div><div class="connection-state"><span>恢复顺序</span><em>先 queryChunks，再续传</em></div></div><div class="settings-subnote">原型演示不会发送真实请求。正式桌面端将把 token 用 safeStorage 加密放入系统凭据库，不落明文 cookie，也没有虚构的刷新接口。</div><div class="modal-footer"><button class="secondary-button" type="button" data-action="close-modal">稍后登录</button><button class="primary-button" type="button" data-action="resume-after-login">重新登录并恢复</button></div></div>`);
       }
 
       function formatTime(totalSeconds) {

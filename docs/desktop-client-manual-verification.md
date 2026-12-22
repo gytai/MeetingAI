@@ -67,7 +67,7 @@
 - 单文件上限 500MB；同一会议可追加多段，**不设单会议累计上限**。
 - Mac 首版仅麦克风，不请求系统声音权限；Windows 系统声音需外部采集助手，未配置时为 Mock。
 - 本地原件上传成功后保留 7 天自动清理；失败、未完成、取消未确认的数据不清理。
-- 登录凭据形态：使用 Electron `safeStorage`（macOS 密钥材料在 Keychain、Windows 走 DPAPI），密文落在 `userData/credentials.json`，**不是钥匙串凭据条目**；协议字面要求「存 macOS Keychain / Windows Credential Manager 条目」，当前实现与之有差异，是否改用原生钥匙串条目待主人决策（评估见交付说明）。
+- 登录凭据形态（已定口径）：使用 Electron `safeStorage`（macOS 密钥材料在 Keychain、Windows 走 DPAPI），密文落在 `userData/credentials.json`，不是钥匙串凭据条目；协议与文档措辞已同步为「系统凭据库加密」，保留 safeStorage 实现。
 
 
 ## 4. M4 会议前台功能验证（纪要 / 发言人 / 行动项 / 提醒 / 推送 / 系列）

@@ -60,7 +60,7 @@
    }
    ```
 
-3. 后续请求带 `Authorization: Bearer <JWT>`。`frontend/web/src/utils/request.ts` 目前由 `getToken()` 读取 `Admin-Token`，再拼成该请求头。这个 cookie 细节属于 Web 前端实现，桌面端原型不得落明文 cookie。桌面端应把 token 按“服务器地址 + 账号”作为键保存到 macOS Keychain 或 Windows Credential Manager，内存中只保留当前会话所需的值。
+3. 后续请求带 `Authorization: Bearer <JWT>`。`frontend/web/src/utils/request.ts` 目前由 `getToken()` 读取 `Admin-Token`，再拼成该请求头。这个 cookie 细节属于 Web 前端实现，桌面端原型不得落明文 cookie。桌面端应把 token 按“服务器地址 + 账号”作为键，用 Electron safeStorage 加密后保存到系统凭据库（macOS 密钥材料在 Keychain、Windows 走 DPAPI），密文落 `userData`，不落明文 cookie/localStorage，内存中只保留当前会话所需的值（主人已拍板：保留 safeStorage，不改用原生钥匙串条目）。
 4. 需要用户资料时调用 `GET baseURL + '/getInfo'`，响应由 `request.ts` 返回服务端封装的顶层字段，包含 `user`、`roles`、`permissions` 等。它只用于确认当前账号和权限，不能替代登录 token。
 
 ### 2.2 服务端会话行为和续期
@@ -309,7 +309,7 @@ X-Request-Id: <uuid>
 
 ### 6.1 本地持久化
 
-离线新建会议时先生成随机 `localMeetingId`，立即写入受保护的本地数据库或加密文件。每段录音再生成 `localRecordingId`，持久化 `localMeetingId`、安全本地路径、文件名、扩展名、规范 `contentType`、字节数、文件 SHA-256、录音状态和最近错误。token 只进系统钥匙串或 Windows Credential Manager，不写入录音 JSON、日志或明文 cookie。
+离线新建会议时先生成随机 `localMeetingId`，立即写入受保护的本地数据库或加密文件。每段录音再生成 `localRecordingId`，持久化 `localMeetingId`、安全本地路径、文件名、扩展名、规范 `contentType`、字节数、文件 SHA-256、录音状态和最近错误。token 只进 safeStorage 加密的系统凭据库（密文落 `userData`），不写入录音 JSON、日志或明文 cookie。
 
 原型状态可以这样展示：
 
@@ -394,6 +394,6 @@ uploading
 2. 服务端建会幂等键已按账号隔离存储（`mt_meeting_idempotency`），**过期时间仍未定义**：当前映射长期保留，绑定会议被删除后同键重试返回 `IDEMPOTENCY_KEY_BOUND_TO_DELETED_MEETING`。是否引入过期时间、跨服务器隔离是否只靠客户端本地维度，仍待确认。
 3. 五个分片接口的路由、数据库模型和转写唯一触发已实现；**临时文件清理任务与分片并发上限仍未实现**（过期会话与孤儿分片目前不自动清理）。
 4. `contentType` 与扩展名交叉校验已在 `initUpload` 落地；**实际音频解码探测与浏览器 `video/*` MIME 归一化仍由客户端负责**。
-5. 桌面端系统钥匙串/Windows 凭据存储的实现、退出登录时的清理范围和多服务器账号选择。
+5. 桌面端 safeStorage 系统凭据库加密存储（已定口径，不改用原生钥匙串条目）、退出登录时的清理范围和多服务器账号选择。
 6. 整文件接口继续作为兼容路径。它已实现单文件 500 MB 校验，但不提供上述五个分片接口的断点语义。
 7. **会议归属口径（主人已拍板）**：整文件接口与分片接口统一为**仅会议创建者或主持人可写**，越权返回 `MEETING_ACCESS_DENIED`。实现：`module_meeting/service/meeting_access.py` 的 `assert_meeting_writable` 为唯一口径，`upload_service` 与 `recording_service.upload_recordings_services` 共用；`POST /meeting/{meetingId}/recordings/upload` 与 `POST /meeting/recordings/import`（自建会议，天然满足）均已收紧，鉴权头与响应形状不变。
