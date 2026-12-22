@@ -84,9 +84,11 @@ describe('uploadRecording', () => {
           meetingId: 100,
           chunkSize: CHUNK,
           totalChunks: 2,
-          // 服务端已有 seq 0 且摘要一致，只缺 seq 1
-          receivedChunks: [{ seq: 0, size: CHUNK, sha256: DIGESTS[0] }],
+          receivedChunks: [],
         }),
+      // 协议 6.2：断点恢复以显式 queryChunks 结果为准；服务端已有 seq 0 且摘要一致，只缺 seq 1
+      queryChunks: async () =>
+        ok({ uploadId: 'upl_1', status: 'uploading', receivedChunks: [{ seq: 0, size: CHUNK, sha256: DIGESTS[0] }] }),
       uploadChunk: async (_id, seq) => {
         uploaded.push(seq)
         return ok({ uploadId: 'upl_1', chunk: { seq, size: CHUNKS[seq].length, sha256: DIGESTS[seq] } })
@@ -224,7 +226,8 @@ describe('uploadRecording', () => {
     const outcome = await uploadRecording(makeJob(), { transport, store, reader })
     expect(outcome.state).toBe('completed')
     expect(completeCalls).toBe(2)
-    expect(uploaded).toEqual([0, 1, 1])
+    // 显式 queryChunks 起步即只缺 seq 1；complete 失败回 query 后仍只补 seq 1
+    expect(uploaded).toEqual([1, 1])
   })
 
   it('分片摘要不符时重读本地分片重传一次', async () => {

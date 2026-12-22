@@ -3,6 +3,8 @@
  */
 
 import { BrowserWindow, app, ipcMain } from 'electron'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 import { fetchCaptcha, resolveCaptchaServer } from './captcha'
 import { cacheStatus, runCleanup } from './cleanupJob'
@@ -71,13 +73,24 @@ export function applyAutoLaunch(enabled: boolean): void {
   app.setLoginItemSettings({ openAtLogin: enabled })
 }
 
-/** 只允许本地渲染页发起 IPC。 */
+/** 渲染页根地址：开发态为 devServer；生产态为 asar 内 renderer 目录（本应用自己的 file:// 页）。 */
+function trustedPageRoot(): string {
+  const devServer = process.env.ELECTRON_RENDERER_URL
+  if (devServer) return devServer
+  return pathToFileURL(join(__dirname, '../renderer')).href
+}
+
+/** 受控资源目录：userData（含录音缓存 recordings/、本地存储与配置）；其余 file:// 一律拒绝。 */
+function trustedResourceRoots(): string[] {
+  return [pathToFileURL(app.getPath('userData')).href]
+}
+
+/** 只允许本应用渲染页与受控资源目录发起 IPC，任意其他 file:// 页面拒绝。 */
 function isTrustedSender(event: Electron.IpcMainInvokeEvent): boolean {
   const url = event.senderFrame?.url || event.sender.getURL() || ''
   if (!url) return false
-  const devServer = process.env.ELECTRON_RENDERER_URL
-  if (devServer) return url.startsWith(devServer)
-  return url.startsWith('file://')
+  if (url.startsWith(trustedPageRoot())) return true
+  return trustedResourceRoots().some((root) => url.startsWith(root))
 }
 
 /**
@@ -162,7 +175,16 @@ export function registerIpc(): void {
     const settings = getSettings()
     const online = Boolean(settings.server.baseUrl)
     const fallback = (): { ok: true; data: { local: true; localMeetingId: string } } => {
-      addLocalMeeting(createLocalMeeting(input.title, input.description ?? '', input.seriesKey ?? '', localMeetingId))
+      // 计划开始时间随草稿持久化，恢复同步建会时带回，避免离线建会丢失会前提醒
+      addLocalMeeting(
+        createLocalMeeting(
+          input.title,
+          input.description ?? '',
+          input.seriesKey ?? '',
+          localMeetingId,
+          input.plannedStartTime ?? null,
+        ),
+      )
       return { ok: true, data: { local: true, localMeetingId } }
     }
 

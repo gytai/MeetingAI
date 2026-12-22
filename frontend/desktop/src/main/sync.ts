@@ -61,6 +61,8 @@ async function syncOne(meeting: LocalMeeting): Promise<void> {
     title: meeting.title,
     description: meeting.description,
     seriesKey: meeting.seriesKey,
+    // 离线草稿持久化的计划开始时间随同步建会带回，保证会前 10 分钟提醒可达
+    plannedStartTime: meeting.plannedStartTime ?? null,
     idempotencyKey: meeting.localMeetingId,
   })
   if (!created.ok) {

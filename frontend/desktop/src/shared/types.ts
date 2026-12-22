@@ -219,6 +219,8 @@ export interface LocalMeeting {
   description: string
   seriesKey: string
   createdAt: string
+  /** 计划开始时间（ISO）；离线草稿持久化并在恢复同步建会时带回，供会前 10 分钟提醒 */
+  plannedStartTime?: string | null
   /** 同步状态，见协议第 7 节 */
   syncState: 'local_draft' | 'waiting_meeting' | 'meeting_create_retry' | 'mapping_saved'
   lastError: string

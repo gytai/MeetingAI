@@ -93,13 +93,16 @@ async function submit(): Promise<void> {
 
       <div class="field">
         <label for="meeting-planned">计划开始时间 <span class="optional">用于会前 10 分钟提醒</span></label>
-        <input
-          id="meeting-planned"
-          v-model="plannedStartTime"
-          class="el-input__inner"
-          type="datetime-local"
-          style="width: 100%; height: 32px"
-        />
+        <div style="display: flex; gap: 8px; align-items: center">
+          <input
+            id="meeting-planned"
+            v-model="plannedStartTime"
+            class="el-input__inner"
+            type="datetime-local"
+            style="flex: 1; height: 32px"
+          />
+          <el-button size="small" :disabled="!plannedStartTime" @click="plannedStartTime = ''">清空</el-button>
+        </div>
       </div>
 
       <div class="field">

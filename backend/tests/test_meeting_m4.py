@@ -71,6 +71,23 @@ async def test_planned_start_time_persisted_on_create_and_edit(db: AsyncSession)
 
 
 @pytest.mark.asyncio
+async def test_planned_start_time_can_be_cleared_on_edit(db: AsyncSession) -> None:
+    created = await MeetingService.add_meeting_services(
+        db,
+        MeetingModel(title='可清空计划时间会议', planned_start_time=TimezoneUtil.utc_now()),
+    )
+    meeting_id = created['meetingId']
+
+    # 编辑时显式传 null：计划开始时间被清空（置 NULL），不再触发会前提醒
+    await MeetingService.edit_meeting_services(
+        db,
+        MeetingModel(meeting_id=meeting_id, planned_start_time=None),
+    )
+    stored = await MeetingDao.get_meeting_by_id(db, meeting_id)
+    assert stored.planned_start_time is None
+
+
+@pytest.mark.asyncio
 async def test_series_pending_excludes_current_meeting(db: AsyncSession) -> None:
     first = await MeetingDao.add_meeting_dao(db, {'title': '周会 1', 'series_key': '周会', 'del_flag': '0', 'create_by': 'alice'})
     await db.commit()

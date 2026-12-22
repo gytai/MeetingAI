@@ -9,6 +9,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 
 import { feishuStatus, wecomStatus, type ChannelStatus, type PushChannels, type PushReceipt } from '@shared/push'
 import type { MinutesItem, MinutesResult } from '@shared/types'
+import { appState } from '../state'
 
 const props = defineProps<{ meetingId: number }>()
 
@@ -25,6 +26,12 @@ const pushError = ref('')
 const channels = ref<PushChannels | null>(null)
 const canEditMinutes = ref(true)
 
+/** 会话权限里是否有纪要编辑权（管理员通配 *:*:* 同样放行）；无权限时编辑按钮事前置灰。 */
+const hasMinutesEditPermission = computed(() => {
+  const permissions = appState.session?.permissions ?? []
+  return permissions.includes('*:*:*') || permissions.includes('meeting:minutes:edit')
+})
+
 const latest = computed<MinutesItem | null>(() => result.value?.latest ?? null)
 const versions = computed(() => result.value?.versions ?? [])
 
@@ -34,7 +41,9 @@ const wecom = computed<ChannelStatus>(() =>
   wecomStatus(latest.value, receipt.value?.channelResults ?? null, channels.value),
 )
 
-const canEdit = computed(() => Boolean(latest.value?.minutesId) && canEditMinutes.value)
+const canEdit = computed(
+  () => Boolean(latest.value?.minutesId) && hasMinutesEditPermission.value && canEditMinutes.value,
+)
 
 async function load(): Promise<void> {
   loading.value = true

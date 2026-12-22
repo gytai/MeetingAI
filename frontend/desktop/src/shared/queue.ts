@@ -20,6 +20,7 @@ const BACKOFF_MAX_MS = 5 * 60 * 1000
  * @param description 会议说明
  * @param seriesKey 会议系列键
  * @param localMeetingId 指定幂等键；不传时生成新键
+ * @param plannedStartTime 计划开始时间（ISO）；随草稿持久化，恢复同步时带回
  * @returns 本地草稿
  */
 export function createLocalMeeting(
@@ -27,6 +28,7 @@ export function createLocalMeeting(
   description = '',
   seriesKey = '',
   localMeetingId?: string,
+  plannedStartTime?: string | null,
 ): LocalMeeting {
   return {
     localMeetingId: localMeetingId || newLocalMeetingId(),
@@ -34,6 +36,7 @@ export function createLocalMeeting(
     title: title.trim(),
     description: description.trim(),
     seriesKey: seriesKey.trim(),
+    plannedStartTime: plannedStartTime ?? null,
     createdAt: new Date().toISOString(),
     syncState: 'local_draft',
     lastError: '',

@@ -67,13 +67,16 @@ async function save(): Promise<void> {
       </div>
       <div class="field">
         <label for="edit-planned">计划开始时间</label>
-        <input
-          id="edit-planned"
-          v-model="plannedStartTime"
-          class="el-input__inner"
-          type="datetime-local"
-          style="width: 100%; height: 32px"
-        />
+        <div style="display: flex; gap: 8px; align-items: center">
+          <input
+            id="edit-planned"
+            v-model="plannedStartTime"
+            class="el-input__inner"
+            type="datetime-local"
+            style="flex: 1; height: 32px"
+          />
+          <el-button size="small" :disabled="!plannedStartTime" @click="plannedStartTime = ''">清空</el-button>
+        </div>
       </div>
 
       <p v-if="error" class="form-error">{{ error }}</p>

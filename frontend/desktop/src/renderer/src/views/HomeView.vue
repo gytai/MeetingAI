@@ -7,6 +7,7 @@ import { useRouter } from 'vue-router'
 
 import CreateMeetingDialog from '../components/CreateMeetingDialog.vue'
 import { formatBytes } from '@shared/cleanup'
+import { recordingStateLabel } from '@shared/recordingState'
 import type { LocalMeeting, LocalRecording, MeetingItem } from '@shared/types'
 import { appState, setOnline } from '../state'
 
@@ -228,7 +229,7 @@ onMounted(load)
         <div class="meeting-main">
           <strong>{{ item.fileName }}</strong>
           <div class="meeting-meta">
-            <span>{{ item.state }}</span>
+            <span>{{ recordingStateLabel(item.state) }}</span>
             <span>{{ formatBytes(item.fileSize) }}</span>
             <span v-if="item.lastError">{{ item.lastError }}</span>
           </div>

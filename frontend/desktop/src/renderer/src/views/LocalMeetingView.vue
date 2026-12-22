@@ -7,6 +7,7 @@ import { useRoute, useRouter } from 'vue-router'
 
 import RecordingCard from '../components/RecordingCard.vue'
 import type { LocalMeeting, LocalRecording } from '@shared/types'
+import { recordingStateLabel } from '@shared/recordingState'
 
 const route = useRoute()
 const router = useRouter()
@@ -94,7 +95,7 @@ onMounted(load)
           <div style="flex: 1">
             <strong>{{ item.fileName }}</strong>
             <div class="action-meta">
-              <span>{{ item.state }}</span>
+              <span>{{ recordingStateLabel(item.state) }}</span>
               <span>{{ Math.round(item.fileSize / 1024 / 1024) }} MB</span>
               <span v-if="item.lastError">{{ item.lastError }}</span>
             </div>

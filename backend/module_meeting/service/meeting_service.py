@@ -307,7 +307,8 @@ class MeetingService:
         update_data = {
             k: v
             for k, v in meeting_model.model_dump(exclude_unset=True).items()
-            if k in allowed_fields and v is not None
+            # planned_start_time 允许显式传 null：编辑时清空计划开始时间（后端置 NULL）；其余字段仍忽略 null
+            if k in allowed_fields and (v is not None or k == 'planned_start_time')
         }
         if 'title' in update_data:
             title = str(update_data['title']).strip()

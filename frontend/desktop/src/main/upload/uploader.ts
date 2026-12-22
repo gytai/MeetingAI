@@ -92,8 +92,10 @@ export async function uploadRecording(job: UploadJob, deps: UploadDeps): Promise
     const uploadId = init.data.uploadId
     store.patchJob(job.localRecordingId, { uploadId, uploadAttempt: attempt, serverMeetingId: meetingId })
 
-    // queryChunks 断点恢复：只补传缺失或摘要不同的分片
-    let pending = selectPendingChunks(init.data.receivedChunks ?? [], job.chunkDigests, job.fileSize, job.chunkSize)
+    // 协议 6.2 第 5 步：initUpload 后显式调用 queryChunks 做断点恢复，只补传缺失或摘要不同的分片
+    const query = await transport.queryChunks(uploadId)
+    if (!query.ok) return toOutcome(query, job, store)
+    let pending = selectPendingChunks(query.data.receivedChunks ?? [], job.chunkDigests, job.fileSize, job.chunkSize)
     let restart = false
 
     for (let round = 0; round <= MAX_REQUERY_ROUNDS; round += 1) {
