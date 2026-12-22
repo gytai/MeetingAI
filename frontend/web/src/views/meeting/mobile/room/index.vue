@@ -1,0 +1,863 @@
+<template>
+  <div class="room-page">
+    <div class="wake-banner">
+      <span class="wake-dot" />
+      <span class="wake-text">录音中 · 请保持屏幕常亮，勿锁屏或切到其他应用</span>
+      <span class="wake-status">{{ wakeLockLabelText }}</span>
+    </div>
+
+    <div class="room-body">
+      <div class="room-head">
+        <div class="room-head-left">
+          <el-button
+            link
+            icon="ArrowLeft"
+            class="room-back"
+            @click="goHome"
+          >
+            返回
+          </el-button>
+          <div class="room-title">
+            {{ meetingTitle }}
+          </div>
+        </div>
+        <span
+          class="m-tag"
+          :class="wsStatus === 'connected' ? 'is-success' : wsStatus === 'connecting' ? '' : 'is-danger'"
+        >
+          {{ wsStatusLabel }}
+        </span>
+      </div>
+
+      <div class="room-stats">
+        <div class="room-stat">
+          <span class="room-stat-label">时长</span>
+          <b>{{ durationText }}</b>
+        </div>
+        <div class="room-stat">
+          <span class="room-stat-label">实时音频帧</span>
+          <b>{{ micFramesSent }}</b>
+        </div>
+        <div class="room-stat">
+          <span class="room-stat-label">已留存录音段</span>
+          <b>{{ recordingCount }}</b>
+        </div>
+      </div>
+
+      <el-alert
+        v-if="serviceDegraded"
+        type="warning"
+        :closable="false"
+        show-icon
+        :title="serviceReason || '语音识别服务暂不可达，录音仍会安全留存，待恢复后可重新转写'"
+      />
+
+      <div class="m-card room-control-card">
+        <div class="m-card-title">
+          <span>麦克风实时采集</span>
+          <span class="m-muted">16kHz PCM · 100ms 分帧推流</span>
+        </div>
+        <el-button
+          :type="micActive ? 'danger' : 'primary'"
+          size="large"
+          round
+          class="m-primary-full room-mic-btn"
+          :icon="micActive ? 'VideoPause' : 'Microphone'"
+          @click="toggleMic"
+        >
+          {{ micActive ? '停止采集' : '开始采集麦克风' }}
+        </el-button>
+        <div
+          v-if="micError"
+          class="room-mic-error"
+        >
+          {{ micError }}
+        </div>
+        <div class="m-muted room-mic-note">
+          手机企微内切后台会被系统暂停麦克风，请保持页面前台亮屏；长会议建议用会议室电脑开录。
+        </div>
+      </div>
+
+      <div class="m-card room-sim-card">
+        <div class="m-card-title">
+          <span>无麦环境演示</span>
+          <span class="m-tag is-muted">模拟发言</span>
+        </div>
+        <div class="room-sim-row">
+          <el-input
+            v-model="simSpeaker"
+            placeholder="模拟发言人（默认本人）"
+            maxlength="32"
+          />
+          <el-input
+            v-model="simText"
+            placeholder="模拟发言内容，留空使用示例句"
+            maxlength="120"
+          />
+        </div>
+        <el-button
+          type="success"
+          plain
+          round
+          class="m-primary-full"
+          icon="ChatLineRound"
+          @click="sendSimulatedSpeech()"
+        >
+          模拟发言
+        </el-button>
+      </div>
+
+      <div class="m-card room-transcript-card">
+        <div class="m-card-title">
+          <span>实时字幕</span>
+          <span class="m-muted">{{ transcripts.length }} 句</span>
+        </div>
+        <div
+          ref="transcriptScrollRef"
+          class="transcript-scroll"
+        >
+          <div
+            v-if="transcripts.length === 0 && !interimText"
+            class="m-empty"
+          >
+            开始面聊后，实时转写字幕会出现在这里
+          </div>
+          <div
+            v-for="item in transcripts"
+            :key="item.transcriptId ?? `${item.seqNo}-${item.startMs}`"
+            class="transcript-line"
+          >
+            <span
+              class="speaker-badge"
+              :class="{ 'is-real': isRealSpeakerLabel(item.speakerLabel) }"
+            >
+              {{ item.speakerLabel }}
+            </span>
+            <span class="transcript-text">{{ item.content }}</span>
+          </div>
+          <div
+            v-if="interimText"
+            class="transcript-line is-interim"
+          >
+            <span
+              class="speaker-badge"
+              :class="{ 'is-real': isRealSpeakerLabel(interimSpeaker) }"
+            >
+              {{ interimSpeaker || '识别中' }}
+            </span>
+            <span class="transcript-text">{{ interimText }}</span>
+          </div>
+        </div>
+      </div>
+
+      <el-button
+        type="primary"
+        size="large"
+        round
+        class="m-primary-full room-end-btn"
+        :loading="ending"
+        @click="handleEndMeeting"
+      >
+        {{ ending ? '正在结束并生成纪要...' : '结束面聊并生成纪要' }}
+      </el-button>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { ElMessage } from 'element-plus'
+import modal from '@/plugins/modal'
+import {
+  buildMeetingWsUrl,
+  endMeeting,
+  getMeeting,
+  getMeetingMinutes,
+  listMeetingTranscripts,
+  unwrapListResponse,
+  type MeetingMinutesDetail,
+  type MeetingMinutesItem,
+  type TranscriptItem,
+  type WsRecordingSavedPayload,
+  type WsServerEnvelope,
+  type WsSessionReadyPayload,
+  type WsServiceStatusPayload,
+  type WsSpeakerRenamedPayload,
+  type WsTranscriptUpdatePayload,
+} from '@/api/meeting'
+import { isRealSpeakerLabel } from '@/utils/wecomMobile'
+import useUserStore from '@/store/modules/user'
+
+interface WakeLockSentinelLike {
+  release: () => Promise<void>
+  addEventListener?: (type: string, listener: () => void) => void
+}
+
+const route = useRoute()
+const router = useRouter()
+const userStore = useUserStore()
+
+const meetingId = computed(() => Number(route.params.meetingId || 0))
+const meetingTitle = ref('面聊录音室')
+const wsStatus = ref<'connecting' | 'connected' | 'disconnected'>('connecting')
+const transcripts = ref<TranscriptItem[]>([])
+const interimText = ref('')
+const interimSpeaker = ref('')
+const serviceDegraded = ref(false)
+const serviceReason = ref('')
+const recordingCount = ref(0)
+const pendingRecordingCount = ref(0)
+const micActive = ref(false)
+const micFramesSent = ref(0)
+const micError = ref('')
+const simSpeaker = ref('')
+const simText = ref('')
+const ending = ref(false)
+const elapsedSeconds = ref(0)
+const wakeLockLabel = ref<'idle' | 'active' | 'unsupported'>('idle')
+const transcriptScrollRef = ref<HTMLElement | null>(null)
+
+const wsStatusLabel = computed(() => {
+  if (wsStatus.value === 'connected') return '实时通道已连接'
+  if (wsStatus.value === 'connecting') return '连接中...'
+  return '连接断开，重连中'
+})
+
+const durationText = computed(() => {
+  const total = Math.max(0, elapsedSeconds.value)
+  const h = String(Math.floor(total / 3600)).padStart(2, '0')
+  const m = String(Math.floor((total % 3600) / 60)).padStart(2, '0')
+  const s = String(total % 60).padStart(2, '0')
+  return `${h}:${m}:${s}`
+})
+
+const wakeLockLabelText = computed(() => {
+  if (wakeLockLabel.value === 'active') return '防息屏已启用'
+  if (wakeLockLabel.value === 'unsupported') return '当前浏览器不支持防息屏'
+  return '防息屏待激活'
+})
+
+let ws: WebSocket | null = null
+let pingTimer: number | null = null
+let reconnectTimer: number | null = null
+let reconnectAttempts = 0
+let durationTimer: number | null = null
+let unmounted = false
+let wakeLockSentinel: WakeLockSentinelLike | null = null
+
+let micStream: MediaStream | null = null
+let micAudioCtx: AudioContext | null = null
+let micProcessor: ScriptProcessorNode | null = null
+let micMuteGain: GainNode | null = null
+
+function makeRequestId(): string {
+  return `m_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+}
+
+function scrollTranscriptToBottom() {
+  nextTick(() => {
+    const el = transcriptScrollRef.value
+    if (el) el.scrollTop = el.scrollHeight
+  })
+}
+
+/* ==================== 防息屏锁 ==================== */
+
+async function acquireWakeLock() {
+  try {
+    const nav = navigator as Navigator & {
+      wakeLock?: { request: (type: 'screen') => Promise<WakeLockSentinelLike> }
+    }
+    if (!nav.wakeLock) {
+      wakeLockLabel.value = 'unsupported'
+      return
+    }
+    if (wakeLockSentinel) return
+    wakeLockSentinel = await nav.wakeLock.request('screen')
+    wakeLockLabel.value = 'active'
+    wakeLockSentinel.addEventListener?.('release', () => {
+      wakeLockSentinel = null
+      if (!unmounted && wakeLockLabel.value === 'active') wakeLockLabel.value = 'idle'
+    })
+  } catch {
+    wakeLockLabel.value = 'idle'
+  }
+}
+
+function releaseWakeLock() {
+  if (wakeLockSentinel) {
+    void wakeLockSentinel.release().catch(() => {})
+    wakeLockSentinel = null
+  }
+  wakeLockLabel.value = 'idle'
+}
+
+function handleVisibilityChange() {
+  if (document.visibilityState === 'visible' && !unmounted) {
+    void acquireWakeLock()
+  }
+}
+
+/* ==================== WebSocket ==================== */
+
+function sendWsMessage(
+  type: 'CONTROL' | 'SIMULATE_SPEECH' | 'PING',
+  payload: Record<string, unknown>
+): boolean {
+  if (!ws || ws.readyState !== WebSocket.OPEN) {
+    if (type !== 'PING') ElMessage.warning('实时连接尚未就绪，正在重连...')
+    return false
+  }
+  ws.send(JSON.stringify({ type, requestId: makeRequestId(), payload }))
+  return true
+}
+
+function connectWebSocket() {
+  if (unmounted || !meetingId.value) return
+  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return
+  wsStatus.value = 'connecting'
+  const socket = new WebSocket(buildMeetingWsUrl(meetingId.value))
+  ws = socket
+  socket.onopen = () => {
+    wsStatus.value = 'connected'
+    reconnectAttempts = 0
+    if (pingTimer !== null) window.clearInterval(pingTimer)
+    pingTimer = window.setInterval(() => {
+      sendWsMessage('PING', { ts: Date.now() })
+    }, 20000)
+  }
+  socket.onmessage = (event: MessageEvent) => {
+    if (typeof event.data !== 'string') return
+    try {
+      const msg = JSON.parse(event.data) as WsServerEnvelope<Record<string, unknown>>
+      handleServerMessage(msg)
+    } catch {
+      // 忽略无法解析的帧
+    }
+  }
+  socket.onerror = () => {
+    wsStatus.value = 'disconnected'
+  }
+  socket.onclose = (ev: CloseEvent) => {
+    wsStatus.value = 'disconnected'
+    if (pingTimer !== null) {
+      window.clearInterval(pingTimer)
+      pingTimer = null
+    }
+    if (ev.code === 4001) {
+      ElMessage.error('登录凭证已失效，请重新进入企微免登')
+      void router.replace(`/m/auth?redirect=${encodeURIComponent(route.fullPath)}`)
+      return
+    }
+    if (ev.code === 4004) {
+      ElMessage.error('会议不存在或已被删除')
+      return
+    }
+    if (!unmounted) {
+      reconnectAttempts += 1
+      const delay = Math.min(8000, 1200 * reconnectAttempts)
+      reconnectTimer = window.setTimeout(() => {
+        connectWebSocket()
+      }, delay)
+    }
+  }
+}
+
+function handleServerMessage(msg: WsServerEnvelope<Record<string, unknown>>) {
+  switch (msg.type) {
+    case 'SESSION_READY': {
+      const p = msg.payload as unknown as WsSessionReadyPayload
+      if (p.title) meetingTitle.value = p.title
+      if (typeof p.recordingCount === 'number') recordingCount.value = p.recordingCount
+      if (typeof p.pendingRecordingCount === 'number') {
+        pendingRecordingCount.value = p.pendingRecordingCount
+      }
+      break
+    }
+    case 'SERVICE_STATUS': {
+      const p = msg.payload as unknown as WsServiceStatusPayload
+      serviceDegraded.value = !p.allAvailable
+      serviceReason.value = p.reason || p.asrMessage || p.llmMessage || ''
+      break
+    }
+    case 'RECORDING_SAVED': {
+      const p = msg.payload as unknown as WsRecordingSavedPayload
+      recordingCount.value = p.recordingCount ?? recordingCount.value + 1
+      pendingRecordingCount.value = p.pendingRecordingCount ?? pendingRecordingCount.value
+      break
+    }
+    case 'TRANSCRIPT_UPDATE': {
+      const p = msg.payload as unknown as WsTranscriptUpdatePayload
+      if (!p.isFinal) {
+        interimText.value = p.content || ''
+        interimSpeaker.value = p.speakerLabel || ''
+        scrollTranscriptToBottom()
+        return
+      }
+      interimText.value = ''
+      interimSpeaker.value = ''
+      const item: TranscriptItem = {
+        transcriptId: p.transcriptId,
+        meetingId: meetingId.value,
+        seqNo: p.seqNo,
+        speakerLabel: p.speakerLabel || '说话人 1',
+        content: p.content,
+        startMs: p.startMs ?? elapsedSeconds.value * 1000,
+        endMs: p.endMs ?? elapsedSeconds.value * 1000,
+        isFinal: true,
+      }
+      const index = p.transcriptId
+        ? transcripts.value.findIndex((t) => t.transcriptId === p.transcriptId)
+        : -1
+      if (index >= 0) transcripts.value[index] = item
+      else transcripts.value.push(item)
+      scrollTranscriptToBottom()
+      break
+    }
+    case 'SPEAKER_RENAMED': {
+      const p = msg.payload as unknown as WsSpeakerRenamedPayload
+      if (p.transcriptId) {
+        const target = transcripts.value.find((t) => t.transcriptId === p.transcriptId)
+        if (target && p.newSpeaker) target.speakerLabel = p.newSpeaker
+      } else if (p.oldSpeaker && p.newSpeaker) {
+        for (const item of transcripts.value) {
+          if (item.speakerLabel === p.oldSpeaker) item.speakerLabel = p.newSpeaker
+        }
+        if (interimSpeaker.value === p.oldSpeaker) interimSpeaker.value = p.newSpeaker
+      }
+      break
+    }
+    case 'ERROR': {
+      const p = msg.payload as unknown as { message?: string }
+      ElMessage.warning(p.message || '实时会议引擎提示异常')
+      break
+    }
+    case 'PONG':
+    default:
+      break
+  }
+}
+
+/* ==================== 16kHz PCM 采集 ==================== */
+
+async function startMic() {
+  if (micActive.value) return
+  if (!navigator.mediaDevices?.getUserMedia) {
+    micError.value = '当前浏览器不支持麦克风采集，请使用 HTTPS 或 localhost 访问'
+    ElMessage.error(micError.value)
+    return
+  }
+  if (!ws || ws.readyState !== WebSocket.OPEN) {
+    ElMessage.warning('实时通道尚未连接就绪，请稍候再试')
+    return
+  }
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+        channelCount: 1,
+      },
+    })
+    try {
+      micAudioCtx = new AudioContext({ sampleRate: 16000 })
+    } catch {
+      micAudioCtx = new AudioContext()
+    }
+    if (micAudioCtx.state === 'suspended') await micAudioCtx.resume()
+    const source = micAudioCtx.createMediaStreamSource(micStream)
+    const inputSampleRate = micAudioCtx.sampleRate
+    const targetSampleRate = 16000
+    const ratio = inputSampleRate / targetSampleRate
+    const frameSamples = 1600
+    const pcmQueue: number[] = []
+    micFramesSent.value = 0
+
+    micProcessor = micAudioCtx.createScriptProcessor(2048, 1, 1)
+    micProcessor.onaudioprocess = (ev: AudioProcessingEvent) => {
+      if (!micActive.value || !ws || ws.readyState !== WebSocket.OPEN) return
+      const input = ev.inputBuffer.getChannelData(0)
+      if (Math.abs(ratio - 1) < 0.001) {
+        for (let i = 0; i < input.length; i++) {
+          const clamped = Math.max(-1, Math.min(1, input[i]))
+          pcmQueue.push(clamped < 0 ? Math.round(clamped * 0x8000) : Math.round(clamped * 0x7fff))
+        }
+      } else {
+        const outLen = Math.floor(input.length / ratio)
+        for (let i = 0; i < outLen; i++) {
+          const srcIdx = i * ratio
+          const i0 = Math.floor(srcIdx)
+          const i1 = Math.min(i0 + 1, input.length - 1)
+          const frac = srcIdx - i0
+          const sample = input[i0] * (1 - frac) + input[i1] * frac
+          const clamped = Math.max(-1, Math.min(1, sample))
+          pcmQueue.push(clamped < 0 ? Math.round(clamped * 0x8000) : Math.round(clamped * 0x7fff))
+        }
+      }
+      while (pcmQueue.length >= frameSamples) {
+        const frame = pcmQueue.splice(0, frameSamples)
+        const int16 = new Int16Array(frame)
+        try {
+          ws.send(int16.buffer)
+          micFramesSent.value += 1
+        } catch {
+          // 忽略瞬时发送失败
+        }
+      }
+    }
+    micMuteGain = micAudioCtx.createGain()
+    micMuteGain.gain.value = 0.00001
+    source.connect(micProcessor)
+    micProcessor.connect(micMuteGain)
+    micMuteGain.connect(micAudioCtx.destination)
+
+    micActive.value = true
+    micError.value = ''
+    sendWsMessage('CONTROL', { action: 'start_recording', sampleRate: 16000 })
+    await acquireWakeLock()
+    ElMessage.success('麦克风已开启，正在实时采集并推送 16kHz PCM')
+  } catch {
+    micError.value = '无法访问麦克风，请检查浏览器麦克风权限设置'
+    ElMessage.error(micError.value)
+    stopMic(false)
+  }
+}
+
+function stopMic(sendControl = true) {
+  const wasActive = micActive.value
+  micActive.value = false
+  if (wasActive && sendControl) {
+    sendWsMessage('CONTROL', { action: 'stop_recording' })
+  }
+  if (micProcessor) {
+    try {
+      micProcessor.onaudioprocess = null
+      micProcessor.disconnect()
+    } catch {
+      // ignore
+    }
+    micProcessor = null
+  }
+  if (micMuteGain) {
+    try {
+      micMuteGain.disconnect()
+    } catch {
+      // ignore
+    }
+    micMuteGain = null
+  }
+  if (micStream) {
+    micStream.getTracks().forEach((track) => track.stop())
+    micStream = null
+  }
+  if (micAudioCtx) {
+    void micAudioCtx.close().catch(() => {})
+    micAudioCtx = null
+  }
+}
+
+function toggleMic() {
+  if (micActive.value) stopMic(true)
+  else void startMic()
+}
+
+function sendSimulatedSpeech() {
+  const text =
+    simText.value.trim() || '我们这周先把接口联调完成，周五前给到测试环境验证。'
+  const speaker = simSpeaker.value.trim() || userStore.nickName || '说话人 1'
+  if (sendWsMessage('SIMULATE_SPEECH', { speaker, text, isFinal: true })) {
+    if (!simText.value.trim()) simText.value = ''
+    ElMessage.success(`已模拟发言（${speaker}）`)
+  }
+}
+
+/* ==================== 结束会议并生成纪要 ==================== */
+
+async function resolveMinutesId(meetingIdValue: number, directId?: number | null) {
+  if (directId) return directId
+  const res = await getMeetingMinutes(meetingIdValue).catch(() => null)
+  const raw = res?.data
+  if (!raw) return null
+  if (Array.isArray(raw)) return (raw as MeetingMinutesItem[])[0]?.minutesId ?? null
+  const detail = raw as MeetingMinutesDetail
+  return detail.latest?.minutesId ?? detail.versions?.[0]?.minutesId ?? null
+}
+
+async function handleEndMeeting() {
+  if (ending.value) return
+  try {
+    await modal.confirm('确认结束面聊并生成会议纪要吗？')
+  } catch {
+    return
+  }
+  ending.value = true
+  stopMic(true)
+  releaseWakeLock()
+  try {
+    const res = await endMeeting(meetingId.value, { autoGenerateMinutes: true })
+    const data = res.data
+    const minutesId = await resolveMinutesId(meetingId.value, data?.minutesId ?? null)
+    if (minutesId) {
+      ElMessage.success('面聊已结束，会议纪要已生成')
+      await router.replace({
+        path: `/m/minutes/${minutesId}`,
+        query: { meetingId: String(meetingId.value) },
+      })
+    } else {
+      ElMessage.warning(data?.minutesSkippedReason || '会议已结束，纪要正在生成中')
+      await router.replace('/m/home')
+    }
+  } finally {
+    ending.value = false
+  }
+}
+
+function goHome() {
+  void router.push('/m/home')
+}
+
+async function initRoom() {
+  if (!meetingId.value) return
+  const [detailRes, transcriptRes] = await Promise.all([
+    getMeeting(meetingId.value).catch(() => null),
+    listMeetingTranscripts(meetingId.value).catch(() => null),
+  ])
+  if (detailRes?.data?.title) meetingTitle.value = detailRes.data.title
+  transcripts.value = unwrapListResponse(transcriptRes)
+  scrollTranscriptToBottom()
+  connectWebSocket()
+}
+
+onMounted(() => {
+  durationTimer = window.setInterval(() => {
+    elapsedSeconds.value += 1
+  }, 1000)
+  document.addEventListener('visibilitychange', handleVisibilityChange)
+  void acquireWakeLock()
+  void initRoom()
+})
+
+onBeforeUnmount(() => {
+  unmounted = true
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
+  stopMic(false)
+  releaseWakeLock()
+  if (durationTimer !== null) window.clearInterval(durationTimer)
+  if (pingTimer !== null) window.clearInterval(pingTimer)
+  if (reconnectTimer !== null) window.clearTimeout(reconnectTimer)
+  if (ws) {
+    ws.onclose = null
+    ws.close()
+    ws = null
+  }
+})
+</script>
+
+<style scoped>
+.room-page {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: #f4f6fb;
+}
+
+.wake-banner {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  background: linear-gradient(90deg, #fff7ed 0%, #fffbeb 100%);
+  border-bottom: 1px solid #fed7aa;
+  color: #9a3412;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.wake-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #f97316;
+  flex-shrink: 0;
+  box-shadow: 0 0 0 4px rgba(249, 115, 22, 0.18);
+  animation: wake-pulse 1.5s ease-in-out infinite;
+}
+
+.wake-text {
+  flex: 1;
+}
+
+.wake-status {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(234, 88, 12, 0.12);
+  color: #c2410c;
+  white-space: nowrap;
+}
+
+@keyframes wake-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.4;
+    transform: scale(0.8);
+  }
+}
+
+.room-body {
+  padding: 12px 14px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.room-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 2px 2px 0;
+}
+
+.room-head-left {
+  min-width: 0;
+}
+
+.room-back {
+  padding: 0;
+  margin-bottom: 2px;
+  font-size: 12px;
+}
+
+.room-title {
+  font-size: 18px;
+  font-weight: 700;
+  color: #0f172a;
+  line-height: 1.35;
+  word-break: break-word;
+}
+
+.room-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.room-stat {
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: #ffffff;
+  border: 1px solid #e8edf7;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.room-stat-label {
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.room-stat b {
+  font-size: 16px;
+  color: #0f172a;
+  font-variant-numeric: tabular-nums;
+}
+
+.room-mic-btn {
+  height: 46px;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.room-mic-error {
+  margin-top: 8px;
+  font-size: 12px;
+  color: #dc2626;
+}
+
+.room-mic-note {
+  margin-top: 8px;
+}
+
+.room-sim-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.room-transcript-card {
+  display: flex;
+  flex-direction: column;
+}
+
+.transcript-scroll {
+  max-height: 44vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding-right: 2px;
+}
+
+.transcript-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 12px;
+  background: #f8fafc;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.transcript-line.is-interim {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.speaker-badge {
+  flex-shrink: 0;
+  max-width: 92px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: #e2e8f0;
+  color: #475569;
+}
+
+.speaker-badge.is-real {
+  background: linear-gradient(135deg, #dbeafe 0%, #e0f2fe 100%);
+  color: #1d4ed8;
+  border: 1px solid #93c5fd;
+}
+
+.transcript-text {
+  flex: 1;
+  word-break: break-word;
+}
+
+.room-end-btn {
+  height: 48px;
+  font-size: 15px;
+  font-weight: 700;
+  margin-top: 2px;
+  box-shadow: 0 14px 24px -16px rgba(37, 99, 235, 0.85);
+}
+</style>

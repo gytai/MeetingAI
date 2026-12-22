@@ -42,14 +42,32 @@ async def get_push_channels(
     query_db: Annotated[AsyncSession, DBSessionDependency()],
 ) -> Response:
     from module_push.channel import load_push_settings  # noqa: PLC0415
+    from module_wecom.config import (  # noqa: PLC0415
+        KEY_MODE,
+        get_wecom_config,
+        is_app_configured,
+        normalize_delivery_mode,
+    )
 
     settings = await load_push_settings(query_db)
-    enabled = lambda value: value in ('1', 'true', 'True')  # noqa: E731
+    wecom_config = await get_wecom_config(query_db)
+    enabled = lambda value: str(value).strip() in ('1', 'true', 'True')  # noqa: E731
+    try:
+        lead_minutes = int(settings.get('remind_upcoming_lead_minutes') or 10)
+    except (TypeError, ValueError):
+        lead_minutes = 10
+    lead_minutes = max(1, min(120, lead_minutes))
     return ResponseUtil.success(
         data={
-            'feishuEnabled': enabled(settings['feishu_enabled']),
-            'wecomEnabled': enabled(settings['wecom_enabled']),
-            'wecomWebhookConfigured': bool(settings['wecom_webhook_url']),
+            'feishuEnabled': enabled(settings.get('feishu_enabled', '1')),
+            'wecomEnabled': enabled(settings.get('wecom_enabled', '0')),
+            'wecomWebhookConfigured': bool(settings.get('wecom_webhook_url')),
+            'wecomDeliveryMode': normalize_delivery_mode(settings.get('wecom_delivery_mode')),
+            'wecomAppConfigured': is_app_configured(wecom_config),
+            'wecomMode': str(wecom_config.get(KEY_MODE) or 'mock').strip() or 'mock',
+            'remindUpcomingEnabled': enabled(settings.get('remind_upcoming_enabled', '1')),
+            'remindUpcomingLeadMinutes': lead_minutes,
+            'remindOverdueEnabled': enabled(settings.get('remind_overdue_enabled', '1')),
         }
     )
 

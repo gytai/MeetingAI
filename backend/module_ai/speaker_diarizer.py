@@ -126,6 +126,39 @@ class _SpeakerProfile:
         return f'说话人 {self.speaker_id}'
 
 
+@dataclass
+class KnownSpeakerProfile:
+    """本场参会人声纹锚点（听声辨人：命中直接返回真实姓名）。"""
+
+    user_id: int | None
+    wecom_userid: str | None
+    display_name: str
+    embedding: np.ndarray
+
+
+def extract_voiceprint_embedding(pcm_bytes: bytes, sample_rate: int = 16000) -> np.ndarray:
+    """公共声纹提取：优先 CAM++ 192 维归一化向量，无模型时降级固定维度声学向量。
+
+    零模型依赖也能稳定运行，返回维度恒定的 L2 归一化向量（供建档/比对持久化）。
+    """
+    diarizer = RealtimeSpeakerDiarizer(sample_rate=sample_rate, use_neural=True)
+    vad_out = diarizer._extract_voiced_audio(pcm_bytes)
+    if vad_out is None:
+        # 无有效人声：返回固定维度零向量（L2 归一化后仍为零向量，调用方据维度判断）
+        dim = 192 if diarizer._is_neural else (diarizer._n_mfcc * 2 + 3)
+        return np.zeros(dim, dtype=np.float32)
+    trimmed, raw_frames, voiced_indices, _voiced_sec = vad_out
+    if diarizer._is_neural:
+        vec = diarizer._extract_neural_embedding(trimmed)
+        if vec is not None:
+            return vec
+    mfcc_out = diarizer._extract_mfcc_embedding(raw_frames, voiced_indices)
+    if mfcc_out is not None:
+        return mfcc_out[0]
+    dim = 192 if diarizer._is_neural else (diarizer._n_mfcc * 2 + 3)
+    return np.zeros(dim, dtype=np.float32)
+
+
 class RealtimeSpeakerDiarizer:
     """
     在线声纹说话人区分器（优先 CAM++ 神经声纹，自动降级 MFCC）。
@@ -143,6 +176,7 @@ class RealtimeSpeakerDiarizer:
         match_threshold: float | None = None,
         new_speaker_threshold: float | None = None,
         min_new_speaker_voiced_sec: float | None = None,
+        known_speakers: list[KnownSpeakerProfile] | None = None,
     ) -> None:
         self.sample_rate = sample_rate
         self.max_speakers = max(1, max_speakers)
@@ -178,6 +212,21 @@ class RealtimeSpeakerDiarizer:
         self._profiles: list[_SpeakerProfile] = []
         self._last_speaker: str = '说话人 1'
         self.last_debug_info: str = ''
+        # 本场参会人声纹锚点（听声辨人优先匹配，命中直接返回真实姓名）
+        self._known_speakers: list[KnownSpeakerProfile] = []
+        for known in known_speakers or []:
+            emb = np.asarray(known.embedding, dtype=np.float32)
+            if emb.size and np.isfinite(emb).all():
+                norm = float(np.linalg.norm(emb))
+                if norm > 1e-8:
+                    self._known_speakers.append(
+                        KnownSpeakerProfile(
+                            user_id=known.user_id,
+                            wecom_userid=known.wecom_userid,
+                            display_name=known.display_name,
+                            embedding=emb / norm,
+                        )
+                    )
 
     @property
     def engine_name(self) -> str:
@@ -378,14 +427,33 @@ class RealtimeSpeakerDiarizer:
         profile.count += 1
         profile.total_voiced_sec += voiced_sec
 
+    def _match_known_speaker(self, emb: np.ndarray) -> KnownSpeakerProfile | None:
+        """与已知参会人声纹锚点比对，超过门槛返回最佳命中。"""
+        if not self._known_speakers:
+            return None
+        best: KnownSpeakerProfile | None = None
+        best_score = -1.0
+        threshold = self.match_threshold
+        for known in self._known_speakers:
+            if known.embedding.shape != emb.shape:
+                continue
+            score = float(np.dot(emb, known.embedding))
+            if score > best_score:
+                best_score = score
+                best = known
+        return best if best is not None and best_score >= threshold else None
+
     def peek(self, pcm_bytes: bytes) -> str:
         """非侵入式预测当前说话人（用于实时字幕 delta，不新建或改动说话人档案）。"""
-        if not self._profiles:
-            return self._last_speaker
         extracted = self._extract_embedding(pcm_bytes)
         if extracted is None:
             return self._last_speaker
         emb, pitch_med, voiced_sec = extracted
+        known_hit = self._match_known_speaker(emb)
+        if known_hit is not None:
+            return known_hit.display_name
+        if not self._profiles:
+            return self._last_speaker
         best_profile = max(self._profiles, key=lambda p: self._score_profile(emb, pitch_med, p))
         best_score = self._score_profile(emb, pitch_med, best_profile)
         if best_score >= self.new_speaker_threshold:
@@ -405,6 +473,13 @@ class RealtimeSpeakerDiarizer:
             return self._last_speaker
 
         emb, pitch_med, voiced_sec = extracted
+
+        # 0. 本场参会人声纹锚点优先匹配（听声辨人）：超过门槛直接返回真实姓名
+        known_hit = self._match_known_speaker(emb)
+        if known_hit is not None:
+            self._last_speaker = known_hit.display_name
+            self.last_debug_info = f'{self.engine_name}:known={known_hit.display_name}'
+            return known_hit.display_name
 
         if not self._profiles:
             profile = _SpeakerProfile(

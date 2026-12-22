@@ -229,6 +229,8 @@ class MinutesService:
 
         meeting_dict = cls._to_snake_dict(meeting)
         transcripts, insights, qa_logs = await cls._load_sources(query_db, meeting_id)
+        attendees = await MeetingDao.get_attendees_by_meeting(query_db, meeting_id)
+        attendee_dicts = [cls._to_snake_dict(a) for a in attendees]
 
         try:
             generated = await MinutesGenerator.generate(
@@ -238,6 +240,7 @@ class MinutesService:
                 insights,
                 qa_logs,
                 allow_mock_fallback=not strict_cloud,
+                attendees=attendee_dicts,
             )
         except RuntimeError as exc:
             raise ServiceException(message=str(exc)) from exc
@@ -253,6 +256,16 @@ class MinutesService:
             'qa_count': len(qa_logs),
         }
         raw_actions = generated.get('action_items') or []
+
+        # 参会人姓名 → (user_id, wecom_userid) 映射，用于待办责任人对齐
+        attendee_by_name: dict[str, dict[str, Any]] = {}
+        for attendee in attendees:
+            name = (attendee.display_name or '').strip()
+            if name:
+                attendee_by_name[name] = {
+                    'user_id': attendee.user_id,
+                    'wecom_userid': attendee.wecom_userid or '',
+                }
 
         next_version = await MeetingDao.get_next_minutes_version(query_db, meeting_id)
 
@@ -285,6 +298,11 @@ class MinutesService:
                 assignee_name = str(
                     item.get('assignee_name') or item.get('assigneeName') or item.get('assignee') or ''
                 ).strip()
+                matched = attendee_by_name.get(assignee_name, {})
+                assignee_user_id = item.get('assignee_user_id') or item.get('assigneeUserId') or matched.get('user_id')
+                wecom_userid = (
+                    item.get('wecom_userid') or item.get('wecomUserId') or matched.get('wecom_userid') or ''
+                )
                 actions_to_insert.append(
                     {
                         'meeting_id': meeting_id,
@@ -292,7 +310,8 @@ class MinutesService:
                         'task_title': task_title[:255],
                         'task_detail': task_detail[:1000],
                         'assignee_name': assignee_name[:64],
-                        'assignee_user_id': item.get('assignee_user_id') or item.get('assigneeUserId'),
+                        'assignee_user_id': assignee_user_id,
+                        'wecom_userid': str(wecom_userid)[:128],
                         'feishu_open_id': str(item.get('feishu_open_id') or item.get('feishuOpenId') or '')[:128],
                         'priority': cls._normalize_priority(item.get('priority')),
                         'due_date': cls._parse_optional_date(item.get('due_date') or item.get('dueDate')),
@@ -706,10 +725,10 @@ class MinutesService:
         if synced_count is None:
             synced_count = len(synced_pairs)
 
-        # 非飞书通道（企微等）按同一开关下发等价纪要卡片；单通道失败不影响其他通道与主流程
+        # 非飞书通道按同一开关下发等价纪要卡片；单通道失败不影响其他通道与主流程
         channel_results: dict[str, Any] = {}
         for channel in channels:
-            if channel.name == 'feishu':
+            if channel.name in {'feishu', 'wecom'}:
                 continue
             try:
                 channel_results[channel.name] = await channel.push_card(
@@ -721,6 +740,30 @@ class MinutesService:
             except Exception as exc:
                 logger.warning(f'纪要推送通道 {channel.name} 失败：{exc}')
                 channel_results[channel.name] = {'ok': False, 'message': str(exc)}
+
+        # 企微通道按统一 delivery_mode 合并下发：webhook 群机器人 / app 精准私信 / both 双路
+        wecom_channel = next((channel for channel in channels if channel.name == 'wecom'), None)
+        if wecom_channel is not None:
+            from module_wecom.config import (  # noqa: PLC0415
+                KEY_DELIVERY_MODE,
+                get_wecom_config,
+                normalize_delivery_mode,
+            )
+
+            wecom_config = await get_wecom_config(query_db)
+            delivery_mode = normalize_delivery_mode(
+                wecom_config.get(KEY_DELIVERY_MODE) or 'webhook'
+            )
+            channel_results['wecom'] = await cls._deliver_wecom_by_mode(
+                query_db,
+                minutes=minutes,
+                meeting=meeting,
+                delivery_mode=delivery_mode,
+                channel=wecom_channel,
+                title=f'会议纪要：{meeting.title}（v{minutes.version}）',
+                markdown=minutes.summary_md or '',
+                doc_url=doc_url,
+            )
 
         # 持久化企微推送状态，刷新或重启后不再回退为「尚未推送」
         wecom_result = channel_results.get('wecom')
@@ -748,3 +791,326 @@ class MinutesService:
             'pushTime': push_time,
             'channelResults': channel_results,
         }
+
+    # ===================== 企微统一投递底层方法（webhook / app / both） =====================
+
+    @classmethod
+    async def _deliver_wecom_webhook_card(
+        cls,
+        query_db: AsyncSession,
+        *,
+        channel: Any | None = None,
+        title: str,
+        markdown: str,
+        url: str = '',
+    ) -> dict[str, Any]:
+        """企微群机器人 Webhook 推送纪要卡片（失败返回 ok=False 不抛异常）。"""
+        try:
+            if channel is None:
+                from module_push.channel import load_push_settings  # noqa: PLC0415
+                from module_push.wecom_channel import WeComChannel  # noqa: PLC0415
+
+                settings = await load_push_settings(query_db)
+                channel = WeComChannel(
+                    webhook_url=settings.get('wecom_webhook_url', ''),
+                    secret=settings.get('wecom_secret', ''),
+                )
+            res = await channel.push_card(query_db, title=title, markdown=markdown, url=url)
+            return res if isinstance(res, dict) else {'ok': bool(res)}
+        except Exception as exc:
+            logger.warning(f'纪要推送通道 wecom(webhook) 失败：{exc}')
+            return {'ok': False, 'message': str(exc)}
+
+    @classmethod
+    async def _deliver_wecom_app_services(
+        cls,
+        query_db: AsyncSession,
+        minutes: MtMinutes,
+        meeting: MtMeeting,
+        *,
+        app_base_url: str = '',
+    ) -> dict[str, Any]:
+        """企微自建应用精准私信：参会人纪要卡片 + 责任人待办交互卡片。"""
+        from module_wecom.config import get_wecom_config  # noqa: PLC0415
+        from module_wecom.message_service import WeComMessageService  # noqa: PLC0415
+
+        config = await get_wecom_config(query_db)
+        mode = 'real' if str(config.get('meeting.wecom.mode') or 'mock').strip().lower() == 'real' else 'mock'
+
+        # 1. 参会人（已绑定企微 userid）纪要卡片
+        attendees = await MeetingDao.get_attendees_by_meeting(query_db, meeting.meeting_id)
+        userids: list[str] = []
+        for attendee in attendees:
+            uid = (attendee.wecom_userid or '').strip()
+            if uid and uid not in userids:
+                userids.append(uid)
+        # 主持人若绑定企微也纳入
+        if meeting.host_user_id:
+            bind = await MeetingDao.get_bind_by_user_id(query_db, meeting.host_user_id)
+            if bind and bind.wecom_userid and bind.wecom_userid not in userids:
+                userids.append(bind.wecom_userid)
+
+        base_url = (app_base_url or config.get('meeting.wecom.app_base_url') or '').strip().rstrip('/')
+        minutes_url = f'{base_url}/m/minutes/{minutes.minutes_id}' if base_url else ''
+        todos_url = f'{base_url}/m/todos' if base_url else ''
+        summary = str(minutes.summary_md or '')[:500]
+
+        sent_minutes = 0
+        if userids:
+            res = await WeComMessageService.send_minutes_card_to_users(
+                query_db,
+                userids=userids,
+                meeting_title=meeting.title or '',
+                minutes_url=minutes_url,
+                summary=summary,
+            )
+            sent_minutes = int(res.get('sent') or 0) if res.get('ok') else 0
+
+        # 2. 待办按钮交互卡片私发责任人
+        actions = await MeetingDao.get_actions_by_meeting(
+            query_db, meeting.meeting_id, minutes.minutes_id
+        )
+        sent_action_cards = 0
+        unassigned = 0
+        for action in actions:
+            wecom_userid = (action.wecom_userid or '').strip()
+            if not wecom_userid and action.assignee_user_id:
+                bind = await MeetingDao.get_bind_by_user_id(query_db, action.assignee_user_id)
+                wecom_userid = (bind.wecom_userid if bind else '') or ''
+            if not wecom_userid:
+                unassigned += 1
+                continue
+            task_id = f'action_{action.action_id}'
+            try:
+                card_res = await WeComMessageService.send_action_interactive_card(
+                    query_db,
+                    userid=wecom_userid,
+                    task_title=action.task_title or '',
+                    task_id=task_id,
+                    meeting_title=meeting.title or '',
+                    due_date=action.due_date.isoformat() if action.due_date else '',
+                    url=todos_url,
+                )
+            except Exception as exc:
+                logger.warning(f'企微待办交互卡片发送失败 action={action.action_id}: {exc}')
+                card_res = {'ok': False, 'message': str(exc)}
+            if card_res.get('ok'):
+                await MeetingDao.update_action_card_task_id(query_db, action.action_id, task_id)
+                sent_action_cards += 1
+
+        message = (
+            f'mode={mode} 纪要卡片{sent_minutes}人 待办卡片{sent_action_cards}张 '
+            f'未分配待办{unassigned}条'
+        )
+        return {
+            'ok': bool(sent_minutes or sent_action_cards),
+            'mode': mode,
+            'attendeeCount': len(userids),
+            'sentMinutesCount': sent_minutes,
+            'sentActionCardCount': sent_action_cards,
+            'unassignedActionCount': unassigned,
+            'minutesUrl': minutes_url,
+            'todosUrl': todos_url,
+            'message': message,
+        }
+
+    @staticmethod
+    def _merge_wecom_receipt(
+        delivery_mode: str,
+        *,
+        webhook: dict[str, Any] | None,
+        app: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        """合并 webhook / 自建应用双路回执，单路失败互不阻断。"""
+        webhook_ok = bool(webhook.get('ok')) if isinstance(webhook, dict) else False
+        app_ok = bool(app.get('ok')) if isinstance(app, dict) else False
+        if delivery_mode == 'both':
+            ok = webhook_ok or app_ok
+        elif delivery_mode == 'app':
+            ok = app_ok
+        else:
+            ok = webhook_ok
+        sent_minutes = int((app or {}).get('sentMinutesCount') or 0) if isinstance(app, dict) else 0
+        sent_actions = int((app or {}).get('sentActionCardCount') or 0) if isinstance(app, dict) else 0
+        message_parts = [f'deliveryMode={delivery_mode}']
+        if webhook is not None:
+            message_parts.append(f'webhook={"ok" if webhook_ok else "fail"}')
+        if app is not None:
+            message_parts.append(
+                f'app={"ok" if app_ok else "fail"}(纪要{sent_minutes}人/待办{sent_actions}张)'
+            )
+        return {
+            'ok': ok,
+            'deliveryMode': delivery_mode,
+            'webhook': webhook,
+            'app': app,
+            'sentMinutesCount': sent_minutes,
+            'sentActionCardCount': sent_actions,
+            'message': ' '.join(message_parts),
+        }
+
+    @classmethod
+    async def _deliver_wecom_by_mode(
+        cls,
+        query_db: AsyncSession,
+        *,
+        minutes: MtMinutes,
+        meeting: MtMeeting,
+        delivery_mode: str,
+        channel: Any | None = None,
+        title: str,
+        markdown: str,
+        doc_url: str = '',
+        app_base_url: str = '',
+    ) -> dict[str, Any]:
+        """按 delivery_mode 执行企微合并下发（webhook/app/both）。"""
+        from module_wecom.config import normalize_delivery_mode  # noqa: PLC0415
+
+        mode = normalize_delivery_mode(delivery_mode)
+        if mode == 'webhook':
+            return await cls._deliver_wecom_webhook_card(
+                query_db, channel=channel, title=title, markdown=markdown, url=doc_url
+            )
+
+        app_res: dict[str, Any] | None = None
+        webhook_res: dict[str, Any] | None = None
+        if mode == 'both':
+            webhook_res = await cls._deliver_wecom_webhook_card(
+                query_db, channel=channel, title=title, markdown=markdown, url=doc_url
+            )
+        if mode in ('app', 'both'):
+            try:
+                app_res = await cls._deliver_wecom_app_services(
+                    query_db, minutes, meeting, app_base_url=app_base_url
+                )
+            except Exception as exc:
+                logger.warning(f'纪要推送通道 wecom(app) 失败：{exc}')
+                app_res = {
+                    'ok': False,
+                    'message': str(exc),
+                    'sentMinutesCount': 0,
+                    'sentActionCardCount': 0,
+                }
+        return cls._merge_wecom_receipt(mode, webhook=webhook_res, app=app_res)
+
+    @classmethod
+    async def dispatch_wecom_services(
+        cls,
+        query_db: AsyncSession,
+        minutes_id: int,
+        *,
+        app_base_url: str = '',
+        operator_name: str = '',
+        delivery_mode: str | None = None,
+    ) -> dict[str, Any]:
+        """企微一键分发：复用统一投递管线并按 delivery_mode 执行。
+
+        - 不传 delivery_mode 时按配置决定；若配置为 webhook，则显式调用本接口默认走 app；
+        - 支持 webhook / app / both，并统一回写 mt_minutes.wecom_push_status/time/message。
+        """
+        from module_wecom.config import (  # noqa: PLC0415
+            KEY_DELIVERY_MODE,
+            get_wecom_config,
+            normalize_delivery_mode,
+        )
+
+        minutes = await MeetingDao.get_minutes_by_id(query_db, minutes_id)
+        if minutes is None:
+            raise ServiceException(message='会议纪要不存在')
+
+        meeting = await MeetingDao.get_meeting_by_id(query_db, minutes.meeting_id)
+        if meeting is None:
+            raise ServiceException(message='会议不存在或已被删除')
+
+        config = await get_wecom_config(query_db)
+        app_mode = 'real' if str(config.get('meeting.wecom.mode') or 'mock').strip().lower() == 'real' else 'mock'
+        configured_mode = normalize_delivery_mode(config.get(KEY_DELIVERY_MODE) or 'webhook')
+        if delivery_mode is not None and str(delivery_mode).strip().lower() in {'webhook', 'app', 'both'}:
+            effective_mode = str(delivery_mode).strip().lower()
+        elif configured_mode == 'webhook':
+            # 显式调用「一键分发」时，默认 webhook 配置仍按 app 精准分发执行
+            effective_mode = 'app'
+        else:
+            effective_mode = configured_mode
+
+        base_url = (app_base_url or config.get('meeting.wecom.app_base_url') or '').strip().rstrip('/')
+        if effective_mode == 'webhook':
+            receipt = await cls._deliver_wecom_webhook_card(
+                query_db,
+                title=f'会议纪要：{meeting.title}（v{minutes.version}）',
+                markdown=minutes.summary_md or '',
+                url=f'{base_url}/m/minutes/{minutes_id}' if base_url else '',
+            )
+            app_res = None
+            webhook_res = receipt
+            combined = {
+                'ok': bool(receipt.get('ok')),
+                'deliveryMode': 'webhook',
+                'webhook': receipt,
+                'app': None,
+                'sentMinutesCount': 0,
+                'sentActionCardCount': 0,
+                'message': receipt.get('message') or receipt.get('mode') or '',
+            }
+        else:
+            try:
+                app_res = await cls._deliver_wecom_app_services(
+                    query_db, minutes, meeting, app_base_url=app_base_url
+                )
+            except Exception as exc:
+                logger.warning(f'企微一键分发自建应用私信失败：{exc}')
+                app_res = {
+                    'ok': False,
+                    'mode': app_mode,
+                    'message': str(exc),
+                    'attendeeCount': 0,
+                    'sentMinutesCount': 0,
+                    'sentActionCardCount': 0,
+                    'unassignedActionCount': 0,
+                }
+            webhook_res = None
+            if effective_mode == 'both':
+                webhook_res = await cls._deliver_wecom_webhook_card(
+                    query_db,
+                    title=f'会议纪要：{meeting.title}（v{minutes.version}）',
+                    markdown=minutes.summary_md or '',
+                    url=f'{base_url}/m/minutes/{minutes_id}' if base_url else '',
+                )
+            combined = cls._merge_wecom_receipt(effective_mode, webhook=webhook_res, app=app_res)
+
+        push_time = TimezoneUtil.utc_now()
+        if effective_mode == 'webhook':
+            status = '1' if bool(webhook_res and webhook_res.get('ok')) else '2'
+        elif effective_mode == 'app':
+            status = '1' if bool(app_res and app_res.get('ok')) else '2'
+        else:
+            status = '1' if bool((webhook_res and webhook_res.get('ok')) or (app_res and app_res.get('ok'))) else '2'
+
+        message_parts = [f'deliveryMode={effective_mode}']
+        if app_res is not None:
+            message_parts.append(str(app_res.get('message') or ''))
+        if webhook_res is not None:
+            message_parts.append(f'webhook={"ok" if webhook_res.get("ok") else "fail"}')
+        message = ' '.join(part for part in message_parts if part)
+        await MeetingDao.update_minutes_wecom_push(
+            query_db, minutes_id, status=status, time=push_time, message=message
+        )
+        await query_db.commit()
+
+        result: dict[str, Any] = {
+            'mode': app_mode,
+            'deliveryMode': effective_mode,
+            'ok': status == '1',
+            'attendeeCount': int((app_res or {}).get('attendeeCount') or 0),
+            'sentMinutesCount': int((app_res or {}).get('sentMinutesCount') or 0),
+            'sentActionCardCount': int((app_res or {}).get('sentActionCardCount') or 0),
+            'unassignedActionCount': int((app_res or {}).get('unassignedActionCount') or 0),
+            'pushStatus': status,
+            'pushTime': push_time,
+            'message': message,
+        }
+        if webhook_res is not None:
+            result['webhook'] = webhook_res
+        if app_res is not None:
+            result['app'] = app_res
+        return result

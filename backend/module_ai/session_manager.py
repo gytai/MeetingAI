@@ -1035,10 +1035,64 @@ class MeetingSessionManager:
         except Exception:
             return 0, 0
 
+    @staticmethod
+    async def _load_known_speakers(meeting_id: int) -> list[Any]:
+        """加载本场参会人声纹锚点（听声辨人：命中直接显示真实姓名）。"""
+        try:
+            import json
+
+            import numpy as np  # noqa: PLC0415
+            from sqlalchemy import select  # noqa: PLC0415
+
+            from module_ai.speaker_diarizer import KnownSpeakerProfile  # noqa: PLC0415
+            from module_meeting.dao.meeting_dao import MeetingDao  # noqa: PLC0415
+            from module_meeting.entity.do.meeting_do import MtMeetingAttendee  # noqa: PLC0415
+
+            async with DataSourceRegistry.session(log_sql=False) as db:
+                attendees = (
+                    (
+                        await db.execute(
+                            select(MtMeetingAttendee).where(MtMeetingAttendee.meeting_id == meeting_id)
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                user_ids = [int(a.user_id) for a in attendees if a.user_id is not None]
+                if not user_ids:
+                    return []
+                voiceprints = await MeetingDao.get_voiceprints_by_user_ids(db, user_ids)
+                name_map = {
+                    int(a.user_id): (a.display_name or '') for a in attendees if a.user_id is not None
+                }
+                profiles: list[Any] = []
+                for vp in voiceprints:
+                    emb = vp.embedding_json
+                    if isinstance(emb, str):
+                        try:
+                            emb = json.loads(emb)
+                        except (ValueError, TypeError):
+                            continue
+                    if not isinstance(emb, list) or not emb:
+                        continue
+                    profiles.append(
+                        KnownSpeakerProfile(
+                            user_id=int(vp.user_id),
+                            wecom_userid=vp.wecom_userid or '',
+                            display_name=vp.display_name or name_map.get(int(vp.user_id)) or f'用户{vp.user_id}',
+                            embedding=np.asarray(emb, dtype=np.float32),
+                        )
+                    )
+                return profiles
+        except Exception as exc:
+            logger.debug(f'会议 {meeting_id} 加载参会人声纹失败（已忽略）: {exc}')
+            return []
+
     async def _ensure_asr_pipeline(self, session: MeetingSession, sample_rate: int = 16000) -> None:
         if session.asr_task is not None and not session.asr_task.done():
             return
         cfg = await self._load_ai_config()
+        known_speakers = await self._load_known_speakers(session.meeting_id)
 
         async def _on_asr_status(available: bool, reason: str) -> None:
             changed = session.asr_available != available
@@ -1068,7 +1122,9 @@ class MeetingSessionManager:
         async def _asr_loop() -> None:
             assert session.audio_queue is not None
             try:
-                async for chunk in asr_provider.stream_transcribe(session.audio_queue, sample_rate=sample_rate):
+                async for chunk in asr_provider.stream_transcribe(
+                    session.audio_queue, sample_rate=sample_rate, known_speakers=known_speakers
+                ):
                     if chunk.content:
                         await self._ingest_transcript_chunk(session, chunk, trigger_slow_brain=False)
             except asyncio.CancelledError:

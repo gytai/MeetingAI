@@ -8,6 +8,20 @@ from common.types import ApiUtcDateTime
 from common.vo import CamelModel
 
 
+class MeetingAttendeeModel(CamelModel):
+    """会议参会人（企微选人组件 / 手动录入）。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    attendee_id: int | None = Field(default=None, description='参会人ID')
+    meeting_id: int | None = Field(default=None, description='会议ID')
+    user_id: int | None = Field(default=None, description='系统用户ID')
+    wecom_userid: str | None = Field(default=None, max_length=128, description='企微 userid')
+    display_name: str | None = Field(default=None, max_length=64, description='显示姓名')
+    role: Literal['host', 'attendee', 'cc'] | str = Field(default='attendee', description='角色（host/attendee/cc）')
+    create_time: ApiUtcDateTime | None = Field(default=None, description='入库时间（UTC）')
+
+
 class MeetingModel(CamelModel):
     """智能会议主表对应 Pydantic 模型。"""
 
@@ -36,6 +50,12 @@ class MeetingModel(CamelModel):
     start_time: ApiUtcDateTime | None = Field(default=None, description='实际开始时间（UTC）')
     end_time: ApiUtcDateTime | None = Field(default=None, description='实际结束时间（UTC）')
     planned_start_time: ApiUtcDateTime | None = Field(default=None, description='计划开始时间（UTC，供会前提醒）')
+    planned_end_time: ApiUtcDateTime | None = Field(default=None, description='计划结束时间（UTC，供企微日程同步）')
+    location: str | None = Field(default=None, max_length=128, description='会议地点')
+    wecom_schedule_id: str | None = Field(default=None, max_length=128, description='企微日程ID')
+    pre_remind_sent: Literal['0', '1'] | None = Field(default=None, description='会前提醒已发标记（0未发 1已发）')
+    attendees: list['MeetingAttendeeModel'] | None = Field(default=None, description='参会人名单（企微选人组件）')
+    sync_wecom_schedule: bool = Field(default=True, description='是否同步企微日程（传入计划开始时间时默认开启）')
     del_flag: Literal['0', '2'] | None = Field(default=None, description='删除标志（0存在 2删除）')
     create_by: str | None = Field(default=None, description='创建者')
     create_time: ApiUtcDateTime | None = Field(default=None, description='创建时间（UTC）')
@@ -206,6 +226,9 @@ class MinutesModel(CamelModel):
     feishu_msg_id: str | None = Field(default=None, description='飞书群卡片 message_id')
     push_status: Literal['0', '1', '2'] | None = Field(default=None, description='飞书同步状态（0未推送 1已推飞书 2推送失败）')
     push_time: ApiUtcDateTime | None = Field(default=None, description='最近一次推送飞书时间（UTC）')
+    wecom_push_status: Literal['0', '1', '2'] | None = Field(default=None, description='企微推送状态')
+    wecom_push_time: ApiUtcDateTime | None = Field(default=None, description='最近一次推送企微时间（UTC）')
+    wecom_push_message: str | None = Field(default=None, description='最近一次企微推送回执说明')
     create_by: str | None = Field(default=None, description='创建/生成者')
     create_time: ApiUtcDateTime | None = Field(default=None, description='创建时间（UTC）')
     update_by: str | None = Field(default=None, description='修改者')
@@ -254,6 +277,9 @@ class ActionItemModel(CamelModel):
     priority: Literal['1', '2', '3'] | None = Field(default=None, description='优先级（1高 2中 3低）')
     due_date: date | None = Field(default=None, description='截止日期（YYYY-MM-DD）')
     feishu_task_guid: str | None = Field(default=None, max_length=128, description='同步后的飞书任务 GUID')
+    wecom_userid: str | None = Field(default=None, max_length=128, description='责任人企微 userid')
+    wecom_card_task_id: str | None = Field(default=None, max_length=128, description='企微交互卡片 task_id')
+    completed_time: ApiUtcDateTime | None = Field(default=None, description='实际完成时间（UTC）')
     status: Literal['0', '1', '2', '3'] | None = Field(
         default=None, description='待办状态（0待处理 1进行中 2已完成 3已取消）'
     )
@@ -332,6 +358,23 @@ class MeetingAIConfigModel(CamelModel):
         default='', description='企微机器人签名密钥（查询时脱敏返回，空串或 ****** 不覆盖原值）'
     )
     push_wecom_secret_configured: bool = Field(default=False, description='是否已配置企微签名密钥')
+    push_wecom_delivery_mode: str = Field(
+        default='webhook', description='企微投递方式（webhook=群机器人 / app=自建应用私信 / both=双路合并）'
+    )
+    remind_upcoming_enabled: str = Field(default='1', description='会前提醒总开关（1开 0关）')
+    remind_upcoming_lead_minutes: int = Field(default=10, ge=1, le=120, description='会前提醒提前分钟数（1-120）')
+    remind_overdue_enabled: str = Field(default='1', description='逾期待办催办总开关（1开 0关）')
+    wecom_mode: str = Field(default='mock', description='企微自建应用运行模式（mock/real）')
+    wecom_corp_id: str = Field(default='', description='企微自建应用 CorpID')
+    wecom_agent_id: str = Field(default='', description='企微自建应用 AgentID')
+    wecom_secret: str = Field(default='', description='企微自建应用 Secret（脱敏返回，****** 不覆盖原值）')
+    wecom_callback_token: str = Field(default='', description='企微回调 Token（脱敏返回）')
+    wecom_callback_aes_key: str = Field(default='', description='企微回调 EncodingAESKey（脱敏返回）')
+    wecom_app_base_url: str = Field(default='', description='企微工作台 H5 公网基址（进入会议室链接）')
+    wecom_doc_export_enabled: str = Field(default='0', description='企微文档导出扩展开关（0关 1开）')
+    wecom_secret_configured: bool = Field(default=False, description='是否已配置企微自建应用 Secret')
+    wecom_callback_token_configured: bool = Field(default=False, description='是否已配置企微回调 Token')
+    wecom_callback_aes_key_configured: bool = Field(default=False, description='是否已配置企微回调 EncodingAESKey')
 
     @model_validator(mode='before')
     @classmethod
@@ -427,3 +470,60 @@ class AbortUploadRequestModel(CamelModel):
 
     meeting_id: int = Field(description='会议ID')
     reason: str | None = Field(default=None, max_length=128, description='可选：取消原因（如 user_cancelled）')
+
+
+class WeComUserBindModel(CamelModel):
+    """已绑定企微的用户列表项。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    bind_id: int | None = Field(default=None, description='绑定ID')
+    user_id: int | None = Field(default=None, description='系统用户ID')
+    corp_id: str | None = Field(default=None, description='企业ID')
+    wecom_userid: str | None = Field(default=None, description='企微 userid')
+    wecom_name: str | None = Field(default=None, description='企微姓名')
+    avatar_url: str | None = Field(default=None, description='头像URL')
+    dept_name: str | None = Field(default=None, description='部门名称')
+    create_time: ApiUtcDateTime | None = Field(default=None, description='绑定时间（UTC）')
+
+
+class WeComUserBindRequestModel(CamelModel):
+    """手动绑定企微用户请求模型。"""
+
+    user_id: int = Field(description='系统用户ID')
+    wecom_userid: str = Field(min_length=1, max_length=128, description='企微 userid')
+    wecom_name: str = Field(default='', max_length=64, description='企微姓名')
+    avatar_url: str = Field(default='', max_length=500, description='头像URL')
+    dept_name: str = Field(default='', max_length=128, description='部门名称')
+    corp_id: str = Field(default='', max_length=128, description='企业ID（留空取系统配置）')
+
+
+class WeComLoginRequestModel(CamelModel):
+    """企微 OAuth 免登请求模型。"""
+
+    code: str = Field(default='', max_length=256, description='企微 OAuth 临时授权码')
+    mock_userid: str | None = Field(default=None, max_length=128, description='mock 模式指定 userid')
+    mock_name: str | None = Field(default=None, max_length=64, description='mock 模式指定姓名')
+
+
+class VoiceprintStatusModel(CamelModel):
+    """当前用户声纹状态。"""
+
+    enrolled: bool = Field(default=False, description='是否已建档')
+    user_id: int | None = Field(default=None, description='系统用户ID')
+    wecom_userid: str | None = Field(default=None, description='企微 userid')
+    display_name: str | None = Field(default=None, description='显示姓名')
+    sample_count: int = Field(default=0, description='累计样本数')
+    engine_version: str = Field(default='', description='声纹引擎版本')
+    dimension: int = Field(default=0, description='声纹向量维度')
+    updated_at: ApiUtcDateTime | None = Field(default=None, description='最近更新时间（UTC）')
+
+
+class BindMeetingSpeakerRequestModel(CamelModel):
+    """会议逐字稿说话人批量绑定企微同事请求模型。"""
+
+    speaker_label: str = Field(min_length=1, max_length=64, description='原说话人标签（如 说话人 2）')
+    display_name: str = Field(min_length=1, max_length=64, description='真实企微同事姓名')
+    wecom_userid: str | None = Field(default=None, max_length=128, description='企微 userid（可选，用于反哺声纹档案）')
+    user_id: int | None = Field(default=None, description='系统用户ID（可选）')
+    enroll_voiceprint: bool = Field(default=False, description='是否同时把该说话人清晰语音写入声纹档案')

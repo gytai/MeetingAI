@@ -21,6 +21,10 @@ PUSH_FEISHU_ENABLED_KEY = 'meeting.push.feishu.enabled'
 PUSH_WECOM_ENABLED_KEY = 'meeting.push.wecom.enabled'
 PUSH_WECOM_WEBHOOK_URL_KEY = 'meeting.push.wecom.webhook_url'
 PUSH_WECOM_SECRET_KEY = 'meeting.push.wecom.secret'
+PUSH_WECOM_DELIVERY_MODE_KEY = 'meeting.push.wecom.delivery_mode'
+REMIND_UPCOMING_ENABLED_KEY = 'meeting.remind.upcoming.enabled'
+REMIND_UPCOMING_LEAD_MINUTES_KEY = 'meeting.remind.upcoming.lead_minutes'
+REMIND_OVERDUE_ENABLED_KEY = 'meeting.remind.overdue.enabled'
 
 
 class PushChannel(ABC):
@@ -68,8 +72,17 @@ class PushChannel(ABC):
 
 
 async def load_push_settings(db: AsyncSession) -> dict[str, str]:
-    """读取推送通道相关 sys_config 开关与参数（缺省：飞书开、企微关）。"""
-    keys = [PUSH_FEISHU_ENABLED_KEY, PUSH_WECOM_ENABLED_KEY, PUSH_WECOM_WEBHOOK_URL_KEY, PUSH_WECOM_SECRET_KEY]
+    """读取推送通道与提醒相关 sys_config 开关/参数（缺省：飞书开、企微关、webhook 投递）。"""
+    keys = [
+        PUSH_FEISHU_ENABLED_KEY,
+        PUSH_WECOM_ENABLED_KEY,
+        PUSH_WECOM_WEBHOOK_URL_KEY,
+        PUSH_WECOM_SECRET_KEY,
+        PUSH_WECOM_DELIVERY_MODE_KEY,
+        REMIND_UPCOMING_ENABLED_KEY,
+        REMIND_UPCOMING_LEAD_MINUTES_KEY,
+        REMIND_OVERDUE_ENABLED_KEY,
+    ]
     rows = (
         (await db.execute(select(SysConfig).where(SysConfig.config_key.in_(keys)))).scalars().all()
     )
@@ -79,6 +92,10 @@ async def load_push_settings(db: AsyncSession) -> dict[str, str]:
         'wecom_enabled': stored.get(PUSH_WECOM_ENABLED_KEY, '0').strip() or '0',
         'wecom_webhook_url': stored.get(PUSH_WECOM_WEBHOOK_URL_KEY, '').strip(),
         'wecom_secret': stored.get(PUSH_WECOM_SECRET_KEY, '').strip(),
+        'wecom_delivery_mode': stored.get(PUSH_WECOM_DELIVERY_MODE_KEY, 'webhook').strip() or 'webhook',
+        'remind_upcoming_enabled': stored.get(REMIND_UPCOMING_ENABLED_KEY, '1').strip() or '1',
+        'remind_upcoming_lead_minutes': stored.get(REMIND_UPCOMING_LEAD_MINUTES_KEY, '10').strip() or '10',
+        'remind_overdue_enabled': stored.get(REMIND_OVERDUE_ENABLED_KEY, '1').strip() or '1',
     }
 
 

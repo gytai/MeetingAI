@@ -76,6 +76,56 @@ export const constantRoutes: AppRouteRecord[] = [
     meta: { title: '认证未完成', titleKey: 'layout:routes.authError' },
   },
   {
+    path: '/m',
+    component: () => import('@/views/meeting/mobile/MobileLayout.vue'),
+    hidden: true,
+    redirect: '/m/home',
+    children: [
+      {
+        path: 'auth',
+        component: () => import('@/views/meeting/mobile/auth/index.vue'),
+        name: 'WecomMobileAuth',
+        meta: { title: '企微免登', noCache: true },
+      },
+      {
+        path: 'home',
+        component: () => import('@/views/meeting/mobile/home/index.vue'),
+        name: 'WecomMobileHome',
+        meta: { title: '小美会议助手', noCache: true },
+      },
+      {
+        path: 'book',
+        component: () => import('@/views/meeting/mobile/book/index.vue'),
+        name: 'WecomMobileBook',
+        meta: { title: '预定会议', noCache: true },
+      },
+      {
+        path: 'room/:meetingId(\\d+)',
+        component: () => import('@/views/meeting/mobile/room/index.vue'),
+        name: 'WecomMobileRoom',
+        meta: { title: '面聊录音室', noCache: true },
+      },
+      {
+        path: 'minutes/:minutesId(\\d+)',
+        component: () => import('@/views/meeting/mobile/minutes/index.vue'),
+        name: 'WecomMobileMinutes',
+        meta: { title: '纪要与待办', noCache: true },
+      },
+      {
+        path: 'todos',
+        component: () => import('@/views/meeting/mobile/todos/index.vue'),
+        name: 'WecomMobileTodos',
+        meta: { title: '我的待办', noCache: true },
+      },
+      {
+        path: 'voiceprint',
+        component: () => import('@/views/meeting/mobile/voiceprint/index.vue'),
+        name: 'WecomMobileVoiceprint',
+        meta: { title: '我的声纹', noCache: true },
+      },
+    ],
+  },
+  {
     path: '/:pathMatch(.*)*',
     component: () => import('@/views/error/404.vue'),
     meta: { title: '找不到网页', titleKey: 'layout:routes.notFound' },

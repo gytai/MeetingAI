@@ -124,3 +124,50 @@ class WeComChannel(PushChannel):
         )
         res['message'] = '企微连通测试消息已发送' if not self.is_mock else '企微通道处于 mock 模式，返回稳定假回执'
         return res
+
+    # --------------------- 自建应用私信（方案 1 全闭环） ---------------------
+
+    async def push_to_users(
+        self,
+        db: AsyncSession,
+        *,
+        userids: list[str],
+        title: str,
+        markdown: str,
+        url: str = '',
+    ) -> dict[str, Any]:
+        """通过企微自建应用给指定 userid 私发消息。
+
+        委托 module_wecom.message_service（mock/real 双模式），不改变本类既有
+        Webhook 群推接口与行为。未配置自建应用时 message_service 以 mock 模式工作。
+        """
+        from module_wecom.message_service import WeComMessageService  # noqa: PLC0415
+
+        content = f'**{title}**\n{markdown}'
+        if url:
+            content += f'\n[查看详情]({url})'
+        return await WeComMessageService._send(
+            db,
+            userids=userids,
+            payload=WeComMessageService._markdown_payload(content),
+        )
+
+    async def push_action_card_to_user(
+        self,
+        db: AsyncSession,
+        *,
+        userid: str,
+        task_title: str,
+        task_id: str,
+        meeting_title: str = '',
+    ) -> dict[str, Any]:
+        """给责任人私发按钮交互卡片（委托 module_wecom.message_service）。"""
+        from module_wecom.message_service import WeComMessageService  # noqa: PLC0415
+
+        return await WeComMessageService.send_action_interactive_card(
+            db,
+            userid=userid,
+            task_title=task_title,
+            task_id=task_id,
+            meeting_title=meeting_title,
+        )

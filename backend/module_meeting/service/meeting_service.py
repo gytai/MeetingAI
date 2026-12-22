@@ -153,6 +153,57 @@ class MeetingService:
         base_dict['reprocessing'] = RecordingService.is_reprocessing(meeting_id)
         return MeetingDetailModel(**base_dict)
 
+    @staticmethod
+    async def _sync_wecom_schedule(
+        db: AsyncSession,
+        meeting_id: int,
+        *,
+        title: str,
+        start_time: Any,
+        end_time: Any = None,
+        location: str = '',
+        attendees: list[dict[str, Any]] | None = None,
+        schedule_id: str = '',
+        delete: bool = False,
+    ) -> str:
+        """同步企微日程（创建/更新/删除），失败只记告警并返回空串。"""
+        from module_wecom.schedule_service import WeComScheduleService  # noqa: PLC0415
+
+        try:
+            if delete:
+                if schedule_id:
+                    await WeComScheduleService.delete_schedule(db, schedule_id=schedule_id, meeting_id=meeting_id)
+                return ''
+            if schedule_id:
+                res = await WeComScheduleService.update_schedule(
+                    db,
+                    schedule_id=schedule_id,
+                    meeting_id=meeting_id,
+                    title=title,
+                    start_time=start_time,
+                    end_time=end_time,
+                    location=location,
+                    attendees=attendees,
+                )
+            else:
+                res = await WeComScheduleService.create_schedule(
+                    db,
+                    meeting_id=meeting_id,
+                    title=title,
+                    start_time=start_time,
+                    end_time=end_time,
+                    location=location,
+                    attendees=attendees,
+                )
+            new_id = str(res.get('schedule_id') or '')
+            if new_id:
+                await MeetingDao.edit_meeting_dao(db, meeting_id, {'wecom_schedule_id': new_id})
+                await db.commit()
+            return new_id
+        except Exception as exc:
+            logger.warning(f'会议 {meeting_id} 企微日程同步失败（已忽略，不影响会议保存）: {exc}')
+            return ''
+
     @classmethod
     async def add_meeting_services(
         cls,
@@ -201,9 +252,14 @@ class MeetingService:
             'remark': meeting_model.remark,
             'series_key': (meeting_model.series_key or '').strip(),
             'planned_start_time': meeting_model.planned_start_time,
+            'planned_end_time': meeting_model.planned_end_time,
+            'location': meeting_model.location or '',
         }
+        attendees = [a.model_dump() for a in (meeting_model.attendees or [])]
         try:
             db_meeting = await MeetingDao.add_meeting_dao(query_db, payload)
+            if attendees:
+                await MeetingDao.replace_attendees(query_db, db_meeting.meeting_id, attendees)
             if key:
                 # 与建会同一事务写入映射：响应丢失后同键重试仍返回同一真实 meetingId
                 await MeetingDao.add_meeting_idempotency_dao(
@@ -216,6 +272,19 @@ class MeetingService:
                 )
             await query_db.commit()
             await query_db.refresh(db_meeting)
+
+            # 企微日程同步（失败只记告警，不阻断会议保存）
+            if meeting_model.sync_wecom_schedule and meeting_model.planned_start_time:
+                await cls._sync_wecom_schedule(
+                    query_db,
+                    db_meeting.meeting_id,
+                    title=title,
+                    start_time=meeting_model.planned_start_time,
+                    end_time=meeting_model.planned_end_time,
+                    location=meeting_model.location or '',
+                    attendees=attendees,
+                )
+                await query_db.refresh(db_meeting)
             return cls._serialize_model(db_meeting)
         except IntegrityError:
             # 并发同键建会：唯一约束拦截后回滚本次插入，改查已提交的那一条
@@ -302,13 +371,15 @@ class MeetingService:
             'remark',
             'series_key',
             'planned_start_time',
+            'planned_end_time',
+            'location',
             'update_by',
         }
         update_data = {
             k: v
             for k, v in meeting_model.model_dump(exclude_unset=True).items()
-            # planned_start_time 允许显式传 null：编辑时清空计划开始时间（后端置 NULL）；其余字段仍忽略 null
-            if k in allowed_fields and (v is not None or k == 'planned_start_time')
+            # planned_start_time/planned_end_time 允许显式传 null：编辑时清空计划时间（后端置 NULL）；其余字段仍忽略 null
+            if k in allowed_fields and (v is not None or k in ('planned_start_time', 'planned_end_time'))
         }
         if 'title' in update_data:
             title = str(update_data['title']).strip()
@@ -320,9 +391,44 @@ class MeetingService:
             if wake_word:
                 update_data['wake_word'] = wake_word
 
+        # 参会人名册：传入 attendees 时整场替换
+        attendees_payload: list[dict[str, Any]] | None = None
+        submitted = meeting_model.model_dump(exclude_unset=True)
+        raw_attendees = submitted.get('attendees')
+        if raw_attendees is not None:
+            attendees_payload = []
+            for item in raw_attendees:
+                if isinstance(item, dict):
+                    attendees_payload.append(
+                        {
+                            'user_id': item.get('user_id'),
+                            'wecom_userid': item.get('wecom_userid') or '',
+                            'display_name': item.get('display_name') or '',
+                            'role': item.get('role') or 'attendee',
+                        }
+                    )
+
         try:
             await MeetingDao.edit_meeting_dao(query_db, meeting_model.meeting_id, update_data)
+            if attendees_payload is not None:
+                await MeetingDao.replace_attendees(query_db, meeting_model.meeting_id, attendees_payload)
             await query_db.commit()
+
+            # 企微日程同步（更新），失败只记告警
+            sync_flag = submitted.get('sync_wecom_schedule')
+            if sync_flag is None:
+                sync_flag = meeting_model.sync_wecom_schedule
+            if sync_flag and (meeting_model.planned_start_time or update_data.get('planned_start_time')):
+                await cls._sync_wecom_schedule(
+                    query_db,
+                    meeting_model.meeting_id,
+                    title=update_data.get('title') or existing.title,
+                    start_time=update_data.get('planned_start_time') or existing.planned_start_time,
+                    end_time=update_data.get('planned_end_time') or existing.planned_end_time,
+                    location=update_data.get('location') or existing.location or '',
+                    attendees=attendees_payload,
+                    schedule_id=existing.wecom_schedule_id or '',
+                )
             return CrudResponseModel(is_success=True, message='修改成功')
         except Exception as exc:
             await query_db.rollback()
@@ -341,9 +447,21 @@ class MeetingService:
         :return: 操作结果
         """
         id_list = cls.parse_ids(meeting_ids, '会议ID')
+        # 删除前先取企微日程ID（删除后逻辑仍可查到，但先取更稳妥）
+        schedule_ids: dict[int, str] = {}
+        for mid in id_list:
+            try:
+                meeting = await MeetingDao.get_meeting_by_id(query_db, mid)
+                if meeting and meeting.wecom_schedule_id:
+                    schedule_ids[mid] = meeting.wecom_schedule_id
+            except Exception:
+                pass
         try:
             await MeetingDao.soft_delete_meetings_dao(query_db, id_list, update_by=update_by)
             await query_db.commit()
+            # 企微日程删除（失败只记告警）
+            for mid, sid in schedule_ids.items():
+                await cls._sync_wecom_schedule(query_db, mid, title='', start_time=None, schedule_id=sid, delete=True)
             return CrudResponseModel(is_success=True, message='删除成功')
         except Exception as exc:
             await query_db.rollback()
@@ -586,3 +704,40 @@ class MeetingService:
     ) -> list[dict[str, Any]]:
         """带出同系列上次会议的未完成待办（上期复盘）。"""
         return await MeetingDao.get_series_pending_actions(query_db, series_key, exclude_meeting_id)
+
+    # ========================== 参会人名册 ==========================
+
+    @classmethod
+    async def get_attendees_services(cls, query_db: AsyncSession, meeting_id: int) -> list[dict[str, Any]]:
+        """查询会议参会人名册。"""
+        meeting = await MeetingDao.get_meeting_by_id(query_db, meeting_id)
+        if not meeting:
+            raise ServiceException(message='会议不存在或已被删除')
+        rows = await MeetingDao.get_attendees_by_meeting(query_db, meeting_id)
+        return [cls._serialize_model(row) for row in rows]
+
+    @classmethod
+    async def replace_attendees_services(
+        cls, query_db: AsyncSession, meeting_id: int, attendees: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """整场替换参会人名册。"""
+        meeting = await MeetingDao.get_meeting_by_id(query_db, meeting_id)
+        if not meeting:
+            raise ServiceException(message='会议不存在或已被删除')
+        payload = [
+            {
+                'user_id': item.get('user_id') or item.get('userId'),
+                'wecom_userid': item.get('wecom_userid') or item.get('wecomUserId') or '',
+                'display_name': item.get('display_name') or item.get('displayName') or '',
+                'role': item.get('role') or 'attendee',
+            }
+            for item in attendees
+            if isinstance(item, dict)
+        ]
+        try:
+            rows = await MeetingDao.replace_attendees(query_db, meeting_id, payload)
+            await query_db.commit()
+            return [cls._serialize_model(row) for row in rows]
+        except Exception as exc:
+            await query_db.rollback()
+            raise exc

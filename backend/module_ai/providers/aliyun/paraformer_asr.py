@@ -138,6 +138,7 @@ class AliyunParaformerASRProvider(BaseASRProvider):
         self,
         audio_queue: asyncio.Queue[bytes | None],
         sample_rate: int = 16000,
+        known_speakers: list[Any] | None = None,
     ) -> AsyncIterator[TranscriptChunk]:
         if not self.api_key:
             logger.warning('AliyunParaformerASRProvider 未配置 API Key，无法启动实时转写')
@@ -151,7 +152,12 @@ class AliyunParaformerASRProvider(BaseASRProvider):
             'OpenAI-Beta': 'realtime=v1',
         }
         session_start_ms = int(time.time() * 1000)
-        diarizer = RealtimeSpeakerDiarizer(sample_rate=sample_rate)
+        from module_ai.speaker_diarizer import KnownSpeakerProfile  # noqa: PLC0415
+
+        diarizer = RealtimeSpeakerDiarizer(
+            sample_rate=sample_rate,
+            known_speakers=[k for k in (known_speakers or []) if isinstance(k, KnownSpeakerProfile)],
+        )
 
         while True:
             first_frame = await audio_queue.get()

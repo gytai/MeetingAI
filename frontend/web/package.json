@@ -15,7 +15,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "pnpm run test:unit && pnpm run test:contract",
-    "test:unit": "pnpm run test:auth-center && pnpm run test:plugin && pnpm run test:job && pnpm run test:session",
+    "test:unit": "pnpm run test:auth-center && pnpm run test:plugin && pnpm run test:meeting && pnpm run test:job && pnpm run test:session",
     "test:contract": "pnpm run test:time",
     "test:job": "node tests/run-tests.js job",
     "test:plugin": "node tests/run-tests.js plugins",
@@ -24,7 +24,8 @@
     "preview": "vite preview",
     "test:session": "node --experimental-vm-modules --test tests/security/logout.test.mjs",
     "i18n:check": "node scripts/check-i18n.mjs && x18n --root . check --json",
-    "test:i18n": "node --test tests/i18n/*.test.mjs"
+    "test:i18n": "node --test tests/i18n/*.test.mjs",
+    "test:meeting": "node tests/run-tests.js meeting"
   },
   "repository": {
     "type": "git",

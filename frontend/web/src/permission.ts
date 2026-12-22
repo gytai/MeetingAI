@@ -20,6 +20,7 @@ const whiteList = [
   '/auth-center/consent',
   '/auth-center/change-password',
   '/auth-center/error',
+  '/m/auth',
 ]
 
 const isWhiteList = (path: string) => {
@@ -89,6 +90,9 @@ router.beforeEach(async (to) => {
       return true
     }
     NProgress.done()
+    if (to.path === '/m' || to.path.startsWith('/m/')) {
+      return `/m/auth?redirect=${encodeURIComponent(to.fullPath)}`
+    }
     return `/login?redirect=${to.fullPath}` // 否则全部重定向到登录页
   }
 })

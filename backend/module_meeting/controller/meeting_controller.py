@@ -14,6 +14,7 @@ from module_admin.entity.vo.user_vo import CurrentUserModel
 from module_meeting.entity.vo.meeting_vo import (
     InsightFeedbackModel,
     InsightModel,
+    MeetingAttendeeModel,
     MeetingDetailModel,
     MeetingEndRequestModel,
     MeetingModel,
@@ -257,6 +258,38 @@ async def get_meeting_qa_logs(
     rows = await MeetingService.get_qa_logs_services(query_db, meeting_id)
     logger.info(f'获取会议 {meeting_id} 问答历史成功，共 {len(rows)} 条')
     return ResponseUtil.success(data=rows)
+
+
+@meeting_controller.get(
+    '/{meeting_id}/attendees',
+    summary='获取会议参会人名册',
+    description='获取指定会议的参会人名单（企微选人组件写入）',
+    response_model=DataResponseModel[list[MeetingAttendeeModel]],
+    dependencies=[UserInterfaceAuthDependency('meeting:meeting:query')],
+)
+async def get_meeting_attendees(
+    meeting_id: Annotated[int, Path(description='会议ID')],
+    query_db: Annotated[AsyncSession, DBSessionDependency()],
+) -> Response:
+    rows = await MeetingService.get_attendees_services(query_db, meeting_id)
+    return ResponseUtil.success(data=rows)
+
+
+@meeting_controller.put(
+    '/{meeting_id}/attendees',
+    summary='整场替换会议参会人名册',
+    description='按传入名单整场替换会议参会人（企微 userid / 姓名 / 角色）',
+    response_model=DataResponseModel[list[MeetingAttendeeModel]],
+    dependencies=[UserInterfaceAuthDependency('meeting:meeting:edit')],
+)
+@Log(title='智能会议-参会人', business_type=BusinessType.UPDATE)
+async def put_meeting_attendees(
+    meeting_id: Annotated[int, Path(description='会议ID')],
+    query_db: Annotated[AsyncSession, DBSessionDependency()],
+    attendees: Annotated[list[dict[str, Any]], Body(description='参会人名单')],
+) -> Response:
+    rows = await MeetingService.replace_attendees_services(query_db, meeting_id, attendees)
+    return ResponseUtil.success(msg='参会人已更新', data=rows)
 
 
 @meeting_controller.delete(

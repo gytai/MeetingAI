@@ -55,9 +55,34 @@ class MeetingConfigService:
         ('push_wecom_enabled', 'meeting.push.wecom.enabled', '推送通道-企微开关', '0', False),
         ('push_wecom_webhook_url', 'meeting.push.wecom.webhook_url', '推送通道-企微机器人Webhook地址', '', False),
         ('push_wecom_secret', 'meeting.push.wecom.secret', '推送通道-企微签名密钥', '', True),
+        (
+            'push_wecom_delivery_mode',
+            'meeting.push.wecom.delivery_mode',
+            '推送通道-企微投递方式',
+            'webhook',
+            False,
+        ),
+        ('remind_upcoming_enabled', 'meeting.remind.upcoming.enabled', '会前提醒-总开关', '1', False),
+        ('remind_upcoming_lead_minutes', 'meeting.remind.upcoming.lead_minutes', '会前提醒-提前分钟数', '10', False),
+        ('remind_overdue_enabled', 'meeting.remind.overdue.enabled', '逾期待办催办-总开关', '1', False),
+        # 企微自建应用（方案 1 全闭环）
+        ('wecom_mode', 'meeting.wecom.mode', '企微自建应用-运行模式', 'mock', False),
+        ('wecom_corp_id', 'meeting.wecom.corp_id', '企微自建应用-CorpID', '', False),
+        ('wecom_agent_id', 'meeting.wecom.agent_id', '企微自建应用-AgentID', '', False),
+        ('wecom_secret', 'meeting.wecom.secret', '企微自建应用-Secret', '', True),
+        ('wecom_callback_token', 'meeting.wecom.callback_token', '企微自建应用-回调Token', '', True),
+        ('wecom_callback_aes_key', 'meeting.wecom.callback_aes_key', '企微自建应用-回调AESKey', '', True),
+        ('wecom_app_base_url', 'meeting.wecom.app_base_url', '企微自建应用-应用访问基址', '', False),
+        ('wecom_doc_export_enabled', 'meeting.wecom.doc_export_enabled', '企微自建应用-文档导出开关', '0', False),
     )
 
-    INT_FIELDS = {'slow_brain_interval', 'slow_brain_threshold', 'slow_brain_cooldown', 'followup_window'}
+    INT_FIELDS = {
+        'slow_brain_interval',
+        'slow_brain_threshold',
+        'slow_brain_cooldown',
+        'followup_window',
+        'remind_upcoming_lead_minutes',
+    }
 
     @staticmethod
     def mask_secret(raw_secret: str) -> str:
@@ -116,11 +141,19 @@ class MeetingConfigService:
                     data['feishu_webhook_secret_configured'] = bool(raw_val.strip())
                 elif field_name == 'push_wecom_secret':
                     data['push_wecom_secret_configured'] = bool(raw_val.strip())
+                elif field_name == 'wecom_secret':
+                    data['wecom_secret_configured'] = bool(raw_val.strip())
+                elif field_name == 'wecom_callback_token':
+                    data['wecom_callback_token_configured'] = bool(raw_val.strip())
+                elif field_name == 'wecom_callback_aes_key':
+                    data['wecom_callback_aes_key_configured'] = bool(raw_val.strip())
             elif field_name in cls.INT_FIELDS:
                 try:
                     data[field_name] = int(raw_val)
                 except (TypeError, ValueError):
                     data[field_name] = int(default_val)
+                if field_name == 'remind_upcoming_lead_minutes':
+                    data[field_name] = max(1, min(120, int(data[field_name])))
             else:
                 data[field_name] = raw_val
 

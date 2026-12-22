@@ -98,6 +98,7 @@ class MockASRProvider(BaseASRProvider):
         self,
         audio_queue: asyncio.Queue[bytes | None],
         sample_rate: int = 16000,
+        known_speakers: list[Any] | None = None,
     ) -> AsyncIterator[TranscriptChunk]:
         try:
             while True:

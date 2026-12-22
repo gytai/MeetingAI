@@ -170,6 +170,7 @@ class MinutesGenerator:
         qa_logs: list[dict[str, Any]],
         *,
         allow_mock_fallback: bool = True,
+        attendees: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """
         生成结构化会议纪要与行动项清单。
@@ -196,6 +197,18 @@ class MinutesGenerator:
             qa_logs=_format_qa_logs(qa_logs),
             full_transcripts=_format_transcripts(transcripts),
         )
+
+        # 注入本场参会人花名册，便于待办负责人按真实姓名对齐
+        roster = [
+            str(a.get('display_name') or a.get('displayName') or '').strip()
+            for a in (attendees or [])
+            if isinstance(a, dict) and str(a.get('display_name') or a.get('displayName') or '').strip()
+        ]
+        if roster:
+            user_prompt += (
+                '\n\n【本场参会人花名册（待办负责人请从以下真实姓名中选取）】\n'
+                + '、'.join(dict.fromkeys(roster))
+            )
 
         try:
             raw = await strong_llm.chat_json(MINUTES_SYSTEM_PROMPT, user_prompt, temperature=0.2)

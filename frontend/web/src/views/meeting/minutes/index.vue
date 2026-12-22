@@ -759,7 +759,75 @@
             </div>
           </div>
 
-          <!-- 结构化要点 -->
+          <!-- 企微精准分发回执卡 -->
+          <div class="side-card wecom-receipt-card">
+            <div class="side-card-head">
+              <span class="card-title">企微精准分发</span>
+              <el-tag
+                :type="wecomPushStatusTagType"
+                size="small"
+                effect="plain"
+              >
+                {{ wecomPushStatusLabel }}
+              </el-tag>
+            </div>
+            <div class="wecom-dispatch-desc">
+              向已绑定企微的参会人私信纪要卡片，并向待办责任人单独私发交互卡片，点击即可原地销项。
+            </div>
+            <el-button
+              type="primary"
+              plain
+              icon="Promotion"
+              :loading="pushingWecom"
+              class="wecom-dispatch-btn"
+              @click="handleDispatchWecom"
+            >
+              企微精准分发（纪要 + 责任人待办卡片）
+            </el-button>
+            <div
+              v-if="currentMinutes.wecomPushTime || currentMinutes.wecomPushMessage"
+              class="receipt-rows"
+            >
+              <div
+                v-if="currentMinutes.wecomPushTime"
+                class="receipt-row"
+              >
+                <span class="receipt-label">最近分发：</span>
+                <span>{{ formatDateTime(currentMinutes.wecomPushTime) }}</span>
+              </div>
+              <div
+                v-if="currentMinutes.wecomPushMessage"
+                class="receipt-row"
+              >
+                <span class="receipt-label">回执：</span>
+                <span class="wecom-receipt-message">{{ currentMinutes.wecomPushMessage }}</span>
+              </div>
+            </div>
+            <div
+              v-if="wecomPushResult"
+              class="wecom-result-box"
+            >
+              <div class="wecom-result-row">
+                <span>已推送参会人数</span>
+                <b>{{ wecomPushResult.sentMinutesCount }} / {{ wecomPushResult.attendeeCount }} 人</b>
+              </div>
+              <div class="wecom-result-row">
+                <span>责任人待办卡片数</span>
+                <b>{{ wecomPushResult.sentActionCardCount }} 张</b>
+              </div>
+              <div class="wecom-result-row">
+                <span>未认领待办数</span>
+                <b :class="{ 'is-warn': wecomPushResult.unassignedActionCount > 0 }">
+                  {{ wecomPushResult.unassignedActionCount }} 条
+                </b>
+              </div>
+              <div class="wecom-result-note">
+                {{ wecomPushResult.message }}
+              </div>
+            </div>
+          </div>
+
+          <!-- 结构化要点提炼 -->
           <div class="side-card">
             <div class="side-card-head">
               <span class="card-title">结构化要点提炼</span>
@@ -1214,6 +1282,7 @@ import {
   addMeetingAction,
   analyzeMeetingMinutes,
   delMeetingAction,
+  dispatchMinutesWecom,
   exportMeetingMinutes,
   generateMeetingMinutes,
   getMeeting,
@@ -1234,6 +1303,7 @@ import {
   type ActionForm,
   type ActionItem,
   type ActionPriority,
+  type DispatchMinutesWecomResult,
   type FeishuChatItem,
   type MeetingItem,
   type MeetingMinutesDetail,
@@ -1278,6 +1348,8 @@ let analysisPollTimer: number | null = null
 const saving = ref(false)
 const exporting = ref(false)
 const pushingFeishu = ref(false)
+const pushingWecom = ref(false)
+const wecomPushResult = ref<DispatchMinutesWecomResult | null>(null)
 const quickAdding = ref(false)
 const savingAction = ref(false)
 const syncingActionId = ref<number | null>(null)
@@ -1344,6 +1416,20 @@ const currentMinutes = computed<MeetingMinutesItem | null>(() => {
   return (
     versions.value.find((v) => v.minutesId === selectedMinutesId.value) ?? versions.value[0] ?? null
   )
+})
+
+const wecomPushStatusLabel = computed(() => {
+  const status = currentMinutes.value?.wecomPushStatus
+  if (status === '1') return '企微已分发'
+  if (status === '2') return '企微分发失败'
+  return '企微未分发'
+})
+
+const wecomPushStatusTagType = computed<'success' | 'danger' | 'info'>(() => {
+  const status = currentMinutes.value?.wecomPushStatus
+  if (status === '1') return 'success'
+  if (status === '2') return 'danger'
+  return 'info'
 })
 
 const maxVersion = computed(() =>
@@ -1916,6 +2002,7 @@ async function loadChats() {
 }
 
 async function handleVersionChange(minutesId: number) {
+  wecomPushResult.value = null
   const target = versions.value.find((v) => v.minutesId === minutesId) ?? null
   if (target) {
     editableMd.value = target.summaryMd || ''
@@ -2251,6 +2338,31 @@ async function toggleActionDone(item: ActionItem, done: boolean) {
     status: nextStatus,
   })
   item.status = nextStatus
+}
+
+async function handleDispatchWecom() {
+  const minutes = currentMinutes.value
+  if (!minutes) return
+  pushingWecom.value = true
+  try {
+    const res = await dispatchMinutesWecom(minutes.minutesId)
+    const data = res.data
+    wecomPushResult.value = data ?? null
+    if (data) {
+      minutes.wecomPushStatus = data.pushStatus === '1' ? '1' : '2'
+      minutes.wecomPushTime = data.pushTime || new Date().toISOString()
+      minutes.wecomPushMessage = data.message || ''
+    }
+    if (data?.ok) {
+      modal.msgSuccess(
+        `企微精准分发完成：已推送参会人 ${data.sentMinutesCount}/${data.attendeeCount} 人，责任人待办卡片 ${data.sentActionCardCount} 张`
+      )
+    } else {
+      modal.msgWarning(data?.message || '企微分发未成功，请检查企微通道配置')
+    }
+  } finally {
+    pushingWecom.value = false
+  }
 }
 
 async function handleSyncSingleAction(item: ActionItem) {
@@ -3185,6 +3297,62 @@ onMounted(() => {
   gap: 12px;
   flex-wrap: wrap;
   margin-top: 4px;
+}
+
+.wecom-receipt-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+
+  .wecom-dispatch-desc {
+    font-size: 12px;
+    line-height: 1.55;
+    color: #64748b;
+  }
+
+  .wecom-dispatch-btn {
+    width: 100%;
+  }
+
+  .wecom-receipt-message {
+    line-height: 1.5;
+    word-break: break-all;
+  }
+}
+
+.wecom-result-box {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 11px 12px;
+  border-radius: 10px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  font-size: 12px;
+  color: #1e3a8a;
+
+  .wecom-result-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  b {
+    font-variant-numeric: tabular-nums;
+
+    &.is-warn {
+      color: #dc2626;
+    }
+  }
+
+  .wecom-result-note {
+    padding-top: 4px;
+    border-top: 1px dashed #bfdbfe;
+    color: #475569;
+    line-height: 1.5;
+    word-break: break-all;
+  }
 }
 
 @media (max-width: 1180px) {

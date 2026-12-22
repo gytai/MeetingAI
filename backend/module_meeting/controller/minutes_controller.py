@@ -183,3 +183,25 @@ async def push_minutes_to_feishu(
     )
     logger.info(f'会议纪要 {minutes_id} 同步飞书成功')
     return ResponseUtil.success(msg='同步飞书成功', data=result)
+
+
+@minutes_controller.post(
+    '/{minutes_id}/dispatch-wecom',
+    summary='企业微信一键分发纪要',
+    description='向已绑定企微的参会人群发纪要卡片，并向待办责任人私发按钮交互卡片（含状态回写与幂等）',
+    response_model=DataResponseModel[dict[str, Any]],
+    dependencies=[UserInterfaceAuthDependency('meeting:feishu:push')],
+)
+@Log(title='纪要企微分发', business_type=BusinessType.OTHER)
+async def dispatch_minutes_to_wecom(
+    minutes_id: Annotated[int, Path(description='纪要ID')],
+    query_db: Annotated[AsyncSession, DBSessionDependency()],
+    current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
+) -> Response:
+    result = await MinutesService.dispatch_wecom_services(
+        query_db,
+        minutes_id,
+        operator_name=current_user.user.user_name,
+    )
+    logger.info(f'会议纪要 {minutes_id} 企微分发完成: {result.get("message")}')
+    return ResponseUtil.success(msg='企微分发完成', data=result)

@@ -596,63 +596,303 @@
           </el-collapse>
         </template>
       </el-card>
-    </el-form>
 
-      <!-- 卡片 5：推送通道开关（飞书 / 企业微信） -->
+      <!-- 卡片 5：推送通道与自动提醒（飞书 / 企业微信统一闭环配置） -->
       <el-card
         shadow="never"
         class="config-card"
       >
         <template #header>
           <div class="card-head">
-            <span class="card-title">5. 推送通道（纪要推送 / 待办催办）</span>
+            <div class="card-title-group">
+              <span class="card-title">5. 推送通道与自动提醒（纪要推送 / 待办催办）</span>
+              <el-tag
+                :type="pushChannelStatusTagType"
+                size="small"
+                effect="light"
+              >
+                {{ pushChannelStatusLabel }}
+              </el-tag>
+            </div>
+            <span class="card-sub">飞书群机器人 / 企微自建应用精准私信 / 会前会后提醒统一收口</span>
           </div>
         </template>
-        <el-form-item label="飞书通道">
-          <el-switch
-            v-model="form.pushFeishuEnabled"
-            active-value="1"
-            inactive-value="0"
-          />
-          <span class="form-tip" style="margin-left: 12px">关闭后纪要推送与催办不再走飞书（飞书联动配置仍保留）</span>
-        </el-form-item>
-        <el-form-item label="企微通道">
-          <el-switch
-            v-model="form.pushWecomEnabled"
-            active-value="1"
-            inactive-value="0"
-          />
-          <span class="form-tip" style="margin-left: 12px">企微群机器人仅支持推送（纪要卡片/催办/连通测试），不支持企微侧待办状态回写；未填 Webhook 时走 mock 稳定回执</span>
-        </el-form-item>
-        <el-form-item label="企微 Webhook">
-          <el-input
-            v-model="form.pushWecomWebhookUrl"
-            placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxxx"
-          />
-        </el-form-item>
-        <el-form-item label="企微签名密钥">
-          <el-input
-            v-model="form.pushWecomSecret"
-            type="password"
-            show-password
-            placeholder="可选：群机器人「签名校验」密钥；留空保持不变"
-          />
-          <span
-            v-if="form.pushWecomSecretConfigured"
-            class="form-tip"
+
+        <div class="push-channel-grid">
+          <el-form-item label="飞书通道">
+            <el-switch
+              :model-value="form.pushFeishuEnabled === '1'"
+              @change="(val: unknown) => { form.pushFeishuEnabled = val ? '1' : '0' }"
+            />
+            <span class="form-tip push-inline-tip">关闭后纪要推送与催办不再走飞书（飞书联动配置仍保留）</span>
+          </el-form-item>
+          <el-form-item label="企业微信通道">
+            <el-switch
+              :model-value="form.pushWecomEnabled === '1'"
+              @change="(val: unknown) => { form.pushWecomEnabled = val ? '1' : '0' }"
+            />
+            <span class="form-tip push-inline-tip">开启后可选择群机器人 / 自建应用精准私信 / 双路合并；未配置时走 mock 稳定回执</span>
+          </el-form-item>
+        </div>
+
+        <div
+          v-if="form.pushWecomEnabled === '1'"
+          class="wecom-config-panel"
+        >
+          <el-form-item label="企微投递模式">
+            <div class="delivery-mode-wrap">
+              <el-radio-group
+                :model-value="form.pushWecomDeliveryMode"
+                @update:model-value="handleDeliveryModeChange"
+              >
+                <el-radio-button value="webhook">仅群机器人</el-radio-button>
+                <el-radio-button value="app">仅自建应用精准私信</el-radio-button>
+                <el-radio-button value="both">群机器人 + 自建应用双路合并</el-radio-button>
+              </el-radio-group>
+              <div class="form-tip mode-hint">{{ wecomDeliveryModeHint }}</div>
+            </div>
+          </el-form-item>
+
+          <!-- 群机器人 Webhook 模式 -->
+          <div
+            v-if="form.pushWecomDeliveryMode === 'webhook' || form.pushWecomDeliveryMode === 'both'"
+            class="push-sub-group"
           >
-            已配置密钥，留空即不覆盖
-          </span>
-        </el-form-item>
-        <el-form-item>
-          <el-button
-            :loading="testingWecom"
-            @click="handleTestWecom"
+            <div class="sub-group-title">
+              <span>企微群机器人（Webhook）</span>
+              <el-tag
+                size="small"
+                type="info"
+                effect="plain"
+              >
+                群聊广播
+              </el-tag>
+            </div>
+            <el-form-item label="企微 Webhook">
+              <div class="webhook-url-row">
+                <el-input
+                  v-model="form.pushWecomWebhookUrl"
+                  placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxxx"
+                  clearable
+                />
+                <el-button
+                  v-hasPermi="['meeting:config:edit']"
+                  :loading="testingWecom"
+                  @click="handleTestWecom"
+                >
+                  测试群机器人连通
+                </el-button>
+              </div>
+            </el-form-item>
+            <el-form-item label="企微签名密钥">
+              <el-input
+                v-model="form.pushWecomSecret"
+                type="password"
+                show-password
+                placeholder="可选：群机器人「签名校验」密钥；留空保持不变"
+              >
+                <template
+                  v-if="form.pushWecomSecretConfigured"
+                  #append
+                >
+                  <el-tag
+                    type="success"
+                    size="small"
+                  >
+                    已配置
+                  </el-tag>
+                </template>
+              </el-input>
+            </el-form-item>
+          </div>
+
+          <!-- 自建应用精准私信模式 -->
+          <div
+            v-if="form.pushWecomDeliveryMode === 'app' || form.pushWecomDeliveryMode === 'both'"
+            class="push-sub-group"
           >
-            测试企微连通
-          </el-button>
-        </el-form-item>
+            <div class="sub-group-title">
+              <span>企微自建应用（精准私信 / 日程 / 回调销项）</span>
+              <el-tag
+                :type="form.wecomMode === 'real' ? 'success' : 'info'"
+                size="small"
+                effect="plain"
+              >
+                {{ form.wecomMode === 'real' ? '真实模式' : 'mock 演示' }}
+              </el-tag>
+            </div>
+            <el-row :gutter="16">
+              <el-col :span="12">
+                <el-form-item label="运行模式">
+                  <el-radio-group
+                    :model-value="form.wecomMode"
+                    @update:model-value="handleWecomModeChange"
+                  >
+                    <el-radio-button value="mock">mock 演示</el-radio-button>
+                    <el-radio-button value="real">real 真实</el-radio-button>
+                  </el-radio-group>
+                </el-form-item>
+              </el-col>
+              <el-col :span="12">
+                <el-form-item label="CorpID">
+                  <el-input
+                    v-model="form.wecomCorpId"
+                    placeholder="ww1a2b3c4d5e6f7g8h"
+                  />
+                </el-form-item>
+              </el-col>
+            </el-row>
+            <el-row :gutter="16">
+              <el-col :span="12">
+                <el-form-item label="AgentID">
+                  <el-input
+                    v-model="form.wecomAgentId"
+                    placeholder="1000002"
+                  />
+                </el-form-item>
+              </el-col>
+              <el-col :span="12">
+                <el-form-item label="应用 Secret">
+                  <el-input
+                    v-model="form.wecomSecret"
+                    type="password"
+                    show-password
+                    placeholder="留空保持不变"
+                  >
+                    <template
+                      v-if="form.wecomSecretConfigured"
+                      #append
+                    >
+                      <el-tag
+                        type="success"
+                        size="small"
+                      >
+                        已配置
+                      </el-tag>
+                    </template>
+                  </el-input>
+                </el-form-item>
+              </el-col>
+            </el-row>
+            <el-row :gutter="16">
+              <el-col :span="12">
+                <el-form-item label="回调 Token">
+                  <el-input
+                    v-model="form.wecomCallbackToken"
+                    type="password"
+                    show-password
+                    placeholder="接收企微卡片按钮点击回调"
+                  >
+                    <template
+                      v-if="form.wecomCallbackTokenConfigured"
+                      #append
+                    >
+                      <el-tag
+                        type="success"
+                        size="small"
+                      >
+                        已配置
+                      </el-tag>
+                    </template>
+                  </el-input>
+                </el-form-item>
+              </el-col>
+              <el-col :span="12">
+                <el-form-item label="回调 AESKey">
+                  <el-input
+                    v-model="form.wecomCallbackAesKey"
+                    type="password"
+                    show-password
+                    placeholder="43 位 EncodingAESKey"
+                  >
+                    <template
+                      v-if="form.wecomCallbackAesKeyConfigured"
+                      #append
+                    >
+                      <el-tag
+                        type="success"
+                        size="small"
+                      >
+                        已配置
+                      </el-tag>
+                    </template>
+                  </el-input>
+                </el-form-item>
+              </el-col>
+            </el-row>
+            <el-form-item label="H5 应用基址">
+              <el-input
+                v-model="form.wecomAppBaseUrl"
+                placeholder="https://meeting.example.com（企微工作台 /m/home 公网基址，用于私信卡片直达）"
+              />
+            </el-form-item>
+            <el-form-item label="预留文档导出">
+              <el-switch
+                :model-value="form.wecomDocExportEnabled === '1'"
+                @change="(val: unknown) => { form.wecomDocExportEnabled = val ? '1' : '0' }"
+              />
+              <span class="form-tip push-inline-tip">一期预留企微文档 / 智能表格扩展开关，默认关闭</span>
+            </el-form-item>
+            <el-form-item>
+              <el-button
+                v-hasPermi="['meeting:config:edit']"
+                icon="Connection"
+                :loading="testingWecomApp"
+                @click="handleTestWecomApp"
+              >
+                测试企微自建应用连通
+              </el-button>
+            </el-form-item>
+          </div>
+        </div>
+
+        <!-- 自动提醒配置 -->
+        <div class="push-sub-group remind-group">
+          <div class="sub-group-title">
+            <span>自动提醒配置</span>
+            <el-tag
+              size="small"
+              type="primary"
+              effect="plain"
+            >
+              会前敲门 · 逾期催办
+            </el-tag>
+          </div>
+          <el-row :gutter="16">
+            <el-col :span="8">
+              <el-form-item label="会前提醒">
+                <el-switch
+                  :model-value="form.remindUpcomingEnabled === '1'"
+                  @change="(val: unknown) => { form.remindUpcomingEnabled = val ? '1' : '0' }"
+                />
+              </el-form-item>
+            </el-col>
+            <el-col :span="8">
+              <el-form-item label="提前分钟数">
+                <el-input-number
+                  v-model="form.remindUpcomingLeadMinutes"
+                  :min="1"
+                  :max="120"
+                  :step="1"
+                  style="width: 100%"
+                />
+              </el-form-item>
+            </el-col>
+            <el-col :span="8">
+              <el-form-item label="逾期待办催办">
+                <el-switch
+                  :model-value="form.remindOverdueEnabled === '1'"
+                  @change="(val: unknown) => { form.remindOverdueEnabled = val ? '1' : '0' }"
+                />
+              </el-form-item>
+            </el-col>
+          </el-row>
+          <div class="form-tip remind-tip">
+            会前提醒按计划开始时间提前敲门并带出同系列上期遗留待办；逾期待办每日定时催办，有责任人企微 userid 时精准私信，未认领时仅提醒主持人。
+          </div>
+        </div>
       </el-card>
+    </el-form>
 
     <!-- 飞书扫码一键绑定弹窗 -->
     <el-dialog
@@ -810,6 +1050,7 @@ import {
   pollFeishuQrBind,
   startFeishuQrBind,
   testFeishuWebhook,
+  testWecomApp,
   testWecomWebhook,
   testMeetingAIConfig,
   unbindFeishuConfig,
@@ -820,12 +1061,14 @@ import {
   type FeishuChatItem,
   type MeetingAIConfig,
 } from '@/api/meeting'
+import { normalizeWecomDeliveryMode } from '@/utils/wecomMobile'
 
 const loading = ref(false)
 const saving = ref(false)
 const testing = ref(false)
 const testingWebhook = ref(false)
 const testingWecom = ref(false)
+const testingWecomApp = ref(false)
 const loadingChats = ref(false)
 const unbinding = ref(false)
 const testResult = ref<AIConfigTestResult | null>(null)
@@ -882,6 +1125,48 @@ const form = reactive<MeetingAIConfig>({
   pushWecomWebhookUrl: '',
   pushWecomSecret: '',
   pushWecomSecretConfigured: false,
+  pushWecomDeliveryMode: 'webhook',
+  remindUpcomingEnabled: '1',
+  remindUpcomingLeadMinutes: 10,
+  remindOverdueEnabled: '1',
+  wecomMode: 'mock',
+  wecomCorpId: '',
+  wecomAgentId: '',
+  wecomSecret: '',
+  wecomSecretConfigured: false,
+  wecomCallbackToken: '',
+  wecomCallbackTokenConfigured: false,
+  wecomCallbackAesKey: '',
+  wecomCallbackAesKeyConfigured: false,
+  wecomAppBaseUrl: '',
+  wecomDocExportEnabled: '0',
+})
+
+const wecomDeliveryModeHint = computed(() => {
+  if (form.pushWecomDeliveryMode === 'webhook') {
+    return '仅向企微群机器人 Webhook 推送纪要卡片（保留兼容，不支持企微侧待办状态回写）'
+  }
+  if (form.pushWecomDeliveryMode === 'app') {
+    return '通过企微自建应用向参会人私信纪要卡片，并向责任人私发待办按钮交互卡片（支持卡片原地销项）'
+  }
+  return '同时向群机器人与参会人/责任人精准私信，双路合并且单路失败不阻断'
+})
+
+const pushChannelStatusLabel = computed(() => {
+  const feishuOn = form.pushFeishuEnabled === '1'
+  const wecomOn = form.pushWecomEnabled === '1'
+  if (feishuOn && wecomOn) return '飞书 + 企微双通道开启'
+  if (feishuOn) return '仅飞书通道开启'
+  if (wecomOn) return `仅企微通道（${form.pushWecomDeliveryMode === 'both' ? '双路' : form.pushWecomDeliveryMode === 'app' ? '自建应用' : '群机器人'}）`
+  return '推送通道均已关闭'
+})
+
+const pushChannelStatusTagType = computed<'success' | 'warning' | 'info'>(() => {
+  const feishuOn = form.pushFeishuEnabled === '1'
+  const wecomOn = form.pushWecomEnabled === '1'
+  if (feishuOn && wecomOn) return 'success'
+  if (feishuOn || wecomOn) return 'warning'
+  return 'info'
 })
 
 const effectiveModeLabel = computed(() => {
@@ -956,6 +1241,18 @@ const testSummaryTitle = computed(() => {
   return '连通性检查全部通过，大模型与飞书真实链路均正常'
 })
 
+function handleDeliveryModeChange(val: string | number | boolean | undefined) {
+  const text = String(val ?? '')
+  if (text === 'webhook' || text === 'app' || text === 'both') {
+    form.pushWecomDeliveryMode = text
+  }
+}
+
+function handleWecomModeChange(val: string | number | boolean | undefined) {
+  const text = String(val ?? '')
+  form.wecomMode = text === 'real' ? 'real' : 'mock'
+}
+
 function applyLlmPreset(preset: 'dashscope' | 'deepseek' | 'ark') {
   form.llmProvider = 'openai_compat'
   if (preset === 'dashscope') {
@@ -1011,6 +1308,30 @@ async function loadConfig() {
       form.feishuWebhookUrl = typeof d.feishuWebhookUrl === 'string' ? d.feishuWebhookUrl : ''
       form.feishuWebhookSecret = typeof d.feishuWebhookSecret === 'string' ? d.feishuWebhookSecret : ''
       form.feishuWebhookSecretConfigured = Boolean(d.feishuWebhookSecretConfigured)
+      form.pushFeishuEnabled = String(d.pushFeishuEnabled ?? '1') === '0' ? '0' : '1'
+      form.pushWecomEnabled = String(d.pushWecomEnabled ?? '0') === '1' ? '1' : '0'
+      form.pushWecomWebhookUrl = typeof d.pushWecomWebhookUrl === 'string' ? d.pushWecomWebhookUrl : ''
+      form.pushWecomSecret = typeof d.pushWecomSecret === 'string' ? d.pushWecomSecret : ''
+      form.pushWecomSecretConfigured = Boolean(d.pushWecomSecretConfigured)
+      form.pushWecomDeliveryMode = normalizeWecomDeliveryMode(d.pushWecomDeliveryMode)
+      form.remindUpcomingEnabled = String(d.remindUpcomingEnabled ?? '1') === '0' ? '0' : '1'
+      const leadMinutes = Number(d.remindUpcomingLeadMinutes ?? 10)
+      form.remindUpcomingLeadMinutes = Number.isFinite(leadMinutes)
+        ? Math.min(120, Math.max(1, Math.round(leadMinutes)))
+        : 10
+      form.remindOverdueEnabled = String(d.remindOverdueEnabled ?? '1') === '0' ? '0' : '1'
+      form.wecomMode = d.wecomMode === 'real' ? 'real' : 'mock'
+      form.wecomCorpId = typeof d.wecomCorpId === 'string' ? d.wecomCorpId : ''
+      form.wecomAgentId = typeof d.wecomAgentId === 'string' ? d.wecomAgentId : ''
+      form.wecomSecret = typeof d.wecomSecret === 'string' ? d.wecomSecret : ''
+      form.wecomSecretConfigured = Boolean(d.wecomSecretConfigured)
+      form.wecomCallbackToken = typeof d.wecomCallbackToken === 'string' ? d.wecomCallbackToken : ''
+      form.wecomCallbackTokenConfigured = Boolean(d.wecomCallbackTokenConfigured)
+      form.wecomCallbackAesKey =
+        typeof d.wecomCallbackAesKey === 'string' ? d.wecomCallbackAesKey : ''
+      form.wecomCallbackAesKeyConfigured = Boolean(d.wecomCallbackAesKeyConfigured)
+      form.wecomAppBaseUrl = typeof d.wecomAppBaseUrl === 'string' ? d.wecomAppBaseUrl : ''
+      form.wecomDocExportEnabled = String(d.wecomDocExportEnabled ?? '0') === '1' ? '1' : '0'
 
       // 根据当前保存的模式自动定位标签页（未配置时默认推荐个人号更友好的 Webhook 模式）
       if (form.feishuMode === 'webhook') {
@@ -1248,6 +1569,18 @@ async function handleTestWecom() {
     modal.msgSuccess(res.data?.message || '企微测试消息已发送')
   } finally {
     testingWecom.value = false
+  }
+}
+
+async function handleTestWecomApp() {
+  testingWecomApp.value = true
+  try {
+    const res = await testWecomApp()
+    const data = res.data
+    const modeLabel = data?.mode === 'real' ? '真实模式' : 'mock 演示模式'
+    modal.msgSuccess(`企微自建应用连通正常（${modeLabel}）`)
+  } finally {
+    testingWecomApp.value = false
   }
 }
 
@@ -1835,5 +2168,65 @@ onBeforeUnmount(() => {
   border-radius: 12px;
   background: #ffffff;
   border: 1px solid #e2e8f0;
+}
+
+.push-channel-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.push-inline-tip {
+  margin-left: 12px;
+}
+
+.wecom-config-panel {
+  margin-top: 6px;
+  padding: 4px 14px 2px;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+
+.delivery-mode-wrap {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mode-hint {
+  line-height: 1.5;
+}
+
+.push-sub-group {
+  margin: 4px 0 16px;
+  padding: 12px 14px 2px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1px dashed #cbd5e1;
+
+  .sub-group-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 12px;
+    font-size: 13px;
+    font-weight: 700;
+    color: #0f172a;
+  }
+}
+
+.remind-group {
+  margin-top: 8px;
+  border-style: solid;
+  border-color: #dbeafe;
+  background: #f8fbff;
+}
+
+.remind-tip {
+  margin-top: -4px;
+  padding-bottom: 12px;
+  line-height: 1.55;
 }
 </style>

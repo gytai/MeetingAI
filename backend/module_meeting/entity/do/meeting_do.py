@@ -112,6 +112,18 @@ class MtMeeting(Base):
     planned_start_time: Mapped[datetime | None] = mapped_column(
         DbUtcDateTime(), nullable=True, comment='计划开始时间（UTC，供会前提醒）'
     )
+    planned_end_time: Mapped[datetime | None] = mapped_column(
+        DbUtcDateTime(), nullable=True, comment='计划结束时间（UTC，供企微日程同步）'
+    )
+    location: Mapped[str | None] = mapped_column(
+        String(128), nullable=True, server_default="''", default='', comment='会议地点'
+    )
+    wecom_schedule_id: Mapped[str | None] = mapped_column(
+        String(128), nullable=True, server_default="''", default='', comment='企微日程ID（自建应用同步）'
+    )
+    pre_remind_sent: Mapped[str] = mapped_column(
+        CHAR(1), nullable=False, server_default='0', default='0', comment='会前提醒已发标记（0未发 1已发）'
+    )
     del_flag: Mapped[str] = mapped_column(
         CHAR(1), nullable=False, server_default='0', default='0', comment='删除标志（0存在 2删除）'
     )
@@ -468,6 +480,15 @@ class MtActionItem(Base):
     feishu_task_guid: Mapped[str | None] = mapped_column(
         String(128), nullable=True, server_default="''", default='', comment='同步后的飞书任务 GUID'
     )
+    wecom_userid: Mapped[str | None] = mapped_column(
+        String(128), nullable=True, server_default="''", default='', comment='责任人企微 userid（精准私发）'
+    )
+    wecom_card_task_id: Mapped[str | None] = mapped_column(
+        String(128), nullable=True, server_default="''", default='', comment='企微交互卡片唯一 task_id（回调定位待办）'
+    )
+    completed_time: Mapped[datetime | None] = mapped_column(
+        DbUtcDateTime(), nullable=True, comment='实际完成时间（UTC）'
+    )
     status: Mapped[str] = mapped_column(
         CHAR(1),
         nullable=False,
@@ -755,4 +776,149 @@ class MtUploadChunk(Base):
     )
     create_time: Mapped[datetime | None] = mapped_column(
         DbUtcDateTime(), nullable=True, default=TimezoneUtil.utc_now, comment='入库时间（UTC）'
+    )
+
+
+class MtWeComUserBind(Base):
+    """企微自建应用用户绑定表（系统账号 ↔ 企微 userid）。"""
+
+    __tablename__ = 'mt_wecom_user_bind'
+    __table_args__ = (
+        Index('idx_mt_wecom_bind_user', 'user_id'),
+        Index('idx_mt_wecom_bind_userid', 'wecom_userid'),
+        UniqueConstraint('corp_id', 'wecom_userid', name='uk_mt_wecom_bind_corp_userid'),
+        {'comment': '企微自建应用用户绑定表'},
+    )
+
+    bind_id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, 'sqlite'),
+        primary_key=True,
+        nullable=False,
+        autoincrement=True,
+        comment='绑定ID',
+    )
+    user_id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, 'sqlite'),
+        nullable=False,
+        unique=True,
+        comment='系统用户ID（sys_user.user_id）',
+    )
+    corp_id: Mapped[str | None] = mapped_column(
+        String(128), nullable=True, server_default="''", default='', comment='企业微信 CorpID'
+    )
+    wecom_userid: Mapped[str] = mapped_column(
+        String(128), nullable=False, comment='企微 userid（选人组件/OAuth 返回）'
+    )
+    wecom_name: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, server_default="''", default='', comment='企微显示姓名'
+    )
+    avatar_url: Mapped[str | None] = mapped_column(
+        String(500), nullable=True, server_default="''", default='', comment='企微头像URL'
+    )
+    dept_name: Mapped[str | None] = mapped_column(
+        String(128), nullable=True, server_default="''", default='', comment='企微部门名称'
+    )
+    create_time: Mapped[datetime | None] = mapped_column(
+        DbUtcDateTime(), nullable=True, default=TimezoneUtil.utc_now, comment='绑定时间（UTC）'
+    )
+    update_time: Mapped[datetime | None] = mapped_column(
+        DbUtcDateTime(),
+        nullable=True,
+        default=TimezoneUtil.utc_now,
+        onupdate=TimezoneUtil.utc_now,
+        comment='更新时间（UTC）',
+    )
+
+
+class MtMeetingAttendee(Base):
+    """会议参会人名册（预定会议时由企微选人组件写入）。"""
+
+    __tablename__ = 'mt_meeting_attendee'
+    __table_args__ = (
+        Index('idx_mt_attendee_meeting', 'meeting_id'),
+        Index('idx_mt_attendee_userid', 'wecom_userid'),
+        {'comment': '会议参会人名册'},
+    )
+
+    attendee_id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, 'sqlite'),
+        primary_key=True,
+        nullable=False,
+        autoincrement=True,
+        comment='参会人ID',
+    )
+    meeting_id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, 'sqlite'),
+        ForeignKey('mt_meeting.meeting_id', ondelete='CASCADE'),
+        nullable=False,
+        comment='会议ID',
+    )
+    user_id: Mapped[int | None] = mapped_column(
+        BigInteger().with_variant(Integer, 'sqlite'), nullable=True, comment='系统用户ID（未绑定时为空）'
+    )
+    wecom_userid: Mapped[str | None] = mapped_column(
+        String(128), nullable=True, server_default="''", default='', comment='企微 userid'
+    )
+    display_name: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, server_default="''", default='', comment='显示姓名'
+    )
+    role: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        server_default="'attendee'",
+        default='attendee',
+        comment='角色（host/attendee/cc）',
+    )
+    create_time: Mapped[datetime | None] = mapped_column(
+        DbUtcDateTime(), nullable=True, default=TimezoneUtil.utc_now, comment='入库时间（UTC）'
+    )
+
+
+class MtUserVoiceprint(Base):
+    """员工声纹档案（复用 CAM++ 192 维向量，支持 EMA 增量合并）。"""
+
+    __tablename__ = 'mt_user_voiceprint'
+    __table_args__ = (
+        Index('idx_mt_voiceprint_userid', 'wecom_userid'),
+        {'comment': '员工声纹档案'},
+    )
+
+    voiceprint_id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, 'sqlite'),
+        primary_key=True,
+        nullable=False,
+        autoincrement=True,
+        comment='声纹ID',
+    )
+    user_id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, 'sqlite'), nullable=False, unique=True, comment='系统用户ID'
+    )
+    wecom_userid: Mapped[str | None] = mapped_column(
+        String(128), nullable=True, server_default="''", default='', comment='企微 userid'
+    )
+    display_name: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, server_default="''", default='', comment='显示姓名'
+    )
+    embedding_json: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON, nullable=True, comment='归一化声纹向量（192 维 float 列表，或兜底维度）'
+    )
+    sample_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default='1', default=1, comment='累计建档样本数'
+    )
+    engine_version: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        server_default="'campplus-v1'",
+        default='campplus-v1',
+        comment='声纹引擎版本',
+    )
+    create_time: Mapped[datetime | None] = mapped_column(
+        DbUtcDateTime(), nullable=True, default=TimezoneUtil.utc_now, comment='建档时间（UTC）'
+    )
+    update_time: Mapped[datetime | None] = mapped_column(
+        DbUtcDateTime(),
+        nullable=True,
+        default=TimezoneUtil.utc_now,
+        onupdate=TimezoneUtil.utc_now,
+        comment='更新时间（UTC）',
     )

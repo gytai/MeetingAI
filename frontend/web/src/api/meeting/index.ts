@@ -1,5 +1,6 @@
 import request from '@/utils/request'
 import { getToken } from '@/utils/auth'
+import type { MeetingAttendeeItem, WecomDeliveryMode } from './wecom'
 import type {
   ApiResponse,
   DataResponse,
@@ -10,6 +11,8 @@ import type {
   PageResponse,
   RowsResponse,
 } from '@/types/api/contracts'
+
+export * from './wecom'
 
 export type MeetingStatus = '0' | '1' | '2' | '3'
 export type MinutesSyncStatus = 'empty' | 'missing' | 'stale' | 'synced' | 'generating'
@@ -65,6 +68,13 @@ export interface MeetingItem {
   recordingCount?: number
   pendingRecordingCount?: number
   reprocessing?: boolean
+  plannedStartTime?: string | null
+  plannedEndTime?: string | null
+  location?: string | null
+  wecomScheduleId?: string | null
+  attendees?: MeetingAttendeeItem[] | null
+  syncWecomSchedule?: boolean
+  seriesKey?: string | null
 }
 
 export interface MeetingQuery extends PageQuery, DateRangeQuery {
@@ -85,6 +95,11 @@ export interface MeetingForm {
   feishuChatName?: string
   remark?: string
   seriesKey?: string
+  plannedStartTime?: string | null
+  plannedEndTime?: string | null
+  location?: string
+  attendees?: MeetingAttendeeItem[]
+  syncWecomSchedule?: boolean
 }
 
 export interface MeetingEndRequest {
@@ -376,6 +391,9 @@ export interface MeetingMinutesItem {
   createTime?: string | null
   updateBy?: string | null
   updateTime?: string | null
+  wecomPushStatus?: '0' | '1' | '2' | null
+  wecomPushTime?: string | null
+  wecomPushMessage?: string | null
 }
 
 export interface MeetingMinutesDetail {
@@ -424,6 +442,9 @@ export interface ActionItem {
   assigneeName?: string | null
   assigneeUserId?: number | null
   feishuOpenId?: string | null
+  wecomUserid?: string | null
+  wecomCardTaskId?: string | null
+  completedTime?: string | null
   priority: ActionPriority
   dueDate?: string | null
   feishuTaskGuid?: string | null
@@ -494,6 +515,33 @@ export interface MeetingAIConfig {
   pushWecomWebhookUrl?: string
   pushWecomSecret?: string
   pushWecomSecretConfigured?: boolean
+  pushWecomDeliveryMode?: WecomDeliveryMode
+  remindUpcomingEnabled?: string
+  remindUpcomingLeadMinutes?: number
+  remindOverdueEnabled?: string
+  wecomMode?: 'mock' | 'real'
+  wecomCorpId?: string
+  wecomAgentId?: string
+  wecomSecret?: string
+  wecomSecretConfigured?: boolean
+  wecomCallbackToken?: string
+  wecomCallbackTokenConfigured?: boolean
+  wecomCallbackAesKey?: string
+  wecomCallbackAesKeyConfigured?: boolean
+  wecomAppBaseUrl?: string
+  wecomDocExportEnabled?: string
+}
+
+export interface PushChannelsStatus {
+  feishuEnabled: boolean
+  wecomEnabled: boolean
+  wecomWebhookConfigured: boolean
+  wecomDeliveryMode: WecomDeliveryMode
+  wecomAppConfigured: boolean
+  wecomMode?: 'mock' | 'real' | string
+  remindUpcomingEnabled: boolean
+  remindUpcomingLeadMinutes: number
+  remindOverdueEnabled: boolean
 }
 
 export interface AIConfigTestResult {
@@ -933,6 +981,13 @@ export function testMeetingAIConfig(data?: Partial<MeetingAIConfig>) {
     data,
     timeout: 25000,
     headers: { repeatSubmit: false },
+  })
+}
+
+export function getPushChannels() {
+  return request<DataResponse<PushChannelsStatus>>({
+    url: '/meeting/config/push/channels',
+    method: 'get',
   })
 }
 

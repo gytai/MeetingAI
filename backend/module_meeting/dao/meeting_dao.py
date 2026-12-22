@@ -10,11 +10,14 @@ from module_meeting.entity.do.meeting_do import (
     MtActionItem,
     MtInsight,
     MtMeeting,
+    MtMeetingAttendee,
     MtMeetingIdempotency,
     MtMeetingRecording,
     MtMinutes,
     MtQaLog,
     MtTranscript,
+    MtUserVoiceprint,
+    MtWeComUserBind,
 )
 from module_meeting.entity.vo.meeting_vo import ActionItemPageQueryModel, MeetingPageQueryModel
 from utils.page_util import PageUtil
@@ -974,3 +977,243 @@ class MeetingDao:
             }
             for a in actions
         ]
+
+    # ========================== 参会人名册 mt_meeting_attendee ==========================
+
+    @classmethod
+    async def get_attendees_by_meeting(cls, db: AsyncSession, meeting_id: int) -> list[MtMeetingAttendee]:
+        """查询会议参会人名册（按 attendee_id 正序）；缺失名册表时优雅返回空列表。"""
+        query = (
+            select(MtMeetingAttendee)
+            .where(MtMeetingAttendee.meeting_id == meeting_id)
+            .order_by(MtMeetingAttendee.attendee_id.asc())
+        )
+        try:
+            async with db.begin_nested():
+                return list((await db.execute(query)).scalars().all())
+        except (OperationalError, ProgrammingError):
+            return []
+
+    @classmethod
+    async def replace_attendees(
+        cls,
+        db: AsyncSession,
+        meeting_id: int,
+        attendees: list[dict[str, Any]],
+    ) -> list[MtMeetingAttendee]:
+        """整场替换参会人名册（先删后插）。"""
+        await db.execute(delete(MtMeetingAttendee).where(MtMeetingAttendee.meeting_id == meeting_id))
+        rows: list[MtMeetingAttendee] = []
+        for item in attendees:
+            row = MtMeetingAttendee(
+                meeting_id=meeting_id,
+                user_id=item.get('user_id'),
+                wecom_userid=str(item.get('wecom_userid') or '')[:128],
+                display_name=str(item.get('display_name') or '')[:64],
+                role=str(item.get('role') or 'attendee')[:16],
+                create_time=TimezoneUtil.utc_now(),
+            )
+            rows.append(row)
+        if rows:
+            db.add_all(rows)
+            await db.flush()
+        return rows
+
+    @classmethod
+    async def get_actions_by_card_task_id(cls, db: AsyncSession, task_id: str) -> MtActionItem | None:
+        """按企微交互卡片 task_id 定位待办。"""
+        result = await db.execute(
+            select(MtActionItem).where(MtActionItem.wecom_card_task_id == task_id)
+        )
+        return result.scalars().first()
+
+    @classmethod
+    async def update_action_status_by_card(
+        cls,
+        db: AsyncSession,
+        action_id: int,
+        status: str,
+        *,
+        completed_time: datetime | None = None,
+        update_by: str = 'wecom:callback',
+    ) -> None:
+        """卡片回调回写待办状态（含实际完成时间）。"""
+        values: dict[str, Any] = {
+            'status': status,
+            'update_by': update_by,
+            'update_time': TimezoneUtil.utc_now(),
+        }
+        if status == '2':
+            values['completed_time'] = completed_time or TimezoneUtil.utc_now()
+        await db.execute(update(MtActionItem).where(MtActionItem.action_id == action_id).values(**values))
+
+    @classmethod
+    async def update_action_card_task_id(cls, db: AsyncSession, action_id: int, task_id: str) -> None:
+        """回写企微交互卡片 task_id。"""
+        await db.execute(
+            update(MtActionItem)
+            .where(MtActionItem.action_id == action_id)
+            .values(wecom_card_task_id=task_id, update_time=TimezoneUtil.utc_now())
+        )
+
+    @classmethod
+    async def update_minutes_wecom_push(
+        cls,
+        db: AsyncSession,
+        minutes_id: int,
+        *,
+        status: str,
+        time: datetime | None = None,
+        message: str = '',
+    ) -> None:
+        """回写纪要企微分发状态。"""
+        await db.execute(
+            update(MtMinutes)
+            .where(MtMinutes.minutes_id == minutes_id)
+            .values(
+                wecom_push_status=status,
+                wecom_push_time=time or TimezoneUtil.utc_now(),
+                wecom_push_message=message[:500],
+                update_time=TimezoneUtil.utc_now(),
+            )
+        )
+
+    @classmethod
+    async def mark_pre_remind_sent(cls, db: AsyncSession, meeting_id: int) -> None:
+        """标记会议会前提醒已发（幂等）。"""
+        await db.execute(
+            update(MtMeeting)
+            .where(MtMeeting.meeting_id == meeting_id)
+            .values(pre_remind_sent='1', update_time=TimezoneUtil.utc_now())
+        )
+
+    @classmethod
+    async def get_upcoming_meetings(
+        cls, db: AsyncSession, now: datetime, window_minutes: int = 15
+    ) -> list[MtMeeting]:
+        """扫描 [now, now+window] 内即将开始、未提醒、未删除的会议。"""
+        from datetime import timedelta
+
+        end = now + timedelta(minutes=window_minutes)
+        query = (
+            select(MtMeeting)
+            .where(
+                MtMeeting.status == '0',
+                MtMeeting.pre_remind_sent == '0',
+                MtMeeting.del_flag == '0',
+                MtMeeting.planned_start_time.isnot(None),
+                MtMeeting.planned_start_time >= now,
+                MtMeeting.planned_start_time <= end,
+            )
+            .order_by(MtMeeting.planned_start_time.asc())
+        )
+        return list((await db.execute(query)).scalars().all())
+
+    # ========================== 用户绑定 mt_wecom_user_bind ==========================
+
+    @classmethod
+    async def get_bind_by_wecom_userid(
+        cls, db: AsyncSession, wecom_userid: str, corp_id: str = ''
+    ) -> MtWeComUserBind | None:
+        """按企微 userid 查询绑定（可限定 corp_id）；缺失绑定表时优雅返回 None。"""
+        query = select(MtWeComUserBind).where(MtWeComUserBind.wecom_userid == wecom_userid)
+        if corp_id:
+            query = query.where(MtWeComUserBind.corp_id == corp_id)
+        try:
+            async with db.begin_nested():
+                return (await db.execute(query)).scalars().first()
+        except (OperationalError, ProgrammingError):
+            return None
+
+    @classmethod
+    async def get_bind_by_user_id(cls, db: AsyncSession, user_id: int | None) -> MtWeComUserBind | None:
+        """按系统用户ID查询企微绑定；缺失绑定表时优雅返回 None。"""
+        if user_id is None:
+            return None
+        query = select(MtWeComUserBind).where(MtWeComUserBind.user_id == user_id)
+        try:
+            async with db.begin_nested():
+                return (await db.execute(query)).scalars().first()
+        except (OperationalError, ProgrammingError):
+            return None
+
+    # ========================== 声纹档案 mt_user_voiceprint ==========================
+
+    @classmethod
+    async def get_voiceprint_by_user(cls, db: AsyncSession, user_id: int) -> MtUserVoiceprint | None:
+        """按系统用户查询声纹档案。"""
+        result = await db.execute(
+            select(MtUserVoiceprint).where(MtUserVoiceprint.user_id == user_id)
+        )
+        return result.scalars().first()
+
+    @classmethod
+    async def get_voiceprints_by_user_ids(
+        cls, db: AsyncSession, user_ids: list[int]
+    ) -> list[MtUserVoiceprint]:
+        """批量查询声纹档案（供本场参会人声纹锚点加载）；缺失声纹表时优雅返回空列表。"""
+        if not user_ids:
+            return []
+        query = select(MtUserVoiceprint).where(MtUserVoiceprint.user_id.in_(user_ids))
+        try:
+            async with db.begin_nested():
+                return list((await db.execute(query)).scalars().all())
+        except (OperationalError, ProgrammingError):
+            return []
+
+    @classmethod
+    async def upsert_voiceprint(
+        cls,
+        db: AsyncSession,
+        *,
+        user_id: int,
+        embedding: list[float],
+        wecom_userid: str = '',
+        display_name: str = '',
+        sample_count: int = 1,
+        engine_version: str = 'campplus-v1',
+    ) -> MtUserVoiceprint:
+        """新建或 EMA 增量合并声纹档案。"""
+        import json
+
+        row = await cls.get_voiceprint_by_user(db, user_id)
+        if row is None:
+            row = MtUserVoiceprint(
+                user_id=user_id,
+                wecom_userid=wecom_userid[:128],
+                display_name=display_name[:64],
+                embedding_json=embedding,
+                sample_count=sample_count,
+                engine_version=engine_version[:32],
+                create_time=TimezoneUtil.utc_now(),
+                update_time=TimezoneUtil.utc_now(),
+            )
+            db.add(row)
+            await db.flush()
+            return row
+
+        old = row.embedding_json if isinstance(row.embedding_json, list) else []
+        alpha = max(0.08, min(0.30, 1.0 / (int(row.sample_count or 1) + 1)))
+        if old and len(old) == len(embedding):
+            merged = [(1.0 - alpha) * float(a) + alpha * float(b) for a, b in zip(old, embedding)]
+            norm = sum(v * v for v in merged) ** 0.5
+            if norm > 1e-8:
+                merged = [v / norm for v in merged]
+            row.embedding_json = merged
+        else:
+            row.embedding_json = embedding
+        row.sample_count = int(row.sample_count or 1) + 1
+        row.engine_version = engine_version[:32]
+        if wecom_userid:
+            row.wecom_userid = wecom_userid[:128]
+        if display_name:
+            row.display_name = display_name[:64]
+        row.update_time = TimezoneUtil.utc_now()
+        await db.flush()
+        return row
+
+    @classmethod
+    async def delete_voiceprint_by_user(cls, db: AsyncSession, user_id: int) -> int:
+        """删除个人声纹档案。"""
+        res = await db.execute(delete(MtUserVoiceprint).where(MtUserVoiceprint.user_id == user_id))
+        return int(res.rowcount or 0)

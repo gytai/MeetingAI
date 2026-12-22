@@ -92,12 +92,14 @@ class BaseASRProvider(ABC):
         self,
         audio_queue: asyncio.Queue[bytes | None],
         sample_rate: int = 16000,
+        known_speakers: list[Any] | None = None,
     ) -> AsyncIterator[TranscriptChunk]:
         """
         持续消费 16kHz PCM 音频队列并异步产出转写片段；收到 None 哨兵时结束。
 
         :param audio_queue: 原始 PCM 字节流队列（None 表示流结束）
         :param sample_rate: 采样率（默认 16000）
+        :param known_speakers: 本场参会人声纹锚点（KnownSpeakerProfile 列表，可选）
         """
         if False:  # pragma: no cover - 声明异步生成器签名
             yield TranscriptChunk()

@@ -16,6 +16,9 @@ DROP TABLE IF EXISTS mt_minutes;
 DROP TABLE IF EXISTS mt_qa_log;
 DROP TABLE IF EXISTS mt_insight;
 DROP TABLE IF EXISTS mt_transcript;
+DROP TABLE IF EXISTS mt_meeting_attendee;
+DROP TABLE IF EXISTS mt_wecom_user_bind;
+DROP TABLE IF EXISTS mt_user_voiceprint;
 DROP TABLE IF EXISTS mt_meeting;
 
 CREATE TABLE mt_meeting (
@@ -44,6 +47,10 @@ CREATE TABLE mt_meeting (
   update_time          DATETIME(3)   DEFAULT NULL            COMMENT '更新时间（UTC）',
   remark               VARCHAR(500)  DEFAULT NULL            COMMENT '备注',
   series_key           VARCHAR(64)   DEFAULT ''              COMMENT '会议系列归属键（同系列复盘带出未完成待办）',
+  planned_end_time     DATETIME(3)   DEFAULT NULL            COMMENT '计划结束时间（UTC，供企微日程同步）',
+  location             VARCHAR(128)  DEFAULT ''              COMMENT '会议地点',
+  wecom_schedule_id    VARCHAR(128)  DEFAULT ''              COMMENT '企微日程ID（自建应用同步）',
+  pre_remind_sent      CHAR(1)       NOT NULL DEFAULT '0'    COMMENT '会前提醒已发标记（0未发 1已发）',
   PRIMARY KEY (meeting_id),
   KEY idx_mt_meeting_status_time (status, create_time),
   KEY idx_mt_meeting_host (host_user_id),
@@ -155,6 +162,9 @@ CREATE TABLE mt_action_item (
   priority             CHAR(1)       NOT NULL DEFAULT '2'    COMMENT '优先级（1高 2中 3低）',
   due_date             DATE          DEFAULT NULL            COMMENT '截止日期',
   feishu_task_guid     VARCHAR(128)  DEFAULT ''              COMMENT '同步后的飞书任务 GUID',
+  wecom_userid         VARCHAR(128)  DEFAULT ''              COMMENT '责任人企微 userid（精准私发）',
+  wecom_card_task_id   VARCHAR(128)  DEFAULT ''              COMMENT '企微交互卡片唯一 task_id（回调定位待办）',
+  completed_time       DATETIME(3)   DEFAULT NULL            COMMENT '实际完成时间（UTC）',
   status               CHAR(1)       NOT NULL DEFAULT '0'    COMMENT '待办状态（0待处理 1进行中 2已完成 3已取消）',
   create_by            VARCHAR(64)   DEFAULT ''              COMMENT '创建者',
   create_time          DATETIME(3)   DEFAULT NULL            COMMENT '创建时间（UTC）',
@@ -193,6 +203,60 @@ CREATE TABLE mt_meeting_recording (
   KEY idx_mt_rec_meeting_status (meeting_id, transcribe_status),
   CONSTRAINT fk_mt_rec_meeting FOREIGN KEY (meeting_id) REFERENCES mt_meeting (meeting_id) ON DELETE CASCADE
 ) ENGINE=InnoDB AUTO_INCREMENT=1 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='会议录音段表（在线留存录音与离线导入音频）';
+
+-- ----------------------------
+-- 6.2 企微自建应用用户绑定表 (mt_wecom_user_bind)
+-- ----------------------------
+CREATE TABLE IF NOT EXISTS mt_wecom_user_bind (
+  bind_id              BIGINT        NOT NULL AUTO_INCREMENT COMMENT '绑定ID',
+  user_id              BIGINT        NOT NULL                COMMENT '系统用户ID（sys_user.user_id）',
+  corp_id              VARCHAR(128)  DEFAULT ''              COMMENT '企业微信 CorpID',
+  wecom_userid         VARCHAR(128)  NOT NULL                COMMENT '企微 userid（选人组件/OAuth 返回）',
+  wecom_name           VARCHAR(64)   DEFAULT ''              COMMENT '企微显示姓名',
+  avatar_url           VARCHAR(500)  DEFAULT ''              COMMENT '企微头像URL',
+  dept_name            VARCHAR(128)  DEFAULT ''              COMMENT '企微部门名称',
+  create_time          DATETIME(3)   DEFAULT NULL            COMMENT '绑定时间（UTC）',
+  update_time          DATETIME(3)   DEFAULT NULL            COMMENT '更新时间（UTC）',
+  PRIMARY KEY (bind_id),
+  UNIQUE KEY uk_mt_wecom_bind_user (user_id),
+  UNIQUE KEY uk_mt_wecom_bind_corp_userid (corp_id, wecom_userid),
+  KEY idx_mt_wecom_bind_userid (wecom_userid)
+) ENGINE=InnoDB AUTO_INCREMENT=1 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='企微自建应用用户绑定表';
+
+-- ----------------------------
+-- 6.3 会议参会人名册表 (mt_meeting_attendee)
+-- ----------------------------
+CREATE TABLE IF NOT EXISTS mt_meeting_attendee (
+  attendee_id          BIGINT        NOT NULL AUTO_INCREMENT COMMENT '参会人ID',
+  meeting_id           BIGINT        NOT NULL                COMMENT '会议ID',
+  user_id              BIGINT        DEFAULT NULL            COMMENT '系统用户ID（未绑定时为空）',
+  wecom_userid         VARCHAR(128)  DEFAULT ''              COMMENT '企微 userid',
+  display_name         VARCHAR(64)   DEFAULT ''              COMMENT '显示姓名',
+  role                 VARCHAR(16)   NOT NULL DEFAULT 'attendee' COMMENT '角色（host/attendee/cc）',
+  create_time          DATETIME(3)   DEFAULT NULL            COMMENT '入库时间（UTC）',
+  PRIMARY KEY (attendee_id),
+  KEY idx_mt_attendee_meeting (meeting_id),
+  KEY idx_mt_attendee_userid (wecom_userid),
+  CONSTRAINT fk_mt_attendee_meeting FOREIGN KEY (meeting_id) REFERENCES mt_meeting (meeting_id) ON DELETE CASCADE
+) ENGINE=InnoDB AUTO_INCREMENT=1 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='会议参会人名册';
+
+-- ----------------------------
+-- 6.4 员工声纹档案表 (mt_user_voiceprint)
+-- ----------------------------
+CREATE TABLE IF NOT EXISTS mt_user_voiceprint (
+  voiceprint_id        BIGINT        NOT NULL AUTO_INCREMENT COMMENT '声纹ID',
+  user_id              BIGINT        NOT NULL                COMMENT '系统用户ID',
+  wecom_userid         VARCHAR(128)  DEFAULT ''              COMMENT '企微 userid',
+  display_name         VARCHAR(64)   DEFAULT ''              COMMENT '显示姓名',
+  embedding_json       JSON          DEFAULT NULL            COMMENT '归一化声纹向量（192 维 float 列表，或兜底维度）',
+  sample_count         INT           NOT NULL DEFAULT 1      COMMENT '累计建档样本数',
+  engine_version       VARCHAR(32)   NOT NULL DEFAULT 'campplus-v1' COMMENT '声纹引擎版本',
+  create_time          DATETIME(3)   DEFAULT NULL            COMMENT '建档时间（UTC）',
+  update_time          DATETIME(3)   DEFAULT NULL            COMMENT '更新时间（UTC）',
+  PRIMARY KEY (voiceprint_id),
+  UNIQUE KEY uk_mt_voiceprint_user (user_id),
+  KEY idx_mt_voiceprint_userid (wecom_userid)
+) ENGINE=InnoDB AUTO_INCREMENT=1 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='员工声纹档案';
 
 -- ============================================================================
 -- 7. RuoYi 菜单权限初始化 (ID 区间: 3000 - 3099)
@@ -305,7 +369,19 @@ INSERT INTO sys_config (config_id, config_name, config_key, config_value, config
   (120, '推送通道-飞书开关',             'meeting.push.feishu.enabled',       '1',                                                      'N', 'admin', SYSDATE(), '1=纪要推送/催办走飞书通道 0=关闭'),
   (121, '推送通道-企微开关',             'meeting.push.wecom.enabled',        '0',                                                      'N', 'admin', SYSDATE(), '1=纪要推送/催办走企微通道 0=关闭（企微群机器人仅推送，不支持待办状态回写）'),
   (122, '推送通道-企微机器人Webhook',    'meeting.push.wecom.webhook_url',    '',                                                       'N', 'admin', SYSDATE(), '企微群自定义机器人 Webhook 地址'),
-  (123, '推送通道-企微签名密钥',         'meeting.push.wecom.secret',         '',                                                       'N', 'admin', SYSDATE(), '企微机器人签名密钥（可选）');
+  (123, '推送通道-企微签名密钥',         'meeting.push.wecom.secret',         '',                                                       'N', 'admin', SYSDATE(), '企微机器人签名密钥（可选）'),
+  (124, '企微自建应用-运行模式',         'meeting.wecom.mode',                'mock',                                                   'N', 'admin', SYSDATE(), 'mock=本地模拟回执零密钥可演示；real=调用真实企微开放平台 API'),
+  (125, '企微自建应用-CorpID',           'meeting.wecom.corp_id',             '',                                                       'N', 'admin', SYSDATE(), '企业微信 CorpID'),
+  (126, '企微自建应用-AgentID',          'meeting.wecom.agent_id',            '',                                                       'N', 'admin', SYSDATE(), '自建应用 AgentID'),
+  (127, '企微自建应用-Secret',           'meeting.wecom.secret',              '',                                                       'N', 'admin', SYSDATE(), '自建应用 Secret（敏感，接口脱敏返回）'),
+  (128, '企微自建应用-回调Token',        'meeting.wecom.callback_token',      '',                                                       'N', 'admin', SYSDATE(), '回调 URL 验证 Token（敏感，接口脱敏返回）'),
+  (129, '企微自建应用-回调AESKey',       'meeting.wecom.callback_aes_key',    '',                                                       'N', 'admin', SYSDATE(), '回调消息加解密 EncodingAESKey（敏感，接口脱敏返回）'),
+  (130, '企微自建应用-应用访问基址',     'meeting.wecom.app_base_url',        '',                                                       'N', 'admin', SYSDATE(), '会议室/纪要 H5 页面基址，用于卡片跳转'),
+  (131, '企微自建应用-文档导出开关',     'meeting.wecom.doc_export_enabled',  '0',                                                      'N', 'admin', SYSDATE(), '1=开启企微文档导出 0=关闭（当前为占位实现）'),
+  (132, '推送通道-企微投递方式',         'meeting.push.wecom.delivery_mode',  'webhook',                                                'N', 'admin', SYSDATE(), 'webhook=仅群机器人 / app=仅自建应用精准私信 / both=群机器人+精准私信双路合并'),
+  (133, '会前提醒-总开关',               'meeting.remind.upcoming.enabled',   '1',                                                      'N', 'admin', SYSDATE(), '1=开启会前提醒 0=关闭'),
+  (134, '会前提醒-提前分钟数',           'meeting.remind.upcoming.lead_minutes', '10',                                                  'N', 'admin', SYSDATE(), '提前扫描提醒分钟数（1-120）'),
+  (135, '逾期待办催办-总开关',           'meeting.remind.overdue.enabled',    '1',                                                      'N', 'admin', SYSDATE(), '1=开启逾期待办每日催办 0=关闭');
 
 -- ============================================================================
 -- 10. 演示种子数据（方便首次登录即可直观体验）
@@ -356,7 +432,8 @@ CREATE TABLE IF NOT EXISTS mt_action_reminder (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='会议待办催办记录表';
 
 -- 幂等：先删后插，存量库重跑不主键冲突
-DELETE FROM sys_job WHERE job_id IN (7, 8);
+DELETE FROM sys_job WHERE job_id IN (7, 8, 9);
 INSERT INTO sys_job (job_id, job_name, job_group, job_store, job_executor, invoke_target, job_args, job_kwargs, cron_expression, time_zone, misfire_grace_time, coalesce, max_instances, status, create_by, create_time, update_by, update_time, remark) VALUES
 (7, '飞书待办状态对账', 'meeting', 'default', 'default', 'module_meeting.jobs.sync_feishu_action_status', '[]', '{}', '0 */10 * * * ?', 'Asia/Shanghai', 60, true, 1, '0', 'admin', SYSDATE(3), '', NULL, '轮询飞书任务状态回写 mt_action_item（幂等）'),
-(8, '逾期待办催办', 'meeting', 'default', 'default', 'module_meeting.jobs.remind_overdue_actions', '[]', '{}', '0 30 9 * * ?', 'Asia/Shanghai', 300, true, 1, '0', 'admin', SYSDATE(3), '', NULL, '每日扫描逾期未完成待办并按已启用通道催办');
+(8, '逾期待办催办', 'meeting', 'default', 'default', 'module_meeting.jobs.remind_overdue_actions', '[]', '{}', '0 30 9 * * ?', 'Asia/Shanghai', 300, true, 1, '0', 'admin', SYSDATE(3), '', NULL, '每日扫描逾期未完成待办并按已启用通道催办'),
+(9, '会前提醒推送', 'meeting', 'default', 'default', 'module_meeting.jobs.remind_upcoming_meetings', '[]', '{}', '0 */1 * * * ?', 'Asia/Shanghai', 60, true, 1, '0', 'admin', SYSDATE(3), '', NULL, '每分钟扫描 15 分钟内即将开始的会议，幂等发送企微会前提醒卡片（pre_remind_sent 防重）');
