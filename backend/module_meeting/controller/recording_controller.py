@@ -185,6 +185,7 @@ async def upload_meeting_recordings(
         meeting_id,
         files,
         operator_name=current_user.user.user_name,
+        operator_user_id=current_user.user.user_id,
         source_type='offline_import',
     )
     logger.info(f'会议 {meeting_id} 追加导入 {len(created)} 段录音成功')

@@ -26,6 +26,7 @@ from module_ai.providers.factory import AIProviderFactory
 from module_ai.speaker_diarizer import RealtimeSpeakerDiarizer
 from module_meeting.dao.meeting_dao import MeetingDao
 from module_meeting.entity.vo.meeting_vo import RenameTranscriptSpeakerRequestModel, ReprocessRecordingsRequestModel
+from module_meeting.service.meeting_access import assert_meeting_writable
 from utils.common_util import CamelCaseUtil
 from utils.log_util import logger
 from utils.time_util import TimezoneUtil
@@ -126,12 +127,26 @@ class RecordingService:
         files: list[UploadFile],
         *,
         operator_name: str = '',
+        operator_user_id: int | None = None,
         source_type: str = 'offline_import',
     ) -> list[dict[str, Any]]:
-        """向已有会议上传/追加一段或多段录音文件。"""
+        """
+        向已有会议上传/追加一段或多段录音文件。
+
+        :param query_db: 异步数据库会话
+        :param meeting_id: 会议ID
+        :param files: 待上传的音频文件
+        :param operator_name: 操作账号
+        :param operator_user_id: 操作用户ID（主持人判定用）
+        :param source_type: 录音来源
+        :return: 新增录音段列表
+        :raises ServiceException: 会议不存在、无权写入或未选择文件
+        """
         meeting = await MeetingDao.get_meeting_by_id(query_db, meeting_id)
         if not meeting:
             raise ServiceException(message='会议不存在或已被删除')
+        # 与分片上传同一口径：仅创建者或主持人可写
+        assert_meeting_writable(meeting, operator_name=operator_name, operator_user_id=operator_user_id)
         if not files:
             raise ServiceException(message='请至少选择一个录音文件')
 
@@ -230,6 +245,7 @@ class RecordingService:
                 db_meeting.meeting_id,
                 files,
                 operator_name=operator_name,
+                operator_user_id=host_user_id,
                 source_type='offline_import',
             )
         except Exception:

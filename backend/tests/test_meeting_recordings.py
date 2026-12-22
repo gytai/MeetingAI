@@ -279,3 +279,49 @@ async def test_online_dual_track_recording_saves_multiple_segments_when_asr_down
     assert end_data['minutesId'] is None
     assert end_data['pendingRecordingCount'] == 2
     assert '重新转写并汇总' in msg
+
+
+@pytest.mark.asyncio
+async def test_whole_file_upload_rejects_other_users_meeting(db: AsyncSession) -> None:
+    """整文件上传与分片上传同口径：仅创建者或主持人可写，越权返回 MEETING_ACCESS_DENIED。"""
+    meeting = await MeetingDao.add_meeting_dao(
+        db,
+        {'title': 'alice 的会议', 'del_flag': '0', 'create_by': 'alice', 'update_by': 'alice', 'host_user_id': 7},
+    )
+    await db.commit()
+    await db.refresh(meeting)
+    meeting_id = meeting.meeting_id
+
+    with pytest.raises(ServiceException) as denied:
+        await RecordingService.upload_recordings_services(
+            db,
+            meeting_id,
+            [_make_upload('越权.wav', _make_wav_bytes(0.3))],
+            operator_name='bob',
+            operator_user_id=9,
+        )
+    assert 'MEETING_ACCESS_DENIED' in str(denied.value.message)
+    recs = await RecordingService.list_recordings_services(db, meeting_id)
+    assert len(recs) == 0, '越权上传不得写入录音段'
+
+    # 主持人可写
+    allowed = await RecordingService.upload_recordings_services(
+        db,
+        meeting_id,
+        [_make_upload('主持人上传.wav', _make_wav_bytes(0.3))],
+        operator_name='bob',
+        operator_user_id=7,
+    )
+    assert len(allowed) == 1
+
+    # 创建者可写
+    owner = await RecordingService.upload_recordings_services(
+        db,
+        meeting_id,
+        [_make_upload('创建者上传.wav', _make_wav_bytes(0.3))],
+        operator_name='alice',
+        operator_user_id=1,
+    )
+    assert len(owner) == 1
+    recs_after = await RecordingService.list_recordings_services(db, meeting_id)
+    assert len(recs_after) == 2  # noqa: PLR2004

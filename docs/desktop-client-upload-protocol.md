@@ -394,4 +394,4 @@ uploading
 4. `contentType` 与扩展名交叉校验已在 `initUpload` 落地；**实际音频解码探测与浏览器 `video/*` MIME 归一化仍由客户端负责**。
 5. 桌面端系统钥匙串/Windows 凭据存储的实现、退出登录时的清理范围和多服务器账号选择。
 6. 整文件接口继续作为兼容路径。它已实现单文件 500 MB 校验，但不提供上述五个分片接口的断点语义。
-7. **会议归属口径**：分片接口的 `initUpload` 只允许会议创建者或主持人写入（`MEETING_ACCESS_DENIED`）。整文件接口 `POST /meeting/{meetingId}/recordings/upload` 仍是存量口径，只判会议存在、不校验归属；是否把整文件接口也收紧到同一口径，待主人确认。
+7. **会议归属口径（主人已拍板）**：整文件接口与分片接口统一为**仅会议创建者或主持人可写**，越权返回 `MEETING_ACCESS_DENIED`。实现：`module_meeting/service/meeting_access.py` 的 `assert_meeting_writable` 为唯一口径，`upload_service` 与 `recording_service.upload_recordings_services` 共用；`POST /meeting/{meetingId}/recordings/upload` 与 `POST /meeting/recordings/import`（自建会议，天然满足）均已收紧，鉴权头与响应形状不变。

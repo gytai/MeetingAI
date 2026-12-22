@@ -47,6 +47,7 @@ from module_ai.offline_transcriber import (
 )
 from module_meeting.dao.meeting_dao import MeetingDao
 from module_meeting.entity.do.meeting_do import MtUploadChunk, MtUploadSession
+from module_meeting.service.meeting_access import assert_meeting_writable
 from module_meeting.service.recording_service import _MAX_AUDIO_FILE_BYTES  # 与整文件上传共用同一 500MB 常量
 from utils.log_util import logger
 from utils.time_util import TimezoneUtil
@@ -363,6 +364,7 @@ class ChunkedUploadService:
         """
         校验当前账号是否可向该会议写入录音：仅创建者或主持人可写。
 
+        与整文件上传共用 meeting_access.assert_meeting_writable 同一口径；
         init 拒绝越权后，后续 uploadChunk / completeUpload 自然无法把录音落在他人会议下。
 
         :param meeting: 会议实体
@@ -370,11 +372,7 @@ class ChunkedUploadService:
         :param operator_user_id: 当前用户ID（用于主持人判定）
         :raises ServiceException: 无权写入该会议
         """
-        if (meeting.create_by or '') == (operator_name or ''):
-            return
-        if operator_user_id is not None and meeting.host_user_id == operator_user_id:
-            return
-        raise ServiceException(message='MEETING_ACCESS_DENIED：无权向该会议上传录音')
+        assert_meeting_writable(meeting, operator_name=operator_name, operator_user_id=operator_user_id)
 
     @classmethod
     async def _reuse_idempotent_session(
