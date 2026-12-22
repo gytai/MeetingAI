@@ -1,17 +1,21 @@
 """
 v0.2 桌面客户端分片上传协议（M1）单元测试。
 
-覆盖：init 幂等（X-Idempotency-Key 与文件身份）、分片重复/乱序/哈希/片长、
-complete 合并与转写唯一触发（重复 complete 不重复触发）、abort 清理、
-500MB 超限 413、越权访问拒绝、五接口路由注册。
+覆盖：init 幂等（X-Idempotency-Key 与文件身份）、跨会议/跨 payload 幂等键冲突、
+并发同键 init 唯一约束、会议归属越权、分片重复/乱序/哈希/片长、最后一片长度上限、
+413 不留磁盘残留、会话过期 410、complete 合并与转写唯一触发（重复 complete 不重复触发）、
+合并前逐片摘要复核、整文件 SHA-256 必填、abort meetingId 校验与清理、
+X-Meeting-Id 交叉校验、越权访问拒绝、五接口路由注册。
 """
 
 import hashlib
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 from fastapi import FastAPI, HTTPException
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions.exception import ServiceException
@@ -30,6 +34,7 @@ from utils.time_util import TimezoneUtil
 
 CHUNK = UPLOAD_CHUNK_SIZE
 _PATTERN = bytes(range(251))
+_MAX_BYTES = 500 * 1024 * 1024
 
 
 def _fill(n: int) -> bytes:
@@ -40,14 +45,21 @@ def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-async def _make_meeting(db: AsyncSession, title: str = '分片上传测试会议') -> int:
+async def _make_meeting(
+    db: AsyncSession,
+    title: str = '分片上传测试会议',
+    *,
+    create_by: str = 'alice',
+    host_user_id: int | None = None,
+) -> int:
     meeting = await MeetingDao.add_meeting_dao(
         db,
         {
             'title': title,
             'del_flag': '0',
-            'create_by': 'alice',
-            'update_by': 'alice',
+            'create_by': create_by,
+            'update_by': create_by,
+            'host_user_id': host_user_id,
         },
     )
     await db.commit()
@@ -132,11 +144,159 @@ async def test_init_idempotency_key_reuses_session(data_session: AsyncSession, u
         idempotency_key='local_mtg_002',
     )
     assert other['uploadId'] != first['uploadId']
-    # 幂等键按账号隔离：bob 用同键不会命中 alice 的会话
+    # 幂等键按账号隔离：bob 在自己的会议上用同键不会命中 alice 的会话
+    bob_meeting = await _make_meeting(data_session, 'bob 的会议', create_by='bob')
     bob = await ChunkedUploadService.init_upload_services(
-        data_session, meeting_id, payload, operator_name='bob', idempotency_key='local_mtg_001'
+        data_session, bob_meeting, payload, operator_name='bob', idempotency_key='local_mtg_001'
     )
     assert bob['uploadId'] != first['uploadId']
+    assert bob['meetingId'] == bob_meeting
+
+
+@pytest.mark.asyncio
+async def test_init_idempotency_key_conflicts(data_session: AsyncSession, upload_root: Path) -> None:
+    """同键跨会议或 payload 不一致必须显式冲突，不能静默返回旧会话。"""
+    meeting_a = await _make_meeting(data_session, '会议A')
+    meeting_b = await _make_meeting(data_session, '会议B')
+    first = await ChunkedUploadService.init_upload_services(
+        data_session, meeting_a, _init_payload(CHUNK + 100), operator_name='alice', idempotency_key='same-key'
+    )
+
+    # 同键跨会议
+    with pytest.raises(ServiceException) as cross_exc:
+        await ChunkedUploadService.init_upload_services(
+            data_session, meeting_b, _init_payload(CHUNK + 100), operator_name='alice', idempotency_key='same-key'
+        )
+    assert 'IDEMPOTENCY_KEY_CONFLICT' in str(cross_exc.value.message)
+    assert '不能用于会议' in str(cross_exc.value.message)
+
+    # 同键同会议但 fileSize 不同
+    with pytest.raises(ServiceException) as size_exc:
+        await ChunkedUploadService.init_upload_services(
+            data_session, meeting_a, _init_payload(CHUNK * 5), operator_name='alice', idempotency_key='same-key'
+        )
+    assert 'IDEMPOTENCY_KEY_CONFLICT' in str(size_exc.value.message)
+
+    # 同键同会议但 localRecordingId 不同
+    with pytest.raises(ServiceException) as local_exc:
+        await ChunkedUploadService.init_upload_services(
+            data_session,
+            meeting_a,
+            _init_payload(CHUNK + 100, local_id='rec_local_999'),
+            operator_name='alice',
+            idempotency_key='same-key',
+        )
+    assert 'IDEMPOTENCY_KEY_CONFLICT' in str(local_exc.value.message)
+
+    # 冲突不得产生新会话
+    rows = await data_session.execute(select(func.count()).select_from(MtUploadSession))
+    assert rows.scalar_one() == 1
+    assert first['meetingId'] == meeting_a
+
+
+@pytest.mark.asyncio
+async def test_init_concurrent_same_key_creates_single_session(
+    data_session: AsyncSession, upload_root: Path
+) -> None:
+    """并发同键 init：唯一约束拦截后回读已提交会话，不产生第二个 uploadId。"""
+    meeting_id = await _make_meeting(data_session)
+    payload = _init_payload(CHUNK + 100)
+
+    first = await ChunkedUploadService.init_upload_services(
+        data_session, meeting_id, payload, operator_name='alice', idempotency_key='concurrent-key'
+    )
+    # 模拟并发：绕过前置查询直接插入同键会话，必须被唯一约束拦截
+    duplicate = MtUploadSession(
+        upload_id='upl_duplicate',
+        meeting_id=meeting_id,
+        local_recording_id=payload.local_recording_id,
+        file_name=payload.file_name,
+        content_type='audio/wav',
+        file_size=payload.file_size,
+        chunk_size=CHUNK,
+        total_chunks=2,
+        received_bytes=0,
+        status='uploading',
+        idempotency_key='concurrent-key',
+        expires_at=TimezoneUtil.utc_now() + upload_service.UPLOAD_SESSION_TTL,
+        create_by='alice',
+        update_by='alice',
+    )
+    data_session.add(duplicate)
+    with pytest.raises(IntegrityError):
+        await data_session.commit()
+    await data_session.rollback()
+
+    # 回读已提交会话，仍然只有一个 uploadId
+    again = await ChunkedUploadService.init_upload_services(
+        data_session, meeting_id, payload, operator_name='alice', idempotency_key='concurrent-key'
+    )
+    assert again['uploadId'] == first['uploadId']
+    rows = await data_session.execute(select(func.count()).select_from(MtUploadSession))
+    assert rows.scalar_one() == 1
+
+
+@pytest.mark.asyncio
+async def test_init_rejects_writing_to_other_users_meeting(data_session: AsyncSession, upload_root: Path) -> None:
+    """越权 0：非创建者且非主持人不得向他人会议 init，init 拒绝后分片与完成自然无法落在该会议。"""
+    alice_meeting = await _make_meeting(data_session, 'alice 的会议')
+    host_meeting = await _make_meeting(data_session, '主持人会议', create_by='alice', host_user_id=42)
+
+    with pytest.raises(ServiceException) as denied:
+        await ChunkedUploadService.init_upload_services(
+            data_session, alice_meeting, _init_payload(CHUNK + 100), operator_name='bob'
+        )
+    assert 'MEETING_ACCESS_DENIED' in str(denied.value.message)
+
+    # 主持人可写
+    allowed = await ChunkedUploadService.init_upload_services(
+        data_session, host_meeting, _init_payload(CHUNK + 100), operator_name='bob', operator_user_id=42
+    )
+    assert allowed['meetingId'] == host_meeting
+
+    rows = await data_session.execute(select(func.count()).select_from(MtUploadSession))
+    assert rows.scalar_one() == 1, '越权 init 不得创建会话'
+
+
+@pytest.mark.asyncio
+async def test_expired_session_rejected_everywhere(data_session: AsyncSession, upload_root: Path) -> None:
+    """过期会话在分片/查询/完成/中止全部返回 410 UPLOAD_EXPIRED，不得复用旧 uploadId。"""
+    meeting_id = await _make_meeting(data_session)
+    init = await ChunkedUploadService.init_upload_services(
+        data_session, meeting_id, _init_payload(CHUNK), operator_name='alice'
+    )
+    upload_id = init['uploadId']
+    session = await data_session.get(MtUploadSession, upload_id)
+    session.expires_at = TimezoneUtil.utc_now() - timedelta(days=1)
+    await data_session.commit()
+
+    with pytest.raises(HTTPException) as chunk_exc:
+        await ChunkedUploadService.upload_chunk_services(
+            data_session, upload_id, 0, _fill(CHUNK), chunk_sha256=_sha(_fill(CHUNK)), operator_name='alice'
+        )
+    assert chunk_exc.value.status_code == 410  # noqa: PLR2004
+    assert 'UPLOAD_EXPIRED' in str(chunk_exc.value.detail)
+
+    with pytest.raises(HTTPException) as query_exc:
+        await ChunkedUploadService.query_chunks_services(data_session, upload_id, operator_name='alice')
+    assert query_exc.value.status_code == 410  # noqa: PLR2004
+
+    with pytest.raises(HTTPException) as complete_exc:
+        await ChunkedUploadService.complete_upload_services(
+            data_session,
+            upload_id,
+            CompleteUploadRequestModel(
+                meeting_id=meeting_id, file_sha256=_sha(_fill(CHUNK)), total_chunks=1, total_bytes=CHUNK
+            ),
+            operator_name='alice',
+        )
+    assert complete_exc.value.status_code == 410  # noqa: PLR2004
+
+    with pytest.raises(HTTPException) as abort_exc:
+        await ChunkedUploadService.abort_upload_services(
+            data_session, upload_id, AbortUploadRequestModel(meeting_id=meeting_id), operator_name='alice'
+        )
+    assert abort_exc.value.status_code == 410  # noqa: PLR2004
 
 
 @pytest.mark.asyncio
@@ -307,6 +467,62 @@ async def test_chunk_hash_mismatch_and_seq_and_size_errors(
             data_session, upload_id, 0, b'abc', chunk_sha256=_sha(b'abc'), operator_name='alice'
         )
     assert 'CHUNK_SIZE_MISMATCH' in str(size_exc.value.message)
+
+
+@pytest.mark.asyncio
+async def test_last_chunk_size_capped_by_declared_file_size(
+    data_session: AsyncSession, upload_root: Path
+) -> None:
+    """最后一片不得超过 fileSize - seq*chunkSize，声明小文件不能落盘大请求。"""
+    meeting_id = await _make_meeting(data_session)
+    init = await ChunkedUploadService.init_upload_services(
+        data_session, meeting_id, _init_payload(1024), operator_name='alice'
+    )
+    upload_id = init['uploadId']
+    oversized = _fill(64 * 1024 * 1024)
+
+    with pytest.raises(ServiceException) as exc:
+        await ChunkedUploadService.upload_chunk_services(
+            data_session, upload_id, 0, oversized, chunk_sha256=_sha(oversized), operator_name='alice'
+        )
+    assert 'CHUNK_SIZE_MISMATCH' in str(exc.value.message)
+    rows = await data_session.execute(select(func.count()).select_from(MtUploadChunk))
+    assert rows.scalar_one() == 0, '超长最后一片不得落盘'
+    session = await data_session.get(MtUploadSession, upload_id)
+    await data_session.refresh(session)
+    assert session.received_bytes == 0
+
+
+@pytest.mark.asyncio
+async def test_chunk_quota_exceeded_leaves_no_disk_residue(
+    data_session: AsyncSession, upload_root: Path
+) -> None:
+    """413 必须先判配额再落盘，磁盘不留残留、数据库不记分片行。"""
+    meeting_id = await _make_meeting(data_session)
+    # 声明 500MB（125 片），逐片上传后累计超限的那一片必须被拒绝且不落盘
+    file_size = 500 * 1024 * 1024
+    init = await ChunkedUploadService.init_upload_services(
+        data_session, meeting_id, _init_payload(file_size), operator_name='alice'
+    )
+    upload_id = init['uploadId']
+    data = _fill(CHUNK)
+
+    # 直接把会话累计字节调到接近上限，再传一片即超限
+    session = await data_session.get(MtUploadSession, upload_id)
+    session.received_bytes = _MAX_BYTES
+    await data_session.commit()
+
+    with pytest.raises(HTTPException) as exc:
+        await ChunkedUploadService.upload_chunk_services(
+            data_session, upload_id, 0, data, chunk_sha256=_sha(data), operator_name='alice'
+        )
+    assert exc.value.status_code == 413  # noqa: PLR2004
+    assert 'FILE_TOO_LARGE' in str(exc.value.detail)
+
+    rows = await data_session.execute(select(func.count()).select_from(MtUploadChunk))
+    assert rows.scalar_one() == 0, '413 不得写入分片行'
+    chunk_dir = upload_root / str(meeting_id) / 'uploads' / upload_id
+    assert not chunk_dir.exists() or not list(chunk_dir.glob('*.chunk')), '413 不得留下分片文件'
 
 
 # ========================== completeUpload ==========================
@@ -571,6 +787,88 @@ async def test_complete_errors_missing_chunk_and_hash_mismatch(
     assert session.status == 'uploading', '哈希失败不得把会话标为完成'
 
 
+@pytest.mark.asyncio
+async def test_complete_requires_whole_file_sha256(data_session: AsyncSession, upload_root: Path) -> None:
+    """整文件 SHA-256 必填：init 与 complete 都不提供时不允许跳过整文件校验。"""
+    meeting_id = await _make_meeting(data_session)
+    full = _fill(CHUNK)
+    init = await ChunkedUploadService.init_upload_services(
+        data_session, meeting_id, _init_payload(len(full)), operator_name='alice'
+    )
+    upload_id = init['uploadId']
+    await ChunkedUploadService.upload_chunk_services(
+        data_session, upload_id, 0, full, chunk_sha256=_sha(full), operator_name='alice'
+    )
+
+    with pytest.raises(ServiceException) as exc:
+        await ChunkedUploadService.complete_upload_services(
+            data_session,
+            upload_id,
+            CompleteUploadRequestModel(
+                meeting_id=meeting_id, file_sha256=None, total_chunks=1, total_bytes=len(full)
+            ),
+            operator_name='alice',
+        )
+    assert 'FILE_HASH_REQUIRED' in str(exc.value.message)
+    session = await data_session.get(MtUploadSession, upload_id)
+    await data_session.refresh(session)
+    assert session.status == 'uploading', '缺整文件摘要不得完成会话'
+    recs = await MeetingDao.get_recordings_by_meeting(data_session, meeting_id)
+    assert len(recs) == 0, '缺整文件摘要不得写入录音段'
+
+
+@pytest.mark.asyncio
+async def test_complete_reverifies_chunk_digest_and_missing_file(
+    data_session: AsyncSession, upload_root: Path
+) -> None:
+    """合并前逐片重算摘要：磁盘分片被篡改或缺失必须拒绝，不能静默合并。"""
+    meeting_id = await _make_meeting(data_session)
+    full = _fill(CHUNK)
+    init = await ChunkedUploadService.init_upload_services(
+        data_session, meeting_id, _init_payload(len(full), sha=_sha(full)), operator_name='alice'
+    )
+    upload_id = init['uploadId']
+    await ChunkedUploadService.upload_chunk_services(
+        data_session, upload_id, 0, full, chunk_sha256=_sha(full), operator_name='alice'
+    )
+    row = (
+        await data_session.execute(select(MtUploadChunk).where(MtUploadChunk.upload_id == upload_id))
+    ).scalars().first()
+    chunk_file = resolve_recording_path(row.storage_path)
+
+    # 篡改磁盘上的分片字节
+    tampered = bytearray(full)
+    tampered[0] = (tampered[0] + 1) % 256
+    chunk_file.write_bytes(bytes(tampered))
+    with pytest.raises(ServiceException) as tamper_exc:
+        await ChunkedUploadService.complete_upload_services(
+            data_session,
+            upload_id,
+            CompleteUploadRequestModel(
+                meeting_id=meeting_id, file_sha256=_sha(full), total_chunks=1, total_bytes=len(full)
+            ),
+            operator_name='alice',
+        )
+    assert 'CHUNK_HASH_MISMATCH' in str(tamper_exc.value.message)
+
+    # 恢复正确内容后删除分片文件
+    chunk_file.write_bytes(full)
+    chunk_file.unlink()
+    with pytest.raises(ServiceException) as missing_exc:
+        await ChunkedUploadService.complete_upload_services(
+            data_session,
+            upload_id,
+            CompleteUploadRequestModel(
+                meeting_id=meeting_id, file_sha256=_sha(full), total_chunks=1, total_bytes=len(full)
+            ),
+            operator_name='alice',
+        )
+    assert 'UPLOAD_INCOMPLETE' in str(missing_exc.value.message)
+    session = await data_session.get(MtUploadSession, upload_id)
+    await data_session.refresh(session)
+    assert session.status == 'uploading'
+
+
 # ========================== abortUpload ==========================
 
 
@@ -607,7 +905,7 @@ async def test_abort_cleans_chunks_and_is_idempotent(data_session: AsyncSession,
 
     # 已完成会话 abort 拒绝
     init2 = await ChunkedUploadService.init_upload_services(
-        data_session, meeting_id, _init_payload(CHUNK), operator_name='alice'
+        data_session, meeting_id, _init_payload(CHUNK, sha=_sha(_fill(CHUNK))), operator_name='alice'
     )
     await ChunkedUploadService.upload_chunk_services(
         data_session, init2['uploadId'], 0, _fill(CHUNK), chunk_sha256=_sha(_fill(CHUNK)), operator_name='alice'
@@ -615,7 +913,9 @@ async def test_abort_cleans_chunks_and_is_idempotent(data_session: AsyncSession,
     await ChunkedUploadService.complete_upload_services(
         data_session,
         init2['uploadId'],
-        CompleteUploadRequestModel(meeting_id=meeting_id, file_sha256=None, total_chunks=1, total_bytes=CHUNK),
+        CompleteUploadRequestModel(
+            meeting_id=meeting_id, file_sha256=_sha(_fill(CHUNK)), total_chunks=1, total_bytes=CHUNK
+        ),
         operator_name='alice',
     )
     with pytest.raises(ServiceException) as done_exc:
@@ -623,6 +923,62 @@ async def test_abort_cleans_chunks_and_is_idempotent(data_session: AsyncSession,
             data_session, init2['uploadId'], AbortUploadRequestModel(meeting_id=meeting_id), operator_name='alice'
         )
     assert 'UPLOAD_ALREADY_COMPLETED' in str(done_exc.value.message)
+
+
+@pytest.mark.asyncio
+async def test_abort_rejects_mismatched_meeting_id(data_session: AsyncSession, upload_root: Path) -> None:
+    """Abort 必须校验 meetingId 与会话归属一致。"""
+    meeting_id = await _make_meeting(data_session)
+    other_meeting = await _make_meeting(data_session, '另一个会议')
+    init = await ChunkedUploadService.init_upload_services(
+        data_session, meeting_id, _init_payload(CHUNK + 100), operator_name='alice'
+    )
+
+    with pytest.raises(ServiceException) as exc:
+        await ChunkedUploadService.abort_upload_services(
+            data_session, init['uploadId'], AbortUploadRequestModel(meeting_id=other_meeting), operator_name='alice'
+        )
+    assert 'MEETING_ID_MISMATCH' in str(exc.value.message)
+    session = await data_session.get(MtUploadSession, init['uploadId'])
+    await data_session.refresh(session)
+    assert session.status == 'uploading', '错会议 abort 不得改变会话状态'
+
+
+@pytest.mark.asyncio
+async def test_chunk_rejects_mismatched_meeting_id_header(data_session: AsyncSession, upload_root: Path) -> None:
+    """UploadChunk 读取 X-Meeting-Id 并与会话归属交叉校验。"""
+    meeting_id = await _make_meeting(data_session)
+    other_meeting = await _make_meeting(data_session, '另一个会议')
+    init = await ChunkedUploadService.init_upload_services(
+        data_session, meeting_id, _init_payload(CHUNK + 100), operator_name='alice'
+    )
+    data = _fill(CHUNK)
+
+    with pytest.raises(ServiceException) as exc:
+        await ChunkedUploadService.upload_chunk_services(
+            data_session,
+            init['uploadId'],
+            0,
+            data,
+            chunk_sha256=_sha(data),
+            operator_name='alice',
+            meeting_id_header=other_meeting,
+        )
+    assert 'MEETING_ID_MISMATCH' in str(exc.value.message)
+    rows = await data_session.execute(select(func.count()).select_from(MtUploadChunk))
+    assert rows.scalar_one() == 0, '错会议头不得落盘分片'
+
+    # 一致的 X-Meeting-Id 正常通过
+    ok = await ChunkedUploadService.upload_chunk_services(
+        data_session,
+        init['uploadId'],
+        0,
+        data,
+        chunk_sha256=_sha(data),
+        operator_name='alice',
+        meeting_id_header=meeting_id,
+    )
+    assert ok['chunk']['seq'] == 0
 
 
 # ========================== 越权 ==========================

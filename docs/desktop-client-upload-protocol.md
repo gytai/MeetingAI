@@ -168,7 +168,9 @@
 }
 ```
 
-服务端校验登录会话、会议权限、扩展名/MIME、单文件大小和可选会议配额。相同 `meetingId + localRecordingId + fileSha256` 应返回已有活跃会话，避免重启时创建重复 `uploadId`。这是待开发的幂等行为。
+服务端校验登录会话、**会议归属（仅创建者或主持人可写，否则 `MEETING_ACCESS_DENIED`）**、扩展名/MIME、单文件大小和可选会议配额。相同 `meetingId + localRecordingId + fileSha256` 返回已有活跃会话，避免重启时创建重复 `uploadId`（已实现）。
+
+`X-Idempotency-Key` 在同一账号内由唯一约束 `uk_mt_upload_idem (create_by, idempotency_key)` 保证唯一：并发同键 init 由数据库拦截后回读已提交会话，不产生第二个 `uploadId`。幂等键命中时若 `meetingId`、`localRecordingId`、`fileSize` 或整文件 SHA-256 与已绑定会话不一致，返回 `IDEMPOTENCY_KEY_CONFLICT`，**不静默返回旧会话**；绑定的会话已中止时同样返回冲突，客户端须改用新的幂等键。会话过期后 init 复用旧会话返回 `410 UPLOAD_EXPIRED`。
 
 成功响应示例：
 
@@ -203,7 +205,7 @@ X-Meeting-Id: mtg_01J...
 X-Request-Id: <uuid>
 ```
 
-`seq` 从 0 到 `totalChunks - 1`。除最后一片外，片长必须为 4 MB。服务端按 `(uploadId, seq)` 唯一保存，先校验片长和 SHA-256 再落盘。相同摘要的重试返回幂等成功，摘要不同的重试在新片校验通过后覆盖旧片，不追加尾部。
+`seq` 从 0 到 `totalChunks - 1`。除最后一片外，片长必须为 4 MB；最后一片不得超过 `fileSize - seq * chunkSize`。服务端按 `(uploadId, seq)` 唯一保存，**先判累计配额再落盘**（超 500MB 直接返回 413，不留磁盘残留），再校验片长和 SHA-256 后写盘。相同摘要的重试返回幂等成功，摘要不同的重试在新片校验通过后覆盖旧片，不追加尾部。`X-Meeting-Id` 与会话归属会议交叉校验，不一致返回 `MEETING_ID_MISMATCH`。会话过期返回 `410 UPLOAD_EXPIRED`。
 
 成功响应只返回一个 `chunk` 对象，不再复制一份序号清单：
 
@@ -228,7 +230,7 @@ X-Request-Id: <uuid>
 
 `GET /meeting/uploads/{uploadId}/chunks`
 
-服务端校验 token、上传会话和会议归属，只返回当前用户可见会话。响应只使用 `receivedChunks`：
+服务端校验 token、上传会话和会议归属，只返回当前用户可见会话；会话过期返回 `410 UPLOAD_EXPIRED`。响应只使用 `receivedChunks`：
 
 ```json
 {
@@ -263,7 +265,15 @@ X-Request-Id: <uuid>
 }
 ```
 
-服务端按以下顺序处理：校验会话和权限，确认所有序号存在并核对片长、分片摘要及总字节数，按序合并到临时文件并校验整文件 SHA-256，原子替换最终文件，再把会话标为 `completed`。以 `uploadId` 建立唯一转写触发记录。重复 complete 直接返回第一次的成功结果和同一个 `transcriptionJobId`，不能重复触发。
+服务端按以下顺序处理：校验会话和权限（会话过期返回 `410 UPLOAD_EXPIRED`），确认所有序号存在并核对片长、分片摘要及总字节数，**合并前逐片重算 SHA-256 与登记摘要比对**（不一致返回 `CHUNK_HASH_MISMATCH`，分片文件缺失返回 `UPLOAD_INCOMPLETE`），按序合并到临时文件并校验整文件 SHA-256，原子替换最终文件，再把会话标为 `completed`。**整文件 SHA-256 必填**（init 或 complete 任一提供），缺失返回 `FILE_HASH_REQUIRED`，不允许跳过整文件校验。以 `uploadId` 建立唯一转写触发记录。重复 complete 直接返回第一次的成功结果和同一个 `transcriptionJobId`，不能重复触发。
+
+并发 complete 由条件 UPDATE 原子抢占（`uploading -> completing`）保证只有一方合并，另一方读到已完成结果或 `UPLOAD_IN_PROGRESS`；合并失败把会话放回 `uploading` 并保留分片，客户端可 query 后重试。合并成功后按现有 reprocess 口径真正触发一次后台转写。
+
+`transcriptionTriggered` 口径：仅表示**本次请求是否真正启动了后台转写**。以下情况返回 `false` 并在 `transcriptionMessage` 给出原因，合并本身仍成功、录音保持 `pending`，客户端可稍后调用重新转写接口：
+
+- 该会议已有转写任务在运行（不重复触发）；
+- 语音识别或大模型服务不可达等触发失败；
+- 重复 complete（返回第一次的同一 `transcriptionJobId`，不再触发）。
 
 成功示例：
 
@@ -275,7 +285,10 @@ X-Request-Id: <uuid>
     "uploadId": "upl_01J...",
     "status": "completed",
     "transcriptionJobId": "trn_01J...",
-    "transcriptionTriggered": true
+    "transcriptionTriggered": true,
+    "transcriptionMessage": "",
+    "recordingId": 123,
+    "fileSha256": "<full-file-sha256>"
   }
 }
 ```
@@ -288,7 +301,7 @@ X-Request-Id: <uuid>
 { "meetingId": "mtg_01J...", "reason": "user_cancelled" }
 ```
 
-服务端校验归属后把会话标为 `aborted`，删除未合并临时片段。重复 abort 返回成功，不触发转写。已完成会话返回 `UPLOAD_ALREADY_COMPLETED`。未收到成功响应时保留本地 `aborting` 状态，下一次联网再查询和清理。
+服务端校验归属与 `meetingId` 一致（不一致返回 `MEETING_ID_MISMATCH`）后把会话标为 `aborted`，删除未合并临时片段。重复 abort 返回成功，不触发转写。已完成会话返回 `UPLOAD_ALREADY_COMPLETED`；合并进行中返回 `UPLOAD_IN_PROGRESS`；会话过期返回 `410 UPLOAD_EXPIRED`。未收到成功响应时保留本地 `aborting` 状态，下一次联网再查询和清理。
 
 ## 6. 离线临时会议、录音关联和恢复
 
@@ -355,11 +368,15 @@ uploading
 | `MEETING_NOT_FOUND`、`MEETING_ACCESS_DENIED` | 停止该条并提示核对账号/服务器，不泄露其他会议 |
 | `EMPTY_FILE`、`FILE_TOO_LARGE` | 单文件为空或超过 500 MB，阻止该文件，保留其他录音 |
 | `UNSUPPORTED_MEDIA_TYPE` | 扩展名、规范 MIME 或实际解码不一致，要求重新选择支持格式 |
-| `CHUNK_HASH_MISMATCH` | 丢弃该片，重新读取本地片段后重传 |
-| `UPLOAD_INCOMPLETE` | 回到 query，只发送缺失或摘要不一致的片段 |
+| `CHUNK_HASH_MISMATCH` | 丢弃该片，重新读取本地片段后重传（含合并前复核发现磁盘分片被篡改） |
+| `UPLOAD_INCOMPLETE` | 回到 query，只发送缺失或摘要不一致的片段（含分片文件缺失） |
+| `FILE_HASH_REQUIRED` | 整文件 SHA-256 必填，init 或 complete 任一提供，否则不允许跳过整文件校验 |
 | `FILE_HASH_MISMATCH` | 不触发转写，保护本地原件并要求重新校验 |
+| `IDEMPOTENCY_KEY_CONFLICT` | 幂等键已绑定其他会议、其他录音身份或已中止会话，改用新的幂等键，不静默复用旧会话 |
+| `MEETING_ID_MISMATCH` | 请求 `meetingId` 或 `X-Meeting-Id` 与会话归属不一致，停止该条并核对客户端数据 |
+| `UPLOAD_IN_PROGRESS` | 另一请求正在合并该会话，稍后重试 complete，不并发重传 |
 | `MEETING_QUOTA_EXCEEDED` | 只有主人确认并启用单会议累计策略时才可能出现，按配置提示，不把它当默认规则 |
-| `UPLOAD_EXPIRED` | 保留本地原件，新建 `uploadId`，不能复用旧会话 |
+| `UPLOAD_EXPIRED` | 会话过期返回 410；保留本地原件并新建 `uploadId`，不能复用旧会话 |
 | 用户取消且 abort 未确认 | 保留 `aborting`，下次启动继续清理，不能假定配额已释放 |
 
 ## 8. 本地文件保护、清理和平台采集范围
@@ -377,3 +394,4 @@ uploading
 4. `contentType` 与扩展名交叉校验已在 `initUpload` 落地；**实际音频解码探测与浏览器 `video/*` MIME 归一化仍由客户端负责**。
 5. 桌面端系统钥匙串/Windows 凭据存储的实现、退出登录时的清理范围和多服务器账号选择。
 6. 整文件接口继续作为兼容路径。它已实现单文件 500 MB 校验，但不提供上述五个分片接口的断点语义。
+7. **会议归属口径**：分片接口的 `initUpload` 只允许会议创建者或主持人写入（`MEETING_ACCESS_DENIED`）。整文件接口 `POST /meeting/{meetingId}/recordings/upload` 仍是存量口径，只判会议存在、不校验归属；是否把整文件接口也收紧到同一口径，待主人确认。

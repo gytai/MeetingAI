@@ -57,6 +57,7 @@ async def init_meeting_upload(
         meeting_id,
         payload,
         operator_name=current_user.user.user_name,
+        operator_user_id=current_user.user.user_id,
         idempotency_key=idempotency_key,
     )
     logger.info(f'分片上传会话初始化: meetingId={meeting_id}, uploadId={result["uploadId"]}')
@@ -66,7 +67,7 @@ async def init_meeting_upload(
 @upload_controller.put(
     '/uploads/{upload_id}/chunks/{seq}',
     summary='上传单个分片（uploadChunk）',
-    description='请求体为 application/octet-stream 分片字节；X-Chunk-SHA256 必填，先校验片长与摘要再落盘；相同摘要重试幂等，不同摘要覆盖旧片',
+    description='请求体为 application/octet-stream 分片字节；X-Chunk-SHA256 必填，先校验片长与摘要再落盘；相同摘要重试幂等，不同摘要覆盖旧片；X-Meeting-Id 与会话归属交叉校验',
     response_model=DataResponseModel[dict[str, Any]],
     dependencies=[UserInterfaceAuthDependency('meeting:meeting:edit')],
 )
@@ -77,6 +78,7 @@ async def upload_meeting_chunk(
     query_db: Annotated[AsyncSession, DBSessionDependency()],
     current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
     chunk_sha256: Annotated[str, Header(alias='X-Chunk-SHA256', description='分片内容 SHA-256（小写hex）')],
+    meeting_id_header: Annotated[int | None, Header(alias='X-Meeting-Id', description='会议ID（与会话归属交叉校验）')] = None,
 ) -> Response:
     body = await request.body()
     result = await ChunkedUploadService.upload_chunk_services(
@@ -86,6 +88,7 @@ async def upload_meeting_chunk(
         body,
         chunk_sha256=chunk_sha256,
         operator_name=current_user.user.user_name,
+        meeting_id_header=meeting_id_header,
     )
     return ResponseUtil.success(msg='分片已接收', data=result)
 

@@ -7,15 +7,20 @@ initUpload / uploadChunk / queryChunks / completeUpload / abortUpload。
 设计要点：
 - 会话存 mt_upload_session，分片按 (uploadId, seq) 唯一存 mt_upload_chunk，分片字节落盘；
 - 分片哈希（X-Chunk-SHA256）先校验后落盘；相同摘要重试幂等成功，摘要不同的重试覆盖旧片；
-- initUpload 幂等：X-Idempotency-Key（同账号）或 meetingId+localRecordingId+fileSha256 命中活跃会话即复用；
+- initUpload 校验会议归属（创建者或主持人），越权直接 MEETING_ACCESS_DENIED，后续分片/完成自然无法落在他人会议；
+- initUpload 幂等：X-Idempotency-Key（同账号唯一约束）或 meetingId+localRecordingId+fileSha256 命中活跃会话即复用；
+  同键跨会议或 payload 不一致返回 IDEMPOTENCY_KEY_CONFLICT，不静默返回旧会话；
 - 单文件 500MB 上限与整文件上传共用 recording_service 的同一常量，超限返回 HTTP 413；
+  分片先判累计配额再落盘，413 不留磁盘残留；
+- 会话过期（expires_at）后 init/chunk/query/complete/abort 一律返回 410 UPLOAD_EXPIRED，不得复用旧 uploadId；
 - complete 按序合并分片为单文件（与整文件上传同口径写入 mt_meeting_recording，transcribe_status=pending），
+  合并前逐片重算 SHA-256 复核，分片缺失返回 UPLOAD_INCOMPLETE；整文件 SHA-256 必填；
   会话本身即唯一转写触发记录（upload_id 主键 + transcription_job_id），重复 complete 返回同一
   transcriptionJobId，不重复触发转写；
 - complete 先用条件 UPDATE 原子抢占（uploading -> completing），并发 complete 只有一方进入合并，
   另一方返回 UPLOAD_IN_PROGRESS 或已完成结果；合并失败时把会话放回 uploading，客户端可 query 后重试；
 - 合并成功后按现有 reprocess 口径真正触发一次后台转写（同一会议已有转写任务时不重复触发）；
-- abort 清理未合并分片；已完成会话 abort 返回 UPLOAD_ALREADY_COMPLETED；重复 abort 幂等成功。
+- abort 校验 meetingId 与会话一致；已完成会话 abort 返回 UPLOAD_ALREADY_COMPLETED；重复 abort 幂等成功。
 """
 
 from __future__ import annotations
@@ -29,6 +34,7 @@ from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
 from sqlalchemy import and_, delete, or_, select, update
+from sqlalchemy.exc import IntegrityError
 
 from exceptions.exception import ServiceException
 from module_ai.offline_transcriber import (
@@ -58,6 +64,7 @@ UPLOAD_CHUNK_SIZE = 4 * 1024 * 1024  # 协议固定 4MB 分片，最后一片可
 UPLOAD_SESSION_TTL = timedelta(days=7)  # 会话过期时间（协议示例 7 天）
 COMPLETING_CLAIM_TTL = timedelta(minutes=30)  # completing 抢占超过该时长视为崩溃残留，允许重新抢占
 _HTTP_413 = 413
+_HTTP_410 = 410
 
 
 class ChunkedUploadService:
@@ -109,12 +116,27 @@ class ChunkedUploadService:
             raise ServiceException(message='无权操作该上传会话')
         return session
 
+    @staticmethod
+    def _assert_not_expired(session: MtUploadSession) -> None:
+        """
+        会话过期后一律拒绝，客户端必须保留本地原件并新建 uploadId，不能复用旧会话。
+
+        :param session: 上传会话
+        :raises HTTPException: 会话已过期（410 UPLOAD_EXPIRED）
+        """
+        if session.expires_at is not None and session.expires_at <= TimezoneUtil.utc_now():
+            raise HTTPException(
+                status_code=_HTTP_410,
+                detail='UPLOAD_EXPIRED：上传会话已过期，请保留本地原件并新建上传会话，不能复用旧 uploadId',
+            )
+
     @classmethod
     async def _get_uploading_session(
         cls, query_db: AsyncSession, upload_id: str, operator_name: str
     ) -> MtUploadSession:
         """取处于 uploading 状态的会话（分片上传与查询用）。"""
         session = await cls._get_owned_session(query_db, upload_id, operator_name)
+        cls._assert_not_expired(session)
         if session.status == 'completed':
             raise ServiceException(message='UPLOAD_ALREADY_COMPLETED：上传会话已完成，不能继续上传分片')
         if session.status == 'aborted':
@@ -213,19 +235,21 @@ class ChunkedUploadService:
     # ========================== 5.1 initUpload ==========================
 
     @classmethod
-    async def init_upload_services(
+    async def init_upload_services(  # noqa: PLR0912 - 校验/幂等/冲突分支固定，拆分反而难读
         cls,
         query_db: AsyncSession,
         meeting_id: int,
         payload: InitUploadRequestModel,
         *,
         operator_name: str,
+        operator_user_id: int | None = None,
         idempotency_key: str | None = None,
     ) -> dict[str, Any]:
         """初始化分片上传会话；幂等键或文件身份命中活跃会话时复用同一 uploadId。"""
         meeting = await MeetingDao.get_meeting_by_id(query_db, meeting_id)
         if not meeting:
             raise ServiceException(message='MEETING_NOT_FOUND：会议不存在或已被删除')
+        cls._assert_meeting_writable(meeting, operator_name=operator_name, operator_user_id=operator_user_id)
 
         file_name = Path(payload.file_name).name
         ext = Path(file_name).suffix.lower()
@@ -250,20 +274,26 @@ class ChunkedUploadService:
         total_chunks = max(1, math.ceil(payload.file_size / UPLOAD_CHUNK_SIZE))
         file_sha256 = (payload.file_sha256 or '').strip().lower() or None
 
-        # 幂等一：X-Idempotency-Key 与当前账号绑定，同键重试返回同一会话
+        # 幂等一：X-Idempotency-Key 与当前账号绑定；同键重试返回同一会话，
+        # 但跨会议或 payload 不一致必须显式冲突，不能静默返回旧会话
         key = (idempotency_key or '').strip() or None
         if key:
             existing = await query_db.execute(
                 select(MtUploadSession).where(
                     MtUploadSession.create_by == operator_name,
                     MtUploadSession.idempotency_key == key,
-                    MtUploadSession.status == 'uploading',
                 )
             )
             hit = existing.scalars().first()
             if hit is not None:
-                rows = await cls._list_chunk_rows(query_db, hit.upload_id)
-                return cls._session_payload(hit, [cls._chunk_row_payload(r) for r in rows])
+                return await cls._reuse_idempotent_session(
+                    query_db,
+                    hit,
+                    meeting_id=meeting_id,
+                    local_recording_id=payload.local_recording_id[:128],
+                    file_size=payload.file_size,
+                    file_sha256=file_sha256,
+                )
 
         # 幂等二：相同账号下 meetingId + localRecordingId + fileSha256 的活跃会话复用，避免重启产生重复 uploadId
         identity_query = select(MtUploadSession).where(
@@ -279,6 +309,7 @@ class ChunkedUploadService:
         existing = await query_db.execute(identity_query)
         hit = existing.scalars().first()
         if hit is not None:
+            cls._assert_not_expired(hit)
             rows = await cls._list_chunk_rows(query_db, hit.upload_id)
             return cls._session_payload(hit, [cls._chunk_row_payload(r) for r in rows])
 
@@ -300,9 +331,97 @@ class ChunkedUploadService:
             update_by=operator_name[:64],
         )
         query_db.add(session)
-        await query_db.commit()
+        try:
+            await query_db.commit()
+        except IntegrityError:
+            # 并发同键 init：唯一约束拦截后回读已提交的会话，不产生第二个 uploadId
+            await query_db.rollback()
+            if not key:
+                raise
+            existing = await query_db.execute(
+                select(MtUploadSession).where(
+                    MtUploadSession.create_by == operator_name,
+                    MtUploadSession.idempotency_key == key,
+                )
+            )
+            hit = existing.scalars().first()
+            if hit is None:
+                raise
+            return await cls._reuse_idempotent_session(
+                query_db,
+                hit,
+                meeting_id=meeting_id,
+                local_recording_id=payload.local_recording_id[:128],
+                file_size=payload.file_size,
+                file_sha256=file_sha256,
+            )
         await query_db.refresh(session)
         return cls._session_payload(session, [])
+
+    @staticmethod
+    def _assert_meeting_writable(meeting: Any, *, operator_name: str, operator_user_id: int | None) -> None:
+        """
+        校验当前账号是否可向该会议写入录音：仅创建者或主持人可写。
+
+        init 拒绝越权后，后续 uploadChunk / completeUpload 自然无法把录音落在他人会议下。
+
+        :param meeting: 会议实体
+        :param operator_name: 当前账号
+        :param operator_user_id: 当前用户ID（用于主持人判定）
+        :raises ServiceException: 无权写入该会议
+        """
+        if (meeting.create_by or '') == (operator_name or ''):
+            return
+        if operator_user_id is not None and meeting.host_user_id == operator_user_id:
+            return
+        raise ServiceException(message='MEETING_ACCESS_DENIED：无权向该会议上传录音')
+
+    @classmethod
+    async def _reuse_idempotent_session(
+        cls,
+        query_db: AsyncSession,
+        hit: MtUploadSession,
+        *,
+        meeting_id: int,
+        local_recording_id: str,
+        file_size: int,
+        file_sha256: str | None,
+    ) -> dict[str, Any]:
+        """
+        幂等键命中时校验身份一致性并复用会话；跨会议或 payload 不一致返回显式冲突。
+
+        :param query_db: 异步数据库会话
+        :param hit: 幂等键命中的既有会话
+        :param meeting_id: 本次请求的会议ID
+        :param local_recording_id: 本次请求的本地录音ID
+        :param file_size: 本次请求的文件字节数
+        :param file_sha256: 本次请求的整文件摘要
+        :return: 复用会话的响应载荷
+        :raises ServiceException: 幂等键被跨会议或不同 payload 占用
+        """
+        if hit.meeting_id != meeting_id:
+            raise ServiceException(
+                message=(
+                    f'IDEMPOTENCY_KEY_CONFLICT：幂等键已绑定会议 {hit.meeting_id}，'
+                    f'不能用于会议 {meeting_id}，请改用新的幂等键'
+                )
+            )
+        if hit.local_recording_id != local_recording_id or hit.file_size != file_size:
+            raise ServiceException(
+                message=(
+                    'IDEMPOTENCY_KEY_CONFLICT：幂等键已绑定不同的录音身份'
+                    f'（localRecordingId={hit.local_recording_id}, fileSize={hit.file_size}），'
+                    '请改用新的幂等键'
+                )
+            )
+        if file_sha256 and hit.file_sha256 and hit.file_sha256 != file_sha256:
+            raise ServiceException(message='IDEMPOTENCY_KEY_CONFLICT：幂等键已绑定不同的整文件 SHA-256，请改用新的幂等键')
+        if hit.status == 'aborted':
+            raise ServiceException(message='IDEMPOTENCY_KEY_CONFLICT：幂等键绑定的会话已中止，请改用新的幂等键')
+        if hit.status == 'uploading':
+            cls._assert_not_expired(hit)
+        rows = await cls._list_chunk_rows(query_db, hit.upload_id)
+        return cls._session_payload(hit, [cls._chunk_row_payload(r) for r in rows])
 
     # ========================== 5.2 uploadChunk ==========================
 
@@ -316,9 +435,15 @@ class ChunkedUploadService:
         *,
         chunk_sha256: str,
         operator_name: str,
+        meeting_id_header: int | None = None,
     ) -> dict[str, Any]:
         """接收单个分片：先校验片长与 SHA-256 再落盘；相同摘要重试幂等，不同摘要覆盖旧片。"""
         session = await cls._get_uploading_session(query_db, upload_id, operator_name)
+
+        if meeting_id_header is not None and meeting_id_header != session.meeting_id:
+            raise ServiceException(
+                message=f'MEETING_ID_MISMATCH：X-Meeting-Id（{meeting_id_header}）与上传会话归属会议（{session.meeting_id}）不一致'
+            )
 
         if seq < 0 or seq >= session.total_chunks:
             raise ServiceException(message=f'CHUNK_SEQ_OUT_OF_RANGE：seq {seq} 超出范围 0..{session.total_chunks - 1}')
@@ -329,6 +454,13 @@ class ChunkedUploadService:
             )
         if len(body) == 0:
             raise ServiceException(message='CHUNK_EMPTY：分片内容为空')
+        if is_last:
+            # 最后一片不得超过 fileSize - seq*chunkSize，避免声明小文件却落盘大请求
+            expected_last = session.file_size - seq * session.chunk_size
+            if len(body) > expected_last:
+                raise ServiceException(
+                    message=f'CHUNK_SIZE_MISMATCH：最后一片最多 {expected_last} 字节，seq {seq} 实收 {len(body)} 字节'
+                )
 
         digest = hashlib.sha256(body).hexdigest()
         provided = (chunk_sha256 or '').strip().lower()
@@ -346,6 +478,11 @@ class ChunkedUploadService:
                 'uploadId': upload_id,
                 'chunk': {**cls._chunk_row_payload(row), 'overwrote': False},
             }
+
+        # 先判累计配额再落盘，超限不写磁盘、不留残留
+        projected = session.received_bytes - (row.size if row is not None else 0) + len(body)
+        if projected > _MAX_AUDIO_FILE_BYTES:
+            raise HTTPException(status_code=_HTTP_413, detail='FILE_TOO_LARGE：分片累计字节超过 500MB 上限')
 
         rel_path, abs_path = cls._chunk_paths(session.meeting_id, upload_id, seq)
         abs_path.parent.mkdir(parents=True, exist_ok=True)
@@ -369,9 +506,6 @@ class ChunkedUploadService:
             session.received_bytes += len(body)
             overwrote = False
 
-        if session.received_bytes > _MAX_AUDIO_FILE_BYTES:
-            raise HTTPException(status_code=_HTTP_413, detail='FILE_TOO_LARGE：分片累计字节超过 500MB 上限')
-
         await query_db.commit()
         return {
             'uploadId': upload_id,
@@ -392,6 +526,7 @@ class ChunkedUploadService:
     ) -> dict[str, Any]:
         """查询会话已收分片清单（按 seq 升序），客户端据此只补传缺失或摘要不同的片段。"""
         session = await cls._get_owned_session(query_db, upload_id, operator_name)
+        cls._assert_not_expired(session)
         rows = await cls._list_chunk_rows(query_db, upload_id)
         return {
             'uploadId': upload_id,
@@ -423,6 +558,7 @@ class ChunkedUploadService:
                 'transcriptionTriggered': False,
                 'recordingId': session.recording_id,
             }
+        cls._assert_not_expired(session)
         if session.status == 'aborted':
             raise ServiceException(message='上传会话已中止，不能完成，请新建会话后重新上传')
 
@@ -498,7 +634,17 @@ class ChunkedUploadService:
         try:
             with abs_path.open('wb') as out:
                 for row in rows:
-                    data = resolve_recording_path(row.storage_path).read_bytes()
+                    chunk_path = resolve_recording_path(row.storage_path)
+                    if not chunk_path.is_file():
+                        raise ServiceException(
+                            message=f'UPLOAD_INCOMPLETE：分片 {row.seq} 的本地文件缺失，请重新上传该分片'
+                        )
+                    data = chunk_path.read_bytes()
+                    # 合并前逐片重算摘要，防止磁盘上的分片被篡改后静默合并
+                    if hashlib.sha256(data).hexdigest() != row.sha256:
+                        raise ServiceException(
+                            message=f'CHUNK_HASH_MISMATCH：分片 {row.seq} 的内容与登记摘要不一致，请丢弃该片后重传'
+                        )
                     out.write(data)
                     digest.update(data)
                     merged_total += len(data)
@@ -516,7 +662,13 @@ class ChunkedUploadService:
 
         final_sha = digest.hexdigest()
         expected_sha = (payload.file_sha256 or session.file_sha256 or '').strip().lower()
-        if expected_sha and expected_sha != final_sha:
+        if not expected_sha:
+            # 整文件摘要必填：init 或 complete 任一提供，否则不允许跳过整文件校验
+            abs_path.unlink(missing_ok=True)
+            raise ServiceException(
+                message='FILE_HASH_REQUIRED：completeUpload 必须提供整文件 SHA-256（init 或 complete 任一），不能跳过整文件校验'
+            )
+        if expected_sha != final_sha:
             abs_path.unlink(missing_ok=True)
             raise ServiceException(message='FILE_HASH_MISMATCH：整文件 SHA-256 校验失败，未触发转写')
 
@@ -588,10 +740,15 @@ class ChunkedUploadService:
         """中止会话并清理未合并分片；重复 abort 幂等成功；已完成会话拒绝。"""
         session = await cls._get_owned_session(query_db, upload_id, operator_name)
 
+        if payload.meeting_id != session.meeting_id:
+            raise ServiceException(
+                message=f'MEETING_ID_MISMATCH：请求会议（{payload.meeting_id}）与上传会话归属会议（{session.meeting_id}）不一致'
+            )
         if session.status == 'completed':
             raise ServiceException(message='UPLOAD_ALREADY_COMPLETED：上传会话已完成，不能中止')
         if session.status == 'aborted':
             return {'uploadId': upload_id, 'status': 'aborted', 'reason': payload.reason}
+        cls._assert_not_expired(session)
         if session.status == 'completing':
             # 合并进行中不能删分片，否则会破坏正在合并的文件
             raise ServiceException(message='UPLOAD_IN_PROGRESS：上传会话正在合并，暂不能中止')

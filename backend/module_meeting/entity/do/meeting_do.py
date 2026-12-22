@@ -601,7 +601,7 @@ class MtUploadSession(Base):
     __tablename__ = 'mt_upload_session'
     __table_args__ = (
         Index('idx_mt_upload_meeting_status', 'meeting_id', 'status'),
-        Index('idx_mt_upload_idem', 'create_by', 'idempotency_key'),
+        UniqueConstraint('create_by', 'idempotency_key', name='uk_mt_upload_idem'),
         {'comment': '桌面客户端分片上传会话表'},
     )
 
