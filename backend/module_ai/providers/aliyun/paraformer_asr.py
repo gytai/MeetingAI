@@ -26,6 +26,30 @@ from utils.log_util import logger
 # 支持 /api-ws/v1/realtime + fun-asr 实时流式转写的模型名
 _DEFAULT_REALTIME_ASR_MODEL = 'qwen-audio-3.0-realtime-plus'
 
+# Realtime 协议中常见的非致命竞态错误（如 response.cancel 晚于回复结束、收尾空缓冲 commit），
+# 这些事件不影响后续音频流转写，不应把语音服务标记为“不可达”。
+_BENIGN_REALTIME_ERROR_CODES = {
+    'response_cancel_not_active',
+    'input_audio_buffer_commit_empty',
+}
+_BENIGN_REALTIME_ERROR_SUBSTRINGS = (
+    'no active response',
+    'response_cancel_not_active',
+    'input_audio_buffer_commit_empty',
+    'buffer too small',
+)
+
+
+def _is_benign_realtime_error(ev: dict[str, Any]) -> bool:
+    """判断 Realtime WebSocket 下发的 error 事件是否为可忽略的非致命竞态提示。"""
+    err = ev.get('error')
+    err_dict = err if isinstance(err, dict) else {}
+    code = str(err_dict.get('code') or '').strip().lower()
+    if code in _BENIGN_REALTIME_ERROR_CODES:
+        return True
+    msg = str(err_dict.get('message') or '').strip().lower()
+    return any(token in msg for token in _BENIGN_REALTIME_ERROR_SUBSTRINGS)
+
 
 def _derive_realtime_ws_url(base_url: str, model: str) -> str:
     """根据用户配置的大模型 BaseURL 推导实时 WebSocket 接入地址。"""
@@ -281,6 +305,14 @@ class AliyunParaformerASRProvider(BaseASRProvider):
                         active_item_id: str | None = None
                         pending_audio_by_item: dict[str, bytes] = {}
                         pending_audio_fifo: deque[bytes] = deque(maxlen=20)
+                        asr_marked_available = False
+
+                        async def _mark_available(reason: str) -> None:
+                            nonlocal asr_marked_available
+                            if not asr_marked_available:
+                                asr_marked_available = True
+                                await self._notify_status(True, reason)
+
                         try:
                             async for raw in ws:
                                 if not isinstance(raw, str):
@@ -294,6 +326,7 @@ class AliyunParaformerASRProvider(BaseASRProvider):
                                     logger.info(
                                         f'云端 ASR 会话参数已生效 (fun-asr + server_vad, 声纹引擎={diarizer.engine_name})'
                                     )
+                                    asr_marked_available = True
                                     await self._notify_status(True, '云端实时语音识别已连接')
                                 elif ev_type == 'input_audio_buffer.speech_started':
                                     speech_start_wall_ms = int(time.time() * 1000)
@@ -317,6 +350,7 @@ class AliyunParaformerASRProvider(BaseASRProvider):
                                 elif ev_type == 'conversation.item.input_audio_transcription.delta':
                                     combined = f'{ev.get("text") or ""}{ev.get("stash") or ""}'.strip()
                                     if combined:
+                                        await _mark_available('云端实时语音识别正常')
                                         now_wall = int(time.time() * 1000)
                                         now_rel = max(0, now_wall - session_start_ms)
                                         speaker_label = _extract_cloud_speaker(ev)
@@ -341,6 +375,7 @@ class AliyunParaformerASRProvider(BaseASRProvider):
                                 elif ev_type == 'conversation.item.input_audio_transcription.completed':
                                     transcript = str(ev.get('transcript') or '').strip()
                                     if transcript:
+                                        await _mark_available('云端实时语音识别正常')
                                         now_wall = int(time.time() * 1000)
                                         now_rel = max(0, now_wall - session_start_ms)
                                         speaker_label = _extract_cloud_speaker(ev)
@@ -381,8 +416,12 @@ class AliyunParaformerASRProvider(BaseASRProvider):
                                     except Exception:
                                         pass
                                 elif ev_type == 'error':
+                                    if _is_benign_realtime_error(ev):
+                                        logger.debug(f'忽略云端 ASR 非致命竞态事件: {ev}')
+                                        continue
                                     logger.warning(f'云端 ASR 返回错误事件: {ev}')
                                     err_msg = str((ev.get('error') or {}).get('message') or '云端语音服务异常')
+                                    asr_marked_available = False
                                     await self._notify_status(False, f'云端语音服务异常：{err_msg[:100]}')
                         except asyncio.CancelledError:
                             raise
@@ -603,6 +642,9 @@ class AliyunParaformerASRProvider(BaseASRProvider):
                             except Exception:
                                 pass
                         elif ev_type == 'error':
+                            if _is_benign_realtime_error(ev):
+                                logger.debug(f'离线转写忽略云端 ASR 非致命竞态事件: {ev}')
+                                continue
                             err_msg = str((ev.get('error') or {}).get('message') or ev)
                             logger.warning(f'离线转写云端 ASR 返回错误: {err_msg}')
                             fatal_error.append(err_msg)
