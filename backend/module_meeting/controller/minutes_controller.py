@@ -194,6 +194,7 @@ async def push_minutes_to_feishu(
 )
 @Log(title='纪要企微分发', business_type=BusinessType.OTHER)
 async def dispatch_minutes_to_wecom(
+    request: Request,
     minutes_id: Annotated[int, Path(description='纪要ID')],
     query_db: Annotated[AsyncSession, DBSessionDependency()],
     current_user: Annotated[CurrentUserModel, CurrentUserDependency()],

@@ -284,6 +284,7 @@ async def get_meeting_attendees(
 )
 @Log(title='智能会议-参会人', business_type=BusinessType.UPDATE)
 async def put_meeting_attendees(
+    request: Request,
     meeting_id: Annotated[int, Path(description='会议ID')],
     query_db: Annotated[AsyncSession, DBSessionDependency()],
     attendees: Annotated[list[dict[str, Any]], Body(description='参会人名单')],

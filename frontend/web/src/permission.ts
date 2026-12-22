@@ -6,6 +6,7 @@ import NProgress from 'nprogress'
 import 'nprogress/nprogress.css'
 import { getToken } from '@/utils/auth'
 import { isHttp, isPathMatch } from '@/utils/validate'
+import { isWecomUserAgent } from '@/utils/wecomMobile'
 import { isRelogin } from '@/utils/request'
 import useUserStore from '@/store/modules/user'
 import useLockStore from '@/store/modules/lock'
@@ -92,6 +93,10 @@ router.beforeEach(async (to) => {
     NProgress.done()
     if (to.path === '/m' || to.path.startsWith('/m/')) {
       return `/m/auth?redirect=${encodeURIComponent(to.fullPath)}`
+    }
+    if (isWecomUserAgent()) {
+      const target = to.path === '/' || to.path === '/index' ? '/m/home' : to.fullPath
+      return `/m/auth?redirect=${encodeURIComponent(target)}`
     }
     return `/login?redirect=${to.fullPath}` // 否则全部重定向到登录页
   }

@@ -130,8 +130,9 @@ async def get_my_voiceprint(
     response_model=DataResponseModel[dict[str, Any]],
     dependencies=[UserInterfaceAuthDependency('meeting:meeting:edit')],
 )
-@Log(title='声纹建档', business_type=BusinessType.UPDATE)
+@Log(title='声纹建档', business_type=BusinessType.UPDATE, request_log_mode='summary', response_log_mode='summary')
 async def enroll_voiceprint(
+    request: Request,
     query_db: Annotated[AsyncSession, DBSessionDependency()],
     current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
     file: Annotated[UploadFile, File(description='声纹音频文件')],
@@ -202,6 +203,7 @@ async def delete_my_voiceprint(
 )
 @Log(title='说话人绑定', business_type=BusinessType.UPDATE)
 async def bind_meeting_speaker(
+    request: Request,
     meeting_id: Annotated[int, Path(description='会议ID')],
     query_db: Annotated[AsyncSession, DBSessionDependency()],
     current_user: Annotated[CurrentUserModel, CurrentUserDependency()],

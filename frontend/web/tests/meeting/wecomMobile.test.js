@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
 import {
+  buildWecomOauthRedirectUri,
   encodeWav,
   extractWecomToken,
   floatToPcm16,
   groupTranscriptSpeakers,
   isRealSpeakerLabel,
   isTodoOverdue,
+  isWecomUserAgent,
   normalizeDispatchReceipt,
   normalizeWecomDeliveryMode,
   normalizeWecomUserList,
@@ -48,6 +50,12 @@ assert.equal(resolveWecomRedirect('https://evil.example.com'), '/m/home')
 assert.equal(resolveWecomRedirect('//evil.example.com'), '/m/home')
 assert.equal(resolveWecomRedirect('/m\\evil'), '/m/home')
 assert.equal(resolveWecomRedirect('', '/m/book'), '/m/book')
+assert.equal(isWecomUserAgent('Mozilla/5.0 wxwork/4.1.20 Mobile'), true)
+assert.equal(isWecomUserAgent('Mozilla/5.0 Safari/605.1.15'), false)
+assert.equal(
+  buildWecomOauthRedirectUri('https://meet.example.com/m/auth?redirect=%2Fm%2Fvoiceprint&code=old&state=wecom_login#wechat_redirect'),
+  'https://meet.example.com/m/auth?redirect=%2Fm%2Fvoiceprint'
+)
 
 const pcm = new Int16Array([0, 100, -100])
 const wav = encodeWav(pcm, 16000)

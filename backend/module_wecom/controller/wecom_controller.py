@@ -70,7 +70,11 @@ async def get_wecom_oauth_url(
     redirect_uri: str = Query(default='', description='授权回调地址'),
     state: str = Query(default='wecom_login', description='防 CSRF state'),
 ) -> Response:
-    url = await WeComAuthService.build_oauth_url(query_db, redirect_uri=redirect_uri, state=state)
+    try:
+        url = await WeComAuthService.build_oauth_url(query_db, redirect_uri=redirect_uri, state=state)
+    except Exception as exc:
+        logger.warning(f'获取企微 OAuth 授权地址失败: {exc}')
+        return ResponseUtil.failure(msg=str(exc) or '获取企业微信授权地址失败')
     return ResponseUtil.success(data={'url': url})
 
 

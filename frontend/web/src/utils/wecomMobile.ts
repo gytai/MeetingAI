@@ -113,6 +113,26 @@ export function extractWecomToken(data: unknown): string {
   return ''
 }
 
+/** 判断当前 UA 是否为企业微信内置浏览器。 */
+export function isWecomUserAgent(
+  ua: string = typeof navigator !== 'undefined' ? navigator.userAgent || '' : ''
+): boolean {
+  return /wxwork/i.test(ua)
+}
+
+/** 构造企微 OAuth 回调地址，自动清理已消费的 code/state 避免重复拼接。 */
+export function buildWecomOauthRedirectUri(currentHref: string): string {
+  try {
+    const parsed = new URL(currentHref)
+    parsed.searchParams.delete('code')
+    parsed.searchParams.delete('state')
+    parsed.hash = ''
+    return parsed.toString()
+  } catch {
+    return currentHref
+  }
+}
+
 /** 校验移动端登录后跳转地址，只允许站内绝对路径，避免开放重定向。 */
 export function resolveWecomRedirect(raw: unknown, fallback = '/m/home'): string {
   const value = Array.isArray(raw) ? raw[0] : raw

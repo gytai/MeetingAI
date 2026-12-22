@@ -77,3 +77,34 @@ async def test_upsert_voiceprint_ema(data_session):
     deleted = await MeetingDao.delete_voiceprint_by_user(data_session, uid)
     await data_session.commit()
     assert deleted == 1
+
+
+def test_logged_wecom_and_voiceprint_endpoints_declare_request_param():
+    """防止 @Log 装饰器因缺少 request: Request 抛出 IndexError 导致“服务暂时不可用”。"""
+    from fastapi import Request
+
+    from common.annotation.log_annotation import get_function_parameters_name_by_type
+    from module_meeting.controller.meeting_controller import put_meeting_attendees
+    from module_meeting.controller.minutes_controller import dispatch_minutes_to_wecom
+    from module_meeting.controller.voiceprint_controller import bind_meeting_speaker, enroll_voiceprint
+
+    for endpoint in (
+        enroll_voiceprint,
+        bind_meeting_speaker,
+        put_meeting_attendees,
+        dispatch_minutes_to_wecom,
+    ):
+        req_params = get_function_parameters_name_by_type(endpoint, Request)
+        assert req_params, f'{endpoint.__name__} 缺少 request: Request 参数'
+
+
+@pytest.mark.asyncio
+async def test_wecom_oauth_url_returns_friendly_failure_when_unconfigured(data_session):
+    import json
+
+    from module_wecom.controller.wecom_controller import get_wecom_oauth_url
+
+    resp = await get_wecom_oauth_url(query_db=data_session, redirect_uri='https://example.com/m/auth', state='s1')
+    payload = json.loads(resp.body.decode('utf-8'))
+    assert payload['code'] == 601
+    assert 'CorpID' in payload['msg']

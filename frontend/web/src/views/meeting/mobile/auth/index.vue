@@ -66,7 +66,12 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ChatDotRound, Loading } from '@element-plus/icons-vue'
 import { getToken, setToken } from '@/utils/auth'
-import { extractWecomToken, resolveWecomRedirect } from '@/utils/wecomMobile'
+import {
+  buildWecomOauthRedirectUri,
+  extractWecomToken,
+  isWecomUserAgent,
+  resolveWecomRedirect,
+} from '@/utils/wecomMobile'
 import { getWecomOauthUrl, loginByWecomCode } from '@/api/meeting/wecom'
 import useUserStore from '@/store/modules/user'
 
@@ -80,7 +85,7 @@ const errorMsg = ref('')
 const redirectPath = computed(() => resolveWecomRedirect(route.query.redirect))
 
 function isWecomBrowser(): boolean {
-  return /wxwork/i.test(navigator.userAgent || '')
+  return isWecomUserAgent()
 }
 
 function formatError(err: unknown, fallback: string): string {
@@ -113,7 +118,8 @@ async function completeLogin(code: string) {
 async function performOauthRedirect(showError: boolean) {
   oauthLoading.value = true
   try {
-    const res = await getWecomOauthUrl(window.location.href, 'wecom_login')
+    const redirectUri = buildWecomOauthRedirectUri(window.location.href)
+    const res = await getWecomOauthUrl(redirectUri, 'wecom_login')
     const url = res.data?.url
     if (!url) throw new Error('未获取到企业微信授权地址')
     window.location.href = url
