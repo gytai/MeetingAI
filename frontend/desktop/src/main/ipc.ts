@@ -4,21 +4,30 @@
 
 import { BrowserWindow, app, ipcMain } from 'electron'
 
+import { cacheStatus, runCleanup } from './cleanupJob'
 import { getSettings, updateSettings } from './config'
 import { testConnection } from './connection'
 import { requestRaw } from './http'
-import { addLocalMeeting, listLocalMeetings, pauseLocalQueue, queueSnapshot } from './localStore'
+import { addLocalMeeting, listLocalMeetings, listRecordings, pauseLocalQueue, queueSnapshot } from './localStore'
 import * as meetingApi from './meetingApi'
 import { notify, type NoticeKind } from './notify'
+import {
+  cancelRecording,
+  pauseRecording,
+  pushMicFrame,
+  recordingStatus,
+  resumeRecording,
+  startRecording,
+  stopRecording,
+} from './recording/recorder'
 import { authPauseReason, currentSession, currentServer, login, logout, restoreSession } from './session'
 import { syncQueue } from './sync'
+import { runUploadQueue, uploadQueueSnapshot } from './upload/queue'
+import { captureCapabilities } from '../shared/recording'
 import { createLocalMeeting } from '../shared/queue'
 import { normalizeServer } from '../shared/serverUrl'
 import { checkAudioFile } from '../shared/settings'
-import type { AppSettings, CreateMeetingInput } from '../shared/types'
-
-/** 录音中状态：M2 只保留关窗提示与通知所需标记，实际采集属 M3。 */
-let recordingActive = false
+import type { AppSettings, CreateMeetingInput, LocalMeeting } from '../shared/types'
 
 /** 主窗口引用。 */
 let mainWindow: BrowserWindow | null = null
@@ -32,9 +41,9 @@ export function setMainWindow(win: BrowserWindow | null): void {
   mainWindow = win
 }
 
-/** 当前是否处于录音中。 */
+/** 当前是否处于录音中（关窗提示用）。 */
 export function isRecordingActive(): boolean {
-  return recordingActive
+  return recordingStatus().active
 }
 
 /**
@@ -121,11 +130,51 @@ export function registerIpc(): void {
     checkAudioFile(fileName, fileSize, mime),
   )
 
-  ipcMain.handle('recording:setActive', (_event, active: boolean) => {
-    recordingActive = Boolean(active)
-    return recordingActive
+  ipcMain.handle('recording:capabilities', () => captureCapabilities(process.platform))
+  ipcMain.handle('recording:status', () => recordingStatus())
+  ipcMain.handle('recording:start', async (_event, input) => {
+    const result = await startRecording(input)
+    if (!result.ok) return result
+    // 服务端会议补一条本地映射记录，便于上传任务取到会议标题与真实 meetingId
+    if (input.serverMeetingId) {
+      const exists = listLocalMeetings().some((item) => item.localMeetingId === input.localMeetingId)
+      if (!exists) {
+        const mapping: LocalMeeting = {
+          localMeetingId: input.localMeetingId,
+          serverMeetingId: input.serverMeetingId,
+          title: input.meetingTitle || input.fileName || '桌面端录音',
+          description: '',
+          seriesKey: '',
+          createdAt: new Date().toISOString(),
+          syncState: 'mapping_saved',
+          lastError: '',
+        }
+        addLocalMeeting(mapping)
+      }
+    }
+    return result
   })
-  ipcMain.handle('recording:isActive', () => recordingActive)
+  ipcMain.handle('recording:pause', () => {
+    pauseRecording()
+    return recordingStatus()
+  })
+  ipcMain.handle('recording:resume', () => {
+    resumeRecording()
+    return recordingStatus()
+  })
+  ipcMain.handle('recording:stop', () => stopRecording())
+  ipcMain.handle('recording:cancel', () => cancelRecording())
+  // 麦克风 PCM 帧高频推送，用 send/on 而不是 invoke
+  ipcMain.on('recording:frame', (_event, frame: ArrayBuffer) => {
+    pushMicFrame(new Int16Array(frame))
+  })
+
+  ipcMain.handle('upload:list', () => listRecordings())
+  ipcMain.handle('upload:snapshot', () => uploadQueueSnapshot())
+  ipcMain.handle('upload:sync', () => runUploadQueue())
+
+  ipcMain.handle('cache:status', () => cacheStatus())
+  ipcMain.handle('cache:clean', () => runCleanup())
 
   ipcMain.handle('notify:send', (_event, kind: NoticeKind, body: string) => notify(kind, body))
 

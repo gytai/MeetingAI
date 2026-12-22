@@ -10,6 +10,8 @@ import { applyAutoLaunch, isRecordingActive, registerIpc, setMainWindow } from '
 import { createTray, destroyTray } from './tray'
 import { restoreSession } from './session'
 import { syncQueue } from './sync'
+import { recoverUploadQueue } from './upload/queue'
+import { runCleanup } from './cleanupJob'
 
 let mainWindow: BrowserWindow | null = null
 let quitting = false
@@ -86,6 +88,9 @@ app.whenReady().then(async () => {
   // 启动时用系统凭据库恢复会话，并尝试同步离线队列
   await restoreSession()
   void syncQueue()
+  // 复核本地录音文件、恢复未同步上传队列，并清理已过保留期的本地副本
+  recoverUploadQueue()
+  runCleanup()
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()

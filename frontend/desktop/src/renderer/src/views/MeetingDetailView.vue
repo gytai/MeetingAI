@@ -6,6 +6,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
+import RecordingCard from '../components/RecordingCard.vue'
 import type { ActionItem, MeetingDetail, MinutesItem, RecordingItem, TranscriptItem } from '@shared/types'
 
 const route = useRoute()
@@ -89,6 +90,8 @@ onMounted(load)
       </div>
     </div>
 
+    <RecordingCard :meeting-id="meetingId" :meeting-title="detail?.title || ''" @recorded="load" />
+
     <p v-if="error" class="form-error">{{ error }}</p>
     <div v-if="loading" class="empty-card"><p>正在加载…</p></div>
 
@@ -140,7 +143,7 @@ onMounted(load)
         </div>
 
         <div class="platform-note">
-          现场录音采集与分片上传属 M3，本版本仅展示录音段列表：单文件上限 500MB，同一会议可追加多段，默认不设单会议累计上限。
+          上方录音卡片负责采集与上传：单文件上限 500MB，同一会议可追加多段，默认不设单会议累计上限。
         </div>
 
         <div v-if="recordings.length" class="action-list" style="margin-top: 12px">

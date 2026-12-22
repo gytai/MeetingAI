@@ -9,17 +9,22 @@ import type {
   ActionPage,
   ApiResult,
   AppSettings,
+  CacheStatus,
   ConnectionTestResult,
   CreateMeetingInput,
   LocalMeeting,
+  LocalRecording,
   MeetingDetail,
   MeetingPage,
   MinutesResult,
   QueueSnapshot,
   RecordingItem,
+  RecordingStatus,
   SessionInfo,
   TranscriptItem,
+  UploadQueueSnapshot,
 } from './types'
+import type { CaptureCapabilities } from './recording'
 
 export interface LoginInput {
   serverAddress: string
@@ -83,8 +88,29 @@ export interface DesktopApi {
 
   checkFile(fileName: string, fileSize: number, mime: string): Promise<FileCheck>
 
-  setRecordingActive(active: boolean): Promise<boolean>
-  isRecordingActive(): Promise<boolean>
+  captureCapabilities(): Promise<CaptureCapabilities>
+  recordingStatus(): Promise<RecordingStatus>
+  startRecording(input: {
+    localMeetingId: string
+    serverMeetingId: number | null
+    meetingTitle?: string
+    fileName?: string
+    microphone: boolean
+    systemAudio: boolean
+    deviceLabel?: string
+  }): Promise<{ ok: boolean; message?: string; localRecordingId?: string }>
+  pauseRecording(): Promise<RecordingStatus>
+  resumeRecording(): Promise<RecordingStatus>
+  stopRecording(): Promise<LocalRecording | null>
+  cancelRecording(): Promise<void>
+  sendMicFrame(frame: ArrayBuffer): void
+
+  listLocalRecordings(): Promise<LocalRecording[]>
+  uploadSnapshot(): Promise<UploadQueueSnapshot>
+  syncUploads(): Promise<UploadQueueSnapshot>
+
+  cacheStatus(): Promise<CacheStatus>
+  cleanCache(): Promise<{ cleaned: string[]; kept: string[] }>
 
   notify(kind: string, body: string): Promise<boolean>
 

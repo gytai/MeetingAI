@@ -5,6 +5,8 @@
 import { onMounted, ref } from 'vue'
 
 import { appState, reloadSettings, setOnline, setSession } from '../state'
+import { formatBytes } from '@shared/cleanup'
+import type { CacheStatus } from '@shared/types'
 
 const serverAddress = ref('')
 const apiPrefix = ref('')
@@ -15,8 +17,26 @@ const connection = ref<{ ok: boolean; message: string } | null>(null)
 const testing = ref(false)
 const saving = ref(false)
 const message = ref('')
+const cache = ref<CacheStatus | null>(null)
+const cleaning = ref(false)
+
+async function loadCache(): Promise<void> {
+  cache.value = await window.desktop.cacheStatus()
+}
+
+async function cleanCache(): Promise<void> {
+  cleaning.value = true
+  try {
+    const result = await window.desktop.cleanCache()
+    message.value = `已清理 ${result.cleaned.length} 条过期副本，保留 ${result.kept.length} 条受保护数据`
+    await loadCache()
+  } finally {
+    cleaning.value = false
+  }
+}
 
 onMounted(async () => {
+  await loadCache()
   const settings = appState.settings ?? (await window.desktop.getSettings())
   serverAddress.value = settings.server.baseUrl
   apiPrefix.value = settings.server.apiPrefix
@@ -132,11 +152,18 @@ async function logout(): Promise<void> {
         <div class="settings-section">
           <h4>缓存与上传</h4>
           <div class="cache-row">
-            <span class="cache-amount">本地策略</span>
-            <div class="cache-meter"><i></i></div>
+            <span class="cache-amount">{{ cache ? formatBytes(cache.totalBytes) : '—' }} · {{ cache?.count ?? 0 }} 条</span>
+            <div class="cache-meter"><i :style="{ width: cache && cache.totalBytes ? '26%' : '0%' }"></i></div>
           </div>
           <div class="retention-note">
-            上传成功后本地原件保留 7 天自动清理（M3 实现）。单文件上限 500MB；同一会议可追加多段，默认不设单会议累计上限。服务端永久保存。
+            服务端永久保存；上传成功后本地副本保留 {{ cache?.retentionDays ?? 7 }} 天自动清理。
+            未同步 {{ cache?.protectedCount ?? 0 }} 条（{{ cache ? formatBytes(cache.protectedBytes) : '—' }}）受保护，不会被清理。
+            单文件上限 500MB；同一会议可追加多段，默认不设单会议累计上限。
+          </div>
+          <div style="margin-top: 10px">
+            <el-button size="small" :loading="cleaning" :disabled="!cache?.cleanableIds.length" @click="cleanCache">
+              手动清理已过保留期副本（{{ cache?.cleanableIds.length ?? 0 }}）
+            </el-button>
           </div>
         </div>
 

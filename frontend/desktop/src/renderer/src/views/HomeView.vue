@@ -6,7 +6,8 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
 import CreateMeetingDialog from '../components/CreateMeetingDialog.vue'
-import type { LocalMeeting, MeetingItem } from '@shared/types'
+import { formatBytes } from '@shared/cleanup'
+import type { LocalMeeting, LocalRecording, MeetingItem } from '@shared/types'
 import { appState, setOnline } from '../state'
 
 const router = useRouter()
@@ -20,7 +21,10 @@ const error = ref('')
 const showCreate = ref(false)
 const syncing = ref(false)
 
+const localRecordings = ref<LocalRecording[]>([])
 const pendingLocal = computed(() => localMeetings.value.filter((item) => item.serverMeetingId === null))
+const pendingRecordings = computed(() => localRecordings.value.filter((item) => item.state !== 'completed'))
+const pendingBytes = computed(() => pendingRecordings.value.reduce((sum, item) => sum + item.fileSize, 0))
 const liveCount = computed(() => meetings.value.filter((item) => item.status === '1').length)
 const minutesCount = computed(() => meetings.value.filter((item) => (item.latestMinutesVersion ?? 0) > 0).length)
 const pendingRecordingCount = computed(() =>
@@ -41,6 +45,7 @@ async function load(): Promise<void> {
       if (result.kind === 'network' || result.kind === 'timeout') setOnline(false)
     }
     localMeetings.value = await window.desktop.listLocalMeetings()
+    localRecordings.value = await window.desktop.listLocalRecordings()
     const queue = await window.desktop.queueSnapshot()
     queuePaused.value = queue.paused
     queueReason.value = queue.pauseReason
@@ -53,6 +58,16 @@ async function syncNow(): Promise<void> {
   syncing.value = true
   try {
     await window.desktop.syncQueue()
+    await load()
+  } finally {
+    syncing.value = false
+  }
+}
+
+async function syncUploads(): Promise<void> {
+  syncing.value = true
+  try {
+    await window.desktop.syncUploads()
     await load()
   } finally {
     syncing.value = false
@@ -92,6 +107,14 @@ onMounted(load)
         <span>{{ queueReason || '登录已过期，请核对服务器地址后重新登录' }}</span>
       </div>
       <el-button size="small" :loading="syncing" @click="syncNow">重新登录后重试</el-button>
+    </div>
+
+    <div v-if="pendingRecordings.length" class="sync-banner">
+      <div>
+        <strong>有 {{ pendingRecordings.length }} 段录音等待上传（{{ formatBytes(pendingBytes) }}）</strong>
+        <span>已加密保存在本机，联网后按 4MB 分片断点续传；未同步数据不会被清理。</span>
+      </div>
+      <el-button size="small" :loading="syncing" @click="syncUploads">立即重试</el-button>
     </div>
 
     <div v-else-if="pendingLocal.length" class="sync-banner">

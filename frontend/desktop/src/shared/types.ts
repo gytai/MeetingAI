@@ -46,6 +46,8 @@ export type ApiResult<T> =
       status: number | null
       /** 业务 code */
       code: number | null
+      /** 429 等场景下服务端要求的等待时长（毫秒） */
+      retryAfterMs?: number | null
     }
 
 /** 错误分类：与协议第 7 节错误态一一对应。 */
@@ -57,6 +59,7 @@ export type ErrorKind =
   | 'version'
   | 'client'
   | 'server'
+  | 'expired'
   | 'unknown'
 
 /** 会议列表项（只取前台需要的字段）。 */
@@ -195,4 +198,80 @@ export interface ConnectionTestResult {
   /** 服务端传输加密模式，用于判断是否需要信封加密 */
   transportCryptoMode: string | null
   transportCryptoActive: boolean
+}
+
+/** 本地录音元数据（不含音频内容）。 */
+export interface LocalRecording {
+  localRecordingId: string
+  localMeetingId: string
+  /** 真实会议ID；未建会时为 null */
+  serverMeetingId: number | null
+  /** 上传会话ID；未 init 时为 null */
+  uploadId: string | null
+  fileName: string
+  contentType: string
+  fileSize: number
+  fileSha256: string
+  chunkSize: number
+  totalChunks: number
+  /** 逐片明文摘要（按 seq 升序） */
+  chunkDigests: string[]
+  /** 本地加密文件路径 */
+  localPath: string
+  durationMs: number
+  sampleRate: number
+  state: import('./cleanup').RecordingState
+  /** 幂等键尝试次数：会话过期后换新键新建 uploadId */
+  uploadAttempt: number
+  attempts: number
+  nextRetryAt: string | null
+  lastError: string
+  createdAt: string
+  /** 上传完成时间（ISO），未完成为 null */
+  uploadedAt: string | null
+  /** 服务端返回的转写任务ID */
+  transcriptionJobId: string | null
+  /** 本地文件是否仍存在（重启后复核） */
+  fileExists: boolean
+}
+
+/** 录音中会话状态（供界面展示）。 */
+export interface RecordingStatus {
+  active: boolean
+  paused: boolean
+  elapsedMs: number
+  localRecordingId: string | null
+  localMeetingId: string | null
+  deviceLabel: string
+  systemAudioEnabled: boolean
+  /** 采集来源：mic / system / mixed */
+  source: 'mic' | 'system' | 'mixed'
+}
+
+/** 上传队列快照（录音维度）。 */
+export interface UploadQueueSnapshot {
+  items: {
+    localRecordingId: string
+    fileName: string
+    state: import('./cleanup').RecordingState
+    progress: number
+    attempts: number
+    nextRetryAt: string | null
+    lastError: string
+  }[]
+  paused: boolean
+  pauseReason: string
+  running: boolean
+}
+
+/** 本地缓存占用与清理策略。 */
+export interface CacheStatus {
+  totalBytes: number
+  count: number
+  protectedCount: number
+  protectedBytes: number
+  retainedCount: number
+  retainedBytes: number
+  retentionDays: number
+  cleanableIds: string[]
 }

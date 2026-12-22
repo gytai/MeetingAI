@@ -60,6 +60,7 @@ export function asEnvelope(body: unknown): EnvelopeLike | null {
  */
 export function classifyStatus(status: number | null, code: number | null): ErrorKind {
   if (status === 401 || code === 401) return 'auth'
+  if (status === 410) return 'expired'
   if (status === 403 || status === 404 || status === 409 || status === 413 || status === 415 || status === 422) {
     return 'client'
   }
@@ -131,6 +132,8 @@ export function describeError(kind: ErrorKind, detail = ''): string {
       return `登录已过期，请核对服务器地址后重新登录${suffix}`
     case 'version':
       return `客户端与服务端版本不兼容，请升级客户端或服务端${suffix}`
+    case 'expired':
+      return `上传会话已过期，保留本地原件并新建会话${suffix}`
     case 'client':
       return `请求被拒绝，请核对参数后重试${suffix}`
     case 'server':

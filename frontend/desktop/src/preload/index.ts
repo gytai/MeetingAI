@@ -41,8 +41,21 @@ const api: DesktopApi = {
 
   checkFile: (fileName, fileSize, mime) => ipcRenderer.invoke('file:check', fileName, fileSize, mime),
 
-  setRecordingActive: (active) => ipcRenderer.invoke('recording:setActive', active),
-  isRecordingActive: () => ipcRenderer.invoke('recording:isActive'),
+  captureCapabilities: () => ipcRenderer.invoke('recording:capabilities'),
+  recordingStatus: () => ipcRenderer.invoke('recording:status'),
+  startRecording: (input) => ipcRenderer.invoke('recording:start', input),
+  pauseRecording: () => ipcRenderer.invoke('recording:pause'),
+  resumeRecording: () => ipcRenderer.invoke('recording:resume'),
+  stopRecording: () => ipcRenderer.invoke('recording:stop'),
+  cancelRecording: () => ipcRenderer.invoke('recording:cancel'),
+  sendMicFrame: (frame) => ipcRenderer.send('recording:frame', frame),
+
+  listLocalRecordings: () => ipcRenderer.invoke('upload:list'),
+  uploadSnapshot: () => ipcRenderer.invoke('upload:snapshot'),
+  syncUploads: () => ipcRenderer.invoke('upload:sync'),
+
+  cacheStatus: () => ipcRenderer.invoke('cache:status'),
+  cleanCache: () => ipcRenderer.invoke('cache:clean'),
 
   notify: (kind, body) => ipcRenderer.invoke('notify:send', kind, body),
 

@@ -14,6 +14,7 @@ import {
 } from '../shared/errors'
 import { buildApiUrl, type NormalizedServer } from '../shared/serverUrl'
 import { CLIENT_VERSION } from '../shared/settings'
+import { parseRetryAfter } from '../shared/uploadState'
 import type { ApiResult, ErrorKind } from '../shared/types'
 
 /** 默认超时 15 秒；连接测试用更短超时。 */
@@ -28,6 +29,10 @@ export interface RequestOptions {
   json?: unknown
   /** 表单请求体（登录用） */
   form?: Record<string, string>
+  /** 二进制请求体（分片上传用） */
+  buffer?: Uint8Array
+  /** 二进制请求体的 Content-Type，默认 application/octet-stream */
+  contentType?: string
   token?: string | null
   timeoutMs?: number
   /** 额外请求头 */
@@ -39,6 +44,8 @@ export interface RawResponse {
   body: unknown
   /** 响应头里的 x-body-encrypted，命中说明服务端要求信封加密 */
   encrypted: boolean
+  /** Retry-After 解析后的等待毫秒数 */
+  retryAfterMs: number | null
 }
 
 /**
@@ -60,8 +67,11 @@ export async function requestRaw(server: NormalizedServer, options: RequestOptio
     ...(options.headers ?? {}),
   }
   if (options.token) headers.Authorization = `Bearer ${options.token}`
-  let body: string | undefined
-  if (options.form) {
+  let body: string | Uint8Array | undefined
+  if (options.buffer) {
+    headers['Content-Type'] = options.contentType ?? 'application/octet-stream'
+    body = options.buffer
+  } else if (options.form) {
     headers['Content-Type'] = 'application/x-www-form-urlencoded'
     body = new URLSearchParams(options.form).toString()
   } else if (options.json !== undefined) {
@@ -75,7 +85,7 @@ export async function requestRaw(server: NormalizedServer, options: RequestOptio
     const response = await fetch(url, {
       method: options.method ?? 'GET',
       headers,
-      body,
+      body: body as RequestInit['body'],
       signal: controller.signal,
     })
     const text = await response.text()
@@ -89,6 +99,7 @@ export async function requestRaw(server: NormalizedServer, options: RequestOptio
       status: response.status,
       body: parsed,
       encrypted: response.headers.get('x-body-encrypted') === '1',
+      retryAfterMs: parseRetryAfter(response.headers.get('retry-after')),
     }
   } finally {
     clearTimeout(timer)
@@ -108,17 +119,25 @@ export async function request<T>(server: NormalizedServer, options: RequestOptio
     raw = await requestRaw(server, options)
   } catch (error) {
     const kind = classifyNetworkError(error)
-    return { ok: false, kind, message: describeError(kind, errorText(error).slice(0, 160)), status: null, code: null }
+    return {
+      ok: false,
+      kind,
+      message: describeError(kind, errorText(error).slice(0, 160)),
+      status: null,
+      code: null,
+      retryAfterMs: null,
+    }
   }
 
   if (raw.encrypted) {
-    // 服务端要求传输层信封加密，桌面端 M2 未实现，按版本不兼容处理而不是静默失败
+    // 服务端要求传输层信封加密，桌面端未实现，按版本不兼容处理而不是静默失败
     return {
       ok: false,
       kind: 'version',
       message: describeError('version', '服务端要求传输层加密，桌面端当前版本不支持'),
       status: raw.status,
       code: null,
+      retryAfterMs: null,
     }
   }
 
@@ -132,6 +151,7 @@ export async function request<T>(server: NormalizedServer, options: RequestOptio
       message: describeError('auth', envelope?.msg || ''),
       status: raw.status,
       code,
+      retryAfterMs: null,
     }
   }
 
@@ -139,7 +159,14 @@ export async function request<T>(server: NormalizedServer, options: RequestOptio
   if (!statusOk || (code !== null && code !== 200)) {
     const kind: ErrorKind = classifyStatus(statusOk ? null : raw.status, code)
     const detail = String(envelope?.msg || (typeof raw.body === 'string' ? raw.body : '') || '')
-    return { ok: false, kind, message: describeError(kind, detail.slice(0, 160)), status: raw.status, code }
+    return {
+      ok: false,
+      kind,
+      message: describeError(kind, detail.slice(0, 160)),
+      status: raw.status,
+      code,
+      retryAfterMs: raw.retryAfterMs,
+    }
   }
 
   return { ok: true, data: raw.body as T }
