@@ -301,3 +301,4 @@ async def test_wecom_app_without_payload_keeps_cached_client_path():
     fake_client.get_jsapi_ticket.assert_awaited_once()
     fake_client._fetch_access_token.assert_not_awaited()
     fake_client._fetch_jsapi_ticket.assert_not_awaited()
+
