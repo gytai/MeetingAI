@@ -1843,6 +1843,10 @@ async function handleTestWecom() {
 }
 
 async function handleTestWecomApp() {
+  if (!wecomAppReady.value) {
+    modal.msgWarning('请先填写企微自建应用的 CorpID、AgentID 和应用 Secret 并保存')
+    return
+  }
   testingWecomApp.value = true
   try {
     const res = await testWecomApp({
