@@ -9,7 +9,13 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { listInputDevices, startMicCapture, watchDeviceChanges, type MicCaptureHandle } from '../recording/micCapture'
 import { captureCapabilities, pickInputDevice, type CaptureCapabilities, type InputDevice } from '@shared/recording'
 
-const props = defineProps<{ meetingId: number; meetingTitle: string }>()
+const props = defineProps<{
+  /** 服务端会议ID；本机会议为 null */
+  meetingId: number | null
+  /** 本机会议ID（幂等键），服务端会议用 srv_<meetingId> */
+  localMeetingId: string
+  meetingTitle: string
+}>()
 const emit = defineEmits<{ (event: 'recorded'): void }>()
 
 const capabilities = ref<CaptureCapabilities | null>(null)
@@ -68,7 +74,7 @@ async function start(): Promise<void> {
     }
 
     const result = await window.desktop.startRecording({
-      localMeetingId: `srv_${props.meetingId}`,
+      localMeetingId: props.localMeetingId || (props.meetingId ? `srv_${props.meetingId}` : ''),
       serverMeetingId: props.meetingId,
       meetingTitle: props.meetingTitle,
       microphone: microphone.value,
@@ -86,6 +92,22 @@ async function start(): Promise<void> {
         onFrame: (frame) => window.desktop.sendMicFrame(frame),
       })
       deviceLabel.value = handle.label
+      // 设备断开时自动重选可用麦克风，不中断已保存的数据
+      handle.onEnded(async () => {
+        error.value = '录音设备已断开，正在自动重选可用麦克风…'
+        await refreshDevices()
+        try {
+          await handle?.stop()
+          handle = await startMicCapture({
+            deviceId: selectedDeviceId.value,
+            onFrame: (frame) => window.desktop.sendMicFrame(frame),
+          })
+          deviceLabel.value = handle.label
+          error.value = ''
+        } catch (err) {
+          error.value = err instanceof Error ? err.message : '没有可用的麦克风，请结束录音后重新选择设备'
+        }
+      })
     } else {
       deviceLabel.value = capabilities.value?.systemAudioLabel || '系统声音'
     }

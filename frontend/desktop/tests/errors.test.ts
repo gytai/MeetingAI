@@ -35,8 +35,10 @@ describe('classifyStatus', () => {
     expect(classifyStatus(200, 401)).toBe('auth')
   })
 
-  it('403/404/409/413/415/422 归为可操作原因', () => {
-    for (const status of [403, 404, 409, 413, 415, 422]) {
+  it('403 归为权限不足，404/409/413/415/422 归为可操作原因', () => {
+    expect(classifyStatus(403, null)).toBe('forbidden')
+    expect(classifyStatus(200, 403)).toBe('forbidden')
+    for (const status of [404, 409, 413, 415, 422]) {
       expect(classifyStatus(status, null)).toBe('client')
     }
   })
@@ -71,12 +73,14 @@ describe('classifyNetworkError', () => {
 describe('describeError / isRetryable', () => {
   it('给出可操作提示', () => {
     expect(describeError('auth')).toContain('重新登录')
+    expect(describeError('forbidden')).toContain('权限不足')
     expect(describeError('certificate')).toContain('证书')
     expect(describeError('version')).toContain('版本不兼容')
   })
 
-  it('401 不做无条件退避重试', () => {
+  it('401/403 不做无条件退避重试', () => {
     expect(isRetryable('auth')).toBe(false)
+    expect(isRetryable('forbidden')).toBe(false)
     expect(isRetryable('client')).toBe(false)
     expect(isRetryable('network')).toBe(true)
     expect(isRetryable('timeout')).toBe(true)

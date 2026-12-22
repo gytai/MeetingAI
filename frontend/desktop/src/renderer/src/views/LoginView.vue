@@ -20,7 +20,11 @@ const connection = ref<{ ok: boolean; message: string } | null>(null)
 const testing = ref(false)
 const submitting = ref(false)
 
-const canSubmit = computed(() => Boolean(serverAddress.value.trim() && account.value.trim() && password.value))
+const canSubmit = computed(
+  () =>
+    Boolean(serverAddress.value.trim() && account.value.trim() && password.value) &&
+    (!captchaEnabled.value || Boolean(code.value.trim())),
+)
 
 onMounted(async () => {
   const settings = appState.settings
@@ -29,13 +33,18 @@ onMounted(async () => {
     apiPrefix.value = settings.server.apiPrefix
     account.value = settings.lastAccount
   }
+  // 进入登录页即加载验证码（服务端默认开启）
+  await loadCaptcha()
 })
 
 async function loadCaptcha(): Promise<void> {
-  const result = await window.desktop.getCaptcha()
+  if (!serverAddress.value.trim()) return
+  // 未登录也要能取验证码：把服务器地址传给主进程
+  const result = await window.desktop.getCaptcha(serverAddress.value, apiPrefix.value)
   captchaEnabled.value = Boolean(result?.captchaEnabled)
   captchaImg.value = result?.img ? `data:image/gif;base64,${result.img}` : ''
   uuid.value = result?.uuid ?? ''
+  code.value = ''
 }
 
 async function testConnection(): Promise<void> {
@@ -44,7 +53,7 @@ async function testConnection(): Promise<void> {
   try {
     const result = await window.desktop.testConnection(serverAddress.value, apiPrefix.value)
     connection.value = { ok: result.ok, message: result.message }
-    if (result.ok) await loadCaptcha()
+    await loadCaptcha()
   } finally {
     testing.value = false
   }
@@ -64,7 +73,8 @@ async function submit(): Promise<void> {
     })
     if (!result.ok) {
       error.value = result.message
-      if (captchaEnabled.value) await loadCaptcha()
+      // 验证码错误或过期后重新拉取
+      await loadCaptcha()
       return
     }
     setSession(result.data)

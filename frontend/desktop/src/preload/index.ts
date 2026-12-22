@@ -17,7 +17,7 @@ const api: DesktopApi = {
   testConnection: (address, prefix = '') => ipcRenderer.invoke('connection:test', address, prefix),
   normalizeServer: (address, prefix = '') => ipcRenderer.invoke('server:normalize', address, prefix),
 
-  getCaptcha: () => ipcRenderer.invoke('auth:captcha'),
+  getCaptcha: (address, prefix) => ipcRenderer.invoke('auth:captcha', address, prefix),
   login: (input) => ipcRenderer.invoke('auth:login', input),
   restoreSession: () => ipcRenderer.invoke('auth:restore'),
   logout: () => ipcRenderer.invoke('auth:logout'),
@@ -56,6 +56,7 @@ const api: DesktopApi = {
   listLocalRecordings: () => ipcRenderer.invoke('upload:list'),
   uploadSnapshot: () => ipcRenderer.invoke('upload:snapshot'),
   syncUploads: () => ipcRenderer.invoke('upload:sync'),
+  retryUpload: (localRecordingId) => ipcRenderer.invoke('upload:retry', localRecordingId),
 
   reminderStatus: () => ipcRenderer.invoke('reminders:status'),
   refreshReminders: () => ipcRenderer.invoke('reminders:refresh'),
@@ -65,6 +66,7 @@ const api: DesktopApi = {
   cleanCache: () => ipcRenderer.invoke('cache:clean'),
 
   notify: (kind, body) => ipcRenderer.invoke('notify:send', kind, body),
+  notifyNetworkOnline: () => ipcRenderer.invoke('net:online'),
 
   closeToTray: () => ipcRenderer.invoke('window:closeToTray'),
   quitApp: () => ipcRenderer.invoke('window:quit'),

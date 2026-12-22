@@ -20,6 +20,8 @@ export type RecordingState =
   | 'aborting'
   | 'aborted'
   | 'protected'
+  /** 本地副本已按保留期清理，元数据保留用于展示 */
+  | 'cleaned'
 
 export interface CleanableRecording {
   localRecordingId: string

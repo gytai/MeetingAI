@@ -74,6 +74,15 @@ async function syncUploads(): Promise<void> {
   }
 }
 
+async function retryUpload(localRecordingId: string): Promise<void> {
+  await window.desktop.retryUpload(localRecordingId)
+  await load()
+}
+
+function openLocal(localMeetingId: string): void {
+  void router.push(`/local/${localMeetingId}`)
+}
+
 function openDetail(meetingId: number): void {
   void router.push(`/meeting/${meetingId}`)
 }
@@ -200,7 +209,31 @@ onMounted(load)
             <span v-if="item.lastError">{{ item.lastError }}</span>
           </div>
         </div>
-        <span class="tag tag-warn">待同步</span>
+        <div style="display: flex; gap: 8px; align-items: center">
+          <span class="tag tag-warn">待同步</span>
+          <el-button size="small" type="primary" @click="openLocal(item.localMeetingId)">进入并录音</el-button>
+        </div>
+      </div>
+    </section>
+
+    <section v-if="pendingRecordings.length" class="glass-card section-card" style="margin-top: 18px">
+      <div class="section-head">
+        <div>
+          <h3>本机录音上传队列</h3>
+          <p>失败或受保护的数据继续保留，可手动重试</p>
+        </div>
+      </div>
+      <div v-for="item in pendingRecordings" :key="item.localRecordingId" class="meeting-row">
+        <div class="date-tile"><strong>录</strong><span>音</span></div>
+        <div class="meeting-main">
+          <strong>{{ item.fileName }}</strong>
+          <div class="meeting-meta">
+            <span>{{ item.state }}</span>
+            <span>{{ formatBytes(item.fileSize) }}</span>
+            <span v-if="item.lastError">{{ item.lastError }}</span>
+          </div>
+        </div>
+        <el-button size="small" @click="retryUpload(item.localRecordingId)">重试</el-button>
       </div>
     </section>
 

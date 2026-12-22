@@ -62,7 +62,12 @@ onMounted(load)
       </div>
     </div>
 
-    <RecordingCard :meeting-id="meetingId" :meeting-title="detail?.title || ''" @recorded="load" />
+    <RecordingCard
+      :meeting-id="meetingId"
+      :local-meeting-id="`srv_${meetingId}`"
+      :meeting-title="detail?.title || ''"
+      @recorded="load"
+    />
     <SeriesPanel :series-key="detail?.seriesKey || ''" />
 
     <p v-if="error" class="form-error">{{ error }}</p>

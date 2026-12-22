@@ -52,6 +52,12 @@ export async function testConnection(serverAddress: string, apiPrefix = ''): Pro
     return fail(kind, describeError(kind, errorText(error).slice(0, 160)))
   }
 
+  if (raw.status === 401) {
+    return fail('auth', describeError('auth', '该地址需要登录后才能访问，请核对服务器地址或网关配置'))
+  }
+  if (raw.status === 403) {
+    return fail('forbidden', describeError('forbidden', '当前账号无权访问该地址'))
+  }
   if (raw.status === 404 || raw.status === 405) {
     return fail('version', describeError('version', '该地址不是 MeetingAI 服务端或版本过旧'))
   }

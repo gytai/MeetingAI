@@ -33,8 +33,8 @@ export async function bootstrap(): Promise<void> {
   state.platform = info.platform
   state.settings = await window.desktop.getSettings()
 
-  const restored = await window.desktop.restoreSession()
-  state.session = restored && restored.ok ? restored.data : null
+  // 主进程启动时已恢复会话，这里只读取，避免重复 GET /getInfo
+  state.session = await window.desktop.getSession()
   state.authExpiredReason = await window.desktop.getAuthPauseReason()
 }
 

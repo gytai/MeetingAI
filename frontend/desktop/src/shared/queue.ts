@@ -1,21 +1,17 @@
 /**
  * 同步队列状态机（纯函数，便于单测）。
  *
- * M2 只覆盖离线建会的幂等同步：本地草稿 → 幂等建会 → 保存真实 meetingId 映射。
- * 录音与分片上传属 M3；401 暂停时保留全部本地数据，不删除会议、录音、uploadId 或分片元数据。
+ * 覆盖离线建会的幂等同步：本地草稿 → 幂等建会 → 保存真实 meetingId 映射。
+ * 退避状态（attempts / nextRetryAt）持久化在 LocalMeeting 上，重启后从持久化值恢复；
+ * 401 暂停时保留全部本地数据，不删除会议、录音、uploadId 或分片元数据。
  */
 
+import { newLocalMeetingId } from './createMeeting'
 import type { LocalMeeting, QueueItem, QueueSnapshot } from './types'
 
 /** 退避基数（毫秒），指数退避上限 5 分钟。 */
 const BACKOFF_BASE_MS = 2000
 const BACKOFF_MAX_MS = 5 * 60 * 1000
-
-/** 生成随机 localMeetingId，作为建会幂等键。 */
-export function newLocalMeetingId(): string {
-  const random = Math.random().toString(36).slice(2, 10)
-  return `local_mtg_${Date.now().toString(36)}${random}`
-}
 
 /**
  * 新建本地会议草稿（离线可用）。
@@ -23,11 +19,17 @@ export function newLocalMeetingId(): string {
  * @param title 会议主题
  * @param description 会议说明
  * @param seriesKey 会议系列键
+ * @param localMeetingId 指定幂等键；不传时生成新键
  * @returns 本地草稿
  */
-export function createLocalMeeting(title: string, description = '', seriesKey = ''): LocalMeeting {
+export function createLocalMeeting(
+  title: string,
+  description = '',
+  seriesKey = '',
+  localMeetingId?: string,
+): LocalMeeting {
   return {
-    localMeetingId: newLocalMeetingId(),
+    localMeetingId: localMeetingId || newLocalMeetingId(),
     serverMeetingId: null,
     title: title.trim(),
     description: description.trim(),
@@ -35,6 +37,8 @@ export function createLocalMeeting(title: string, description = '', seriesKey = 
     createdAt: new Date().toISOString(),
     syncState: 'local_draft',
     lastError: '',
+    attempts: 0,
+    nextRetryAt: null,
   }
 }
 
@@ -44,7 +48,7 @@ export function emptyQueue(): QueueSnapshot {
 }
 
 /**
- * 由本地会议列表重建队列快照。
+ * 由本地会议列表重建队列快照，并从持久化值恢复退避状态。
  *
  * 已保存真实 meetingId 的会议不再入队。
  *
@@ -57,8 +61,8 @@ export function buildQueue(meetings: LocalMeeting[]): QueueSnapshot {
     .map((meeting) => ({
       localMeetingId: meeting.localMeetingId,
       state: meeting.syncState,
-      attempts: 0,
-      nextRetryAt: null,
+      attempts: meeting.attempts ?? 0,
+      nextRetryAt: meeting.nextRetryAt ?? null,
       lastError: meeting.lastError,
     }))
   return { items, paused: false, pauseReason: '' }
@@ -80,58 +84,16 @@ export function pauseQueue(queue: QueueSnapshot, reason: string): QueueSnapshot 
 }
 
 /**
- * 重新登录成功后恢复队列：回到 waiting_meeting，由调用方先 query 再续传。
+ * 计算下一次退避状态（由调用方持久化到 LocalMeeting）。
  *
- * @param queue 队列快照
- * @returns 新快照
- */
-export function resumeQueue(queue: QueueSnapshot): QueueSnapshot {
-  return {
-    items: queue.items.map((item) =>
-      item.state === 'auth_paused' ? { ...item, state: 'waiting_meeting', nextRetryAt: null } : item,
-    ),
-    paused: false,
-    pauseReason: '',
-  }
-}
-
-/**
- * 标记某条建会失败并计算下次退避重试时间。
- *
- * @param queue 队列快照
- * @param localMeetingId 本地会议ID
- * @param error 失败原因
+ * @param attempts 已尝试次数（本次失败后）
  * @param now 当前时间戳（毫秒）
- * @returns 新快照
+ * @returns 新的尝试次数与下次重试时间
  */
-export function markRetry(queue: QueueSnapshot, localMeetingId: string, error: string, now = Date.now()): QueueSnapshot {
+export function nextRetryState(attempts: number, now = Date.now()): { attempts: number; nextRetryAt: string } {
   return {
-    ...queue,
-    items: queue.items.map((item) => {
-      if (item.localMeetingId !== localMeetingId) return item
-      const attempts = item.attempts + 1
-      return {
-        ...item,
-        state: 'meeting_create_retry',
-        attempts,
-        lastError: error,
-        nextRetryAt: new Date(now + backoffMs(attempts)).toISOString(),
-      }
-    }),
-  }
-}
-
-/**
- * 标记某条建会成功并保存映射。
- *
- * @param queue 队列快照
- * @param localMeetingId 本地会议ID
- * @returns 新快照
- */
-export function markMapped(queue: QueueSnapshot, localMeetingId: string): QueueSnapshot {
-  return {
-    ...queue,
-    items: queue.items.filter((item) => item.localMeetingId !== localMeetingId),
+    attempts,
+    nextRetryAt: new Date(now + backoffMs(attempts)).toISOString(),
   }
 }
 
@@ -156,4 +118,15 @@ export function isDue(item: QueueItem, now = Date.now()): boolean {
   if (!item.nextRetryAt) return true
   const due = Date.parse(item.nextRetryAt)
   return Number.isNaN(due) || due <= now
+}
+
+/**
+ * 判断队列中是否存在到期条目。
+ *
+ * @param queue 队列快照
+ * @param now 当前时间戳（毫秒）
+ * @returns 是否有可重试条目
+ */
+export function hasDueItem(queue: QueueSnapshot, now = Date.now()): boolean {
+  return queue.items.some((item) => isDue(item, now))
 }

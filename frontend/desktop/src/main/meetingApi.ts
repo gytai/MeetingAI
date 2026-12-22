@@ -15,6 +15,7 @@ import type {
   TranscriptItem,
 } from '../shared/types'
 import type { PushReceipt } from '../shared/push'
+import { normalizeActionList } from '../shared/actionFields'
 
 interface PageEnvelope<T> {
   rows?: T[]
@@ -88,7 +89,11 @@ export async function findMeetingByIdempotencyKey(key: string) {
  * @returns 未完成待办列表
  */
 export async function seriesPending(seriesKey: string) {
-  return authedRequest<{ data?: ActionItem[] }>('/meeting/series/pending', { query: { seriesKey } })
+  const result = await authedRequest<unknown>('/meeting/series/pending', { query: { seriesKey } })
+  if (!result.ok) return result
+  // 后端该接口返回 snake_case 字典，这里统一归一化为 camelCase
+  const payload = (result.data as { data?: unknown })?.data ?? result.data
+  return { ok: true as const, data: { data: normalizeActionList(payload) } }
 }
 
 /**
@@ -133,7 +138,7 @@ export async function listActions(params: {
   meetingId?: number
   status?: string
 } = {}): Promise<import('../shared/types').ApiResult<ActionPage>> {
-  const result = await authedRequest<PageEnvelope<ActionItem>>('/meeting/action/list', {
+  const result = await authedRequest<PageEnvelope<unknown>>('/meeting/action/list', {
     query: {
       pageNum: params.pageNum ?? 1,
       pageSize: params.pageSize ?? 50,
@@ -142,7 +147,8 @@ export async function listActions(params: {
     },
   })
   if (!result.ok) return result
-  const rows = result.data?.rows ?? result.data?.data?.rows ?? []
+  const rawRows = result.data?.rows ?? result.data?.data?.rows ?? []
+  const rows = normalizeActionList(rawRows)
   const total = result.data?.total ?? result.data?.data?.total ?? rows.length
   return { ok: true, data: { rows, total } }
 }

@@ -118,6 +118,4 @@ export interface UploadOutcome {
   error?: string
   /** retry_wait 时下次重试的等待毫秒数 */
   delayMs?: number
-  /** 是否需要重新登录后先 query 再续传 */
-  resumeWithQuery?: boolean
 }

@@ -70,6 +70,7 @@ export type ErrorKind =
   | 'timeout'
   | 'certificate'
   | 'auth'
+  | 'forbidden'
   | 'version'
   | 'client'
   | 'server'
@@ -196,8 +197,10 @@ export interface CreateMeetingInput {
   title: string
   description?: string
   seriesKey?: string
-  /** 离线建会时使用的幂等键（localMeetingId） */
+  /** 离线建会时使用的幂等键（localMeetingId）；不传时由主进程生成唯一值 */
   idempotencyKey?: string
+  /** 渲染进程可显式指定 localMeetingId，失败回退与后续同步复用同一键 */
+  localMeetingId?: string
 }
 
 /** 本地会议草稿（离线建会）。 */
@@ -211,6 +214,10 @@ export interface LocalMeeting {
   /** 同步状态，见协议第 7 节 */
   syncState: 'local_draft' | 'waiting_meeting' | 'meeting_create_retry' | 'mapping_saved'
   lastError: string
+  /** 已尝试次数（持久化，重启后恢复退避） */
+  attempts?: number
+  /** 下次重试时间（ISO，持久化） */
+  nextRetryAt?: string | null
 }
 
 /** 同步队列条目。 */

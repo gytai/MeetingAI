@@ -18,6 +18,7 @@ const testing = ref(false)
 const saving = ref(false)
 const message = ref('')
 const cache = ref<CacheStatus | null>(null)
+const error = ref('')
 const cleaning = ref(false)
 const helperCommand = ref('')
 const helperArgs = ref('')
@@ -63,10 +64,28 @@ async function saveHelper(): Promise<void> {
 async function saveServer(): Promise<void> {
   saving.value = true
   message.value = ''
+  error.value = ''
   try {
-    await window.desktop.updateSettings({ server: { baseUrl: serverAddress.value.trim(), apiPrefix: apiPrefix.value.trim() } })
+    const normalized = await window.desktop.normalizeServer(serverAddress.value, apiPrefix.value)
+    if (!normalized.ok) {
+      error.value = normalized.message
+      return
+    }
+    const previous = appState.settings?.server
+    const changed =
+      previous?.baseUrl !== normalized.data.baseUrl || previous?.apiPrefix !== normalized.data.apiPrefix
+    await window.desktop.updateSettings({
+      server: { baseUrl: normalized.data.baseUrl, apiPrefix: normalized.data.apiPrefix },
+    })
     await reloadSettings()
-    message.value = '服务器地址已保存'
+    if (changed && appState.session) {
+      // 换服务器后旧会话与凭据不再适用，清理并引导重新登录
+      await window.desktop.logout()
+      setSession(null)
+      message.value = '服务器地址已变更，已退出当前会话，请重新登录'
+    } else {
+      message.value = '服务器地址已保存'
+    }
   } finally {
     saving.value = false
   }
@@ -221,6 +240,7 @@ async function logout(): Promise<void> {
           <div class="settings-subnote">退出登录只清理系统凭据库中的 token，不删除本地会议、录音、uploadId 或分片元数据。</div>
         </div>
 
+        <p v-if="error" class="form-error">{{ error }}</p>
         <p v-if="message" class="settings-subnote">{{ message }}</p>
       </section>
     </div>

@@ -4,13 +4,14 @@
 
 import { BrowserWindow, app, ipcMain } from 'electron'
 
+import { fetchCaptcha, resolveCaptchaServer } from './captcha'
 import { cacheStatus, runCleanup } from './cleanupJob'
 import { getSettings, updateSettings } from './config'
 import { testConnection } from './connection'
 import { requestRaw } from './http'
 import { addLocalMeeting, listLocalMeetings, listRecordings, pauseLocalQueue, queueSnapshot } from './localStore'
 import * as meetingApi from './meetingApi'
-import { notify, type NoticeKind } from './notify'
+import { isNoticeKind, notify, type NoticeKind } from './notify'
 import { refreshReminderCache, reminderSchedulerStatus, runReminderCheck } from './reminders'
 import {
   cancelRecording,
@@ -23,12 +24,24 @@ import {
 } from './recording/recorder'
 import { authPauseReason, currentSession, currentServer, login, logout, restoreSession } from './session'
 import { syncQueue } from './sync'
-import { runUploadQueue, uploadQueueSnapshot } from './upload/queue'
+import { notifyNetworkOnline, startSyncScheduler } from './syncScheduler'
+import { retryRecording, runUploadQueue, uploadQueueSnapshot } from './upload/queue'
 import { captureCapabilities } from '../shared/recording'
 import { createLocalMeeting } from '../shared/queue'
+import { newLocalMeetingId, shouldFallbackToDraft, withIdempotencyKey } from '../shared/createMeeting'
 import { normalizeServer } from '../shared/serverUrl'
 import { checkAudioFile } from '../shared/settings'
 import type { AppSettings, CreateMeetingInput, LocalMeeting } from '../shared/types'
+
+/** settings:update 允许渲染进程修改的字段白名单。 */
+const SETTINGS_WHITELIST = [
+  'closeToTray',
+  'autoLaunch',
+  'notifications',
+  'lastAccount',
+  'systemAudioHelper',
+  'permissionGuideShown',
+] as const
 
 /** 主窗口引用。 */
 let mainWindow: BrowserWindow | null = null
@@ -67,19 +80,31 @@ export function registerIpc(): void {
 
   ipcMain.handle('settings:get', () => getSettings())
   ipcMain.handle('settings:update', (_event, patch: Partial<AppSettings>) => {
-    const next = updateSettings(patch)
-    if (typeof patch.autoLaunch === 'boolean') applyAutoLaunch(patch.autoLaunch)
+    // 只接受白名单字段，避免渲染进程写入 localRetentionDays 等不该由界面修改的配置
+    const safe: Partial<AppSettings> = {}
+    for (const key of SETTINGS_WHITELIST) {
+      if (patch && Object.prototype.hasOwnProperty.call(patch, key)) {
+        ;(safe as Record<string, unknown>)[key] = (patch as Record<string, unknown>)[key]
+      }
+    }
+    if (patch?.server && typeof patch.server === 'object') {
+      safe.server = {
+        baseUrl: String(patch.server.baseUrl ?? ''),
+        apiPrefix: String(patch.server.apiPrefix ?? ''),
+      }
+    }
+    const next = updateSettings(safe)
+    if (typeof safe.autoLaunch === 'boolean') applyAutoLaunch(safe.autoLaunch)
     return next
   })
 
   ipcMain.handle('connection:test', (_event, address: string, prefix = '') => testConnection(address, prefix))
 
-  ipcMain.handle('auth:captcha', async () => {
-    const server = currentServer()
-    if (!server) return null
+  ipcMain.handle('auth:captcha', async (_event, address?: string, prefix?: string) => {
+    // 未登录也要能取验证码：优先用渲染进程传入的地址，回退到已保存配置
     try {
-      const raw = await requestRaw(server, { path: '/captchaImage', timeoutMs: 10000 })
-      return raw.body
+      const server = resolveCaptchaServer({ address, prefix }, currentServer() ?? getSettings().server)
+      return fetchCaptcha(server, (target) => requestRaw(target, { path: '/captchaImage', timeoutMs: 10000 }))
     } catch {
       return null
     }
@@ -103,21 +128,25 @@ export function registerIpc(): void {
   )
 
   ipcMain.handle('meeting:create', async (_event, input: CreateMeetingInput) => {
+    // 先确定唯一 localMeetingId：在线请求与失败回退草稿都复用同一个幂等键（协议 6.2 第 3 条）
+    const localMeetingId = (input.localMeetingId || '').trim() || newLocalMeetingId()
+    const keyed = withIdempotencyKey(input, localMeetingId)
     const settings = getSettings()
     const online = Boolean(settings.server.baseUrl)
+    const fallback = (): { ok: true; data: { local: true; localMeetingId: string } } => {
+      addLocalMeeting(createLocalMeeting(input.title, input.description ?? '', input.seriesKey ?? '', localMeetingId))
+      return { ok: true, data: { local: true, localMeetingId } }
+    }
+
     // 离线或未登录时先落本地草稿，恢复后按同一幂等键同步
-    if (!online || !currentSession()) {
-      const draft = createLocalMeeting(input.title, input.description ?? '', input.seriesKey ?? '')
-      addLocalMeeting(draft)
-      return { ok: true, data: { local: true, localMeetingId: draft.localMeetingId } }
+    if (!online || !currentSession()) return fallback()
+
+    const result = await meetingApi.createMeeting(keyed)
+    if (result.ok) {
+      const meetingId = (result.data as { data?: { meetingId?: number } })?.data?.meetingId
+      return { ok: true, data: { local: false, localMeetingId, meetingId } }
     }
-    const result = await meetingApi.createMeeting(input)
-    if (result.ok) return result
-    if (result.kind === 'network' || result.kind === 'timeout' || result.kind === 'server') {
-      const draft = createLocalMeeting(input.title, input.description ?? '', input.seriesKey ?? '')
-      addLocalMeeting(draft)
-      return { ok: true, data: { local: true, localMeetingId: draft.localMeetingId } }
-    }
+    if (shouldFallbackToDraft(result.kind, result.status)) return fallback()
     return result
   })
 
@@ -131,6 +160,7 @@ export function registerIpc(): void {
     return reason ? pauseLocalQueue(reason) : queueSnapshot()
   })
   ipcMain.handle('queue:sync', () => syncQueue())
+  ipcMain.handle('sync:start', () => startSyncScheduler())
 
   ipcMain.handle('file:check', (_event, fileName: string, fileSize: number, mime: string) =>
     checkAudioFile(fileName, fileSize, mime),
@@ -178,6 +208,7 @@ export function registerIpc(): void {
   ipcMain.handle('upload:list', () => listRecordings())
   ipcMain.handle('upload:snapshot', () => uploadQueueSnapshot())
   ipcMain.handle('upload:sync', () => runUploadQueue())
+  ipcMain.handle('upload:retry', (_event, localRecordingId: string) => retryRecording(localRecordingId))
 
   ipcMain.handle('reminders:status', () => reminderSchedulerStatus())
   ipcMain.handle('reminders:refresh', () => refreshReminderCache())
@@ -186,7 +217,12 @@ export function registerIpc(): void {
   ipcMain.handle('cache:status', () => cacheStatus())
   ipcMain.handle('cache:clean', () => runCleanup())
 
-  ipcMain.handle('notify:send', (_event, kind: NoticeKind, body: string) => notify(kind, body))
+  ipcMain.handle('notify:send', (_event, kind: string, body: string) => {
+    if (!isNoticeKind(kind)) return false
+    return notify(kind as NoticeKind, body)
+  })
+
+  ipcMain.handle('net:online', () => notifyNetworkOnline())
 
   ipcMain.handle('window:closeToTray', () => {
     mainWindow?.hide()

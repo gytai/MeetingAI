@@ -4,6 +4,8 @@
  * token 只在主进程内存中，渲染进程永远拿不到；请求头由这里注入。
  */
 
+import { randomUUID } from 'node:crypto'
+
 import {
   asEnvelope,
   classifyNetworkError,
@@ -64,6 +66,8 @@ export async function requestRaw(server: NormalizedServer, options: RequestOptio
   }
   const headers: Record<string, string> = {
     'X-Client-Version': CLIENT_VERSION,
+    // 协议 4.2：每个请求都带 X-Request-Id，便于服务端日志串联
+    'X-Request-Id': randomUUID(),
     ...(options.headers ?? {}),
   }
   if (options.token) headers.Authorization = `Bearer ${options.token}`
@@ -142,7 +146,18 @@ export async function request<T>(server: NormalizedServer, options: RequestOptio
   }
 
   const envelope = asEnvelope(raw.body)
-  const code = envelope?.code === undefined || envelope.code === null ? null : Number(envelope.code)
+  // 2xx 但不是业务封装（例如网关返回的 HTML/纯文本）不得当作成功
+  if (!envelope || envelope.code === undefined || envelope.code === null) {
+    return {
+      ok: false,
+      kind: 'unknown',
+      message: describeError('unknown', '服务端未返回可识别的业务响应'),
+      status: raw.status,
+      code: null,
+      retryAfterMs: raw.retryAfterMs,
+    }
+  }
+  const code = Number(envelope.code)
 
   if (isAuthFailure(raw.status, raw.body)) {
     return {

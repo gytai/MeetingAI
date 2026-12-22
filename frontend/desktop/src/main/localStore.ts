@@ -1,15 +1,16 @@
 /**
  * 本地数据存储：离线会议草稿、录音元数据与同步队列。
  *
- * 存储在 userData/local-store.json（原子写入），不含 token、密码或音频内容。
+ * 存储在 userData/local-store.json（原子写入 + safeStorage 加密），不含 token、密码或音频内容。
  * 401、失败、未完成的数据继续受保护，不自动清理。
  */
 
-import { app } from 'electron'
+import { app, safeStorage } from 'electron'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
-import { buildQueue, emptyQueue, markMapped, markRetry, pauseQueue, resumeQueue } from '../shared/queue'
+import { decodeStore, encodeStore, isDegradedStore, type SecureCodec } from './localStoreCodec'
+import { buildQueue, emptyQueue, nextRetryState, pauseQueue } from '../shared/queue'
 import type { LocalMeeting, LocalRecording, QueueSnapshot, ReminderCache } from '../shared/types'
 
 interface LocalStoreData {
@@ -25,17 +26,19 @@ function storePath(): string {
   return join(app.getPath('userData'), 'local-store.json')
 }
 
+function codec(): SecureCodec {
+  const available = safeStorage.isEncryptionAvailable()
+  return {
+    available,
+    encrypt: (plain) => safeStorage.encryptString(plain).toString('base64'),
+    decrypt: (cipher) => safeStorage.decryptString(Buffer.from(cipher, 'base64')),
+  }
+}
+
 function load(): LocalStoreData {
   if (cached) return cached
   const path = storePath()
-  let parsed: unknown = null
-  if (existsSync(path)) {
-    try {
-      parsed = JSON.parse(readFileSync(path, 'utf-8'))
-    } catch {
-      parsed = null
-    }
-  }
+  const parsed: unknown = existsSync(path) ? decodeStore(readFileSync(path, 'utf-8'), codec()) : null
   const raw = (typeof parsed === 'object' && parsed !== null ? parsed : {}) as Partial<LocalStoreData>
   cached = {
     meetings: Array.isArray(raw.meetings) ? raw.meetings : [],
@@ -50,9 +53,16 @@ function persist(data: LocalStoreData): void {
   mkdirSync(dirname(path), { recursive: true })
   // 原子写入：先写临时文件再重命名，避免断电或崩溃留下半截 JSON
   const tmp = `${path}.tmp`
-  writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf-8')
+  writeFileSync(tmp, encodeStore(data, codec()), 'utf-8')
   renameSync(tmp, path)
   cached = data
+}
+
+/** 本地存储是否降级为明文（系统凭据库不可用）。 */
+export function isLocalStoreDegraded(): boolean {
+  const path = storePath()
+  if (!existsSync(path)) return !safeStorage.isEncryptionAvailable()
+  return isDegradedStore(readFileSync(path, 'utf-8'))
 }
 
 /** 本地会议列表。 */
@@ -197,24 +207,22 @@ export function pauseLocalQueue(reason: string): QueueSnapshot {
 }
 
 /**
- * 重新登录成功后恢复队列。
- *
- * @returns 队列快照
- */
-export function resumeLocalQueue(): QueueSnapshot {
-  return resumeQueue(queueSnapshot())
-}
-
-/**
- * 记录建会失败并计算退避。
+ * 记录建会失败并持久化退避状态（attempts / nextRetryAt）。
  *
  * @param localMeetingId 本地会议ID
  * @param error 失败原因
  * @returns 队列快照
  */
 export function markLocalRetry(localMeetingId: string, error: string): QueueSnapshot {
-  updateLocalMeeting(localMeetingId, { syncState: 'meeting_create_retry', lastError: error })
-  return markRetry(queueSnapshot(), localMeetingId, error)
+  const meeting = load().meetings.find((item) => item.localMeetingId === localMeetingId)
+  const next = nextRetryState((meeting?.attempts ?? 0) + 1)
+  updateLocalMeeting(localMeetingId, {
+    syncState: 'meeting_create_retry',
+    lastError: error,
+    attempts: next.attempts,
+    nextRetryAt: next.nextRetryAt,
+  })
+  return queueSnapshot()
 }
 
 /**
@@ -226,5 +234,5 @@ export function markLocalRetry(localMeetingId: string, error: string): QueueSnap
  */
 export function saveMeetingMapping(localMeetingId: string, serverMeetingId: number): QueueSnapshot {
   updateLocalMeeting(localMeetingId, { serverMeetingId, syncState: 'mapping_saved', lastError: '' })
-  return markMapped(queueSnapshot(), localMeetingId)
+  return queueSnapshot()
 }

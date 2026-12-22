@@ -10,6 +10,8 @@ export interface MicCaptureHandle {
   stop: () => Promise<void>
   stream: MediaStream
   label: string
+  /** 设备断开时回调，由调用方自动重选可用麦克风 */
+  onEnded: (handler: () => void) => void
 }
 
 /**
@@ -85,6 +87,9 @@ export async function startMicCapture(options: {
   return {
     stream,
     label: track?.label || '默认麦克风',
+    onEnded: (handler) => {
+      track?.addEventListener('ended', () => handler())
+    },
     stop: async () => {
       processor.disconnect()
       source.disconnect()

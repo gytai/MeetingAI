@@ -4,10 +4,13 @@
  * 断网或未登录时只写本地草稿，恢复后按同一幂等键同步。
  */
 import { ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 
+import { createMeetingRoute } from '@shared/createMeeting'
 import type { ActionItem } from '@shared/types'
 
 const emit = defineEmits<{ (event: 'close'): void; (event: 'created'): void }>()
+const router = useRouter()
 
 const title = ref('')
 const description = ref('')
@@ -56,6 +59,8 @@ async function submit(): Promise<void> {
     }
     emit('created')
     emit('close')
+    // 创建后进入可达入口：在线会议进详情页，离线草稿进本机会议页（可直接录音）
+    await router.push(createMeetingRoute(result.data))
   } finally {
     submitting.value = false
   }
@@ -91,7 +96,7 @@ async function submit(): Promise<void> {
       <div v-if="loadingPending" class="settings-subnote">正在查询同系列上期未完成待办…</div>
       <div v-else-if="pending.length" class="settings-subnote">
         <strong>自动带出上期未完成待办</strong>
-        <div v-for="item in pending" :key="item.actionId" style="margin-top: 4px">
+        <div v-for="item in pending" :key="item.actionId || item.taskTitle" style="margin-top: 4px">
           {{ item.taskTitle }}
           <span v-if="item.assigneeName">· 负责人：{{ item.assigneeName }}</span>
           <span v-if="item.dueDate">· 截止：{{ item.dueDate }}</span>

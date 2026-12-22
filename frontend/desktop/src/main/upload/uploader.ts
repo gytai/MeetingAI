@@ -48,7 +48,7 @@ export async function uploadRecording(job: UploadJob, deps: UploadDeps): Promise
   const { transport, store } = deps
 
   const resolved = await ensureMeetingId(job, deps)
-  if (resolved.paused) return { state: 'auth_paused', resumeWithQuery: true }
+  if (resolved.paused) return { state: 'auth_paused' }
   if (resolved.meetingId === null) {
     return { state: 'failed', error: resolved.error || '建会失败' }
   }
@@ -100,11 +100,24 @@ export async function uploadRecording(job: UploadJob, deps: UploadDeps): Promise
       let uploaded = job.totalChunks - pending.length
       deps.onProgress?.(uploaded, job.totalChunks)
 
+      let chunkRestart = false
       for (const seq of pending) {
-        const abort = await uploadOneChunk(job, deps, uploadId, meetingId, seq)
-        if (abort) return abort
+        const result = await uploadOneChunk(job, deps, uploadId, meetingId, seq)
+        if (result.restart) {
+          // 分片阶段会话过期：保留本地原件，换新的上传会话幂等键重建（建会幂等键不变）
+          attempt += 1
+          restarts += 1
+          chunkRestart = true
+          store.patchJob(job.localRecordingId, { uploadAttempt: attempt, uploadId: null })
+          break
+        }
+        if (result.outcome) return result.outcome
         uploaded += 1
         deps.onProgress?.(uploaded, job.totalChunks)
+      }
+      if (chunkRestart) {
+        restart = true
+        break
       }
 
       // completeUpload：整文件 SHA-256 必填
@@ -220,7 +233,7 @@ async function uploadOneChunk(
   uploadId: string,
   meetingId: number,
   seq: number,
-): Promise<UploadOutcome | null> {
+): Promise<{ outcome?: UploadOutcome; restart?: boolean }> {
   const { transport, store, reader } = deps
 
   let body: Uint8Array
@@ -230,7 +243,7 @@ async function uploadOneChunk(
     // 本地文件缺失或被篡改：保护现场，停止该条，不删除任何数据
     const message = error instanceof Error ? error.message : '本地分片读取失败'
     store.patchJob(job.localRecordingId, { state: 'protected', lastError: message })
-    return { state: 'failed', error: message }
+    return { outcome: { state: 'failed', error: message } }
   }
 
   let digest = sha256Hex(body)
@@ -238,12 +251,12 @@ async function uploadOneChunk(
   if (expected && digest !== expected) {
     const message = `本地分片 ${seq} 摘要与登记不一致，已停止上传并保留原件`
     store.patchJob(job.localRecordingId, { state: 'protected', lastError: message })
-    return { state: 'failed', error: message }
+    return { outcome: { state: 'failed', error: message } }
   }
 
   for (let retry = 0; retry < 2; retry += 1) {
     const result = await transport.uploadChunk(uploadId, seq, body, digest, meetingId)
-    if (result.ok) return null
+    if (result.ok) return {}
 
     const message = result.message
     if (isChunkHashMismatch(message) && retry === 0) {
@@ -255,7 +268,7 @@ async function uploadOneChunk(
       } catch (error) {
         const readError = error instanceof Error ? error.message : '本地分片读取失败'
         store.patchJob(job.localRecordingId, { state: 'protected', lastError: readError })
-        return { state: 'failed', error: readError }
+        return { outcome: { state: 'failed', error: readError } }
       }
     }
 
@@ -268,14 +281,14 @@ async function uploadOneChunk(
     })
     if (decision.action === 'restart') {
       // 会话过期：交回外层换新幂等键重建，这里不删除任何本地数据
-      return { state: 'retry_wait', error: decision.reason, delayMs: 0, resumeWithQuery: true }
+      return { restart: true }
     }
-    return applyDecision(decision, message, job, store)
+    return { outcome: applyDecision(decision, message, job, store) }
   }
 
   const message = `分片 ${seq} 多次校验失败，已停止该条`
   store.patchJob(job.localRecordingId, { state: 'failed', lastError: message })
-  return { state: 'failed', error: message }
+  return { outcome: { state: 'failed', error: message } }
 }
 
 /**
@@ -314,8 +327,9 @@ function applyDecision(
   store: UploadStore,
 ): UploadOutcome {
   if (decision.action === 'pause') {
+    // 401 暂停：只标记状态，重新登录后由队列复位并先 query 再续传
     store.patchJob(job.localRecordingId, { state: 'auth_paused', lastError: message })
-    return { state: 'auth_paused', error: message, resumeWithQuery: true }
+    return { state: 'auth_paused', error: message }
   }
   if (decision.action === 'retry') {
     store.patchJob(job.localRecordingId, {

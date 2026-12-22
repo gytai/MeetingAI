@@ -60,8 +60,9 @@ export function asEnvelope(body: unknown): EnvelopeLike | null {
  */
 export function classifyStatus(status: number | null, code: number | null): ErrorKind {
   if (status === 401 || code === 401) return 'auth'
+  if (status === 403 || code === 403) return 'forbidden'
   if (status === 410) return 'expired'
-  if (status === 403 || status === 404 || status === 409 || status === 413 || status === 415 || status === 422) {
+  if (status === 404 || status === 409 || status === 413 || status === 415 || status === 422) {
     return 'client'
   }
   if (status === 408) return 'timeout'
@@ -78,9 +79,9 @@ export function classifyStatus(status: number | null, code: number | null): Erro
  * @returns 错误分类
  */
 export function classifyNetworkError(error: unknown): ErrorKind {
-  const text = errorText(error)
+  const text = expandedErrorText(error)
   if (isAbort(error) || /timeout|timed out|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT/i.test(text)) return 'timeout'
-  if (/certificate|CERT_|self[- ]signed|UNABLE_TO_VERIFY|DEPTH_ZERO|ERR_TLS/i.test(text)) return 'certificate'
+  if (isCertificateText(text)) return 'certificate'
   if (/ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|EHOSTUNREACH|ENETUNREACH|fetch failed|network/i.test(text)) {
     return 'network'
   }
@@ -134,6 +135,8 @@ export function describeError(kind: ErrorKind, detail = ''): string {
       return `客户端与服务端版本不兼容，请升级客户端或服务端${suffix}`
     case 'expired':
       return `上传会话已过期，保留本地原件并新建会话${suffix}`
+    case 'forbidden':
+      return `权限不足，当前账号没有该操作权限${suffix}`
     case 'client':
       return `请求被拒绝，请核对参数后重试${suffix}`
     case 'server':
@@ -151,4 +154,58 @@ export function describeError(kind: ErrorKind, detail = ''): string {
  */
 export function isRetryable(kind: ErrorKind): boolean {
   return kind === 'network' || kind === 'timeout' || kind === 'server'
+}
+
+/** 证书相关错误码（undici / Node TLS）。 */
+const CERTIFICATE_CODES = new Set([
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'CERT_HAS_EXPIRED',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+  'ERR_TLS_HANDSHAKE_TIMEOUT',
+])
+
+/**
+ * 展开异常文本：包含 cause.code 与 AggregateError.errors，避免多地址失败时误判。
+ *
+ * @param error 异常对象
+ * @returns 可读文本
+ */
+export function expandedErrorText(error: unknown): string {
+  const parts: string[] = [errorText(error)]
+  const visit = (value: unknown, depth: number) => {
+    if (!value || depth > 3) return
+    if (value instanceof Error) {
+      const code = (value as Error & { code?: unknown }).code
+      if (code) parts.push(String(code))
+      parts.push(`${value.name}: ${value.message}`)
+      const cause = (value as Error & { cause?: unknown }).cause
+      if (cause) visit(cause, depth + 1)
+      const errors = (value as Error & { errors?: unknown }).errors
+      if (Array.isArray(errors)) errors.forEach((item) => visit(item, depth + 1))
+    } else if (typeof value === 'object') {
+      const code = (value as { code?: unknown }).code
+      if (code) parts.push(String(code))
+      const errors = (value as { errors?: unknown }).errors
+      if (Array.isArray(errors)) errors.forEach((item) => visit(item, depth + 1))
+    }
+  }
+  visit(error, 0)
+  return parts.join(' ')
+}
+
+/**
+ * 判断异常文本是否命中证书错误。
+ *
+ * @param text 展开后的异常文本
+ * @returns 是否证书问题
+ */
+export function isCertificateText(text: string): boolean {
+  if (/certificate|CERT_|self[- ]signed|UNABLE_TO_VERIFY|DEPTH_ZERO|ERR_TLS/i.test(text)) return true
+  for (const code of CERTIFICATE_CODES) {
+    if (text.includes(code)) return true
+  }
+  return false
 }

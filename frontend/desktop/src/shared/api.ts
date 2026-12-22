@@ -40,7 +40,9 @@ export interface LoginInput {
 export interface CreateMeetingResult {
   /** true 表示只写了本地草稿，等待联网后按同一幂等键同步 */
   local: boolean
-  localMeetingId?: string
+  /** 本次建会使用的唯一幂等键 */
+  localMeetingId: string
+  /** 在线建会成功后的真实会议ID */
   meetingId?: number
 }
 
@@ -62,7 +64,12 @@ export interface DesktopApi {
     prefix?: string,
   ): Promise<{ ok: true; data: { baseUrl: string; apiPrefix: string } } | { ok: false; message: string }>
 
-  getCaptcha(): Promise<{ captchaEnabled?: boolean; img?: string; uuid?: string } | null>
+  getCaptcha(address?: string, prefix?: string): Promise<{
+    captchaEnabled: boolean
+    registerEnabled: boolean
+    img: string
+    uuid: string
+  } | null>
   login(input: LoginInput): Promise<ApiResult<SessionInfo>>
   restoreSession(): Promise<ApiResult<SessionInfo> | null>
   logout(): Promise<boolean>
@@ -122,6 +129,7 @@ export interface DesktopApi {
   listLocalRecordings(): Promise<LocalRecording[]>
   uploadSnapshot(): Promise<UploadQueueSnapshot>
   syncUploads(): Promise<UploadQueueSnapshot>
+  retryUpload(localRecordingId: string): Promise<boolean>
 
   reminderStatus(): Promise<{
     running: boolean
@@ -137,7 +145,11 @@ export interface DesktopApi {
   cacheStatus(): Promise<CacheStatus>
   cleanCache(): Promise<{ cleaned: string[]; kept: string[] }>
 
-  notify(kind: string, body: string): Promise<boolean>
+  notify(
+    kind: 'recording-started' | 'recording-stopped' | 'upload-completed' | 'upload-failed' | 'todo-overdue',
+    body: string,
+  ): Promise<boolean>
+  notifyNetworkOnline(): Promise<boolean>
 
   closeToTray(): Promise<boolean>
   quitApp(): Promise<boolean>

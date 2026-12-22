@@ -231,3 +231,63 @@ export class RecordingReader {
     return plain
   }
 }
+
+
+export interface ContainerVerification {
+  ok: boolean
+  reason?: string
+}
+
+/**
+ * 校验本地容器完整性：密文大小与逐片摘要、整文件 SHA-256。
+ *
+ * 不一致时调用方应把该条标记为受保护并提示重新录制，绝不删除本地文件。
+ *
+ * @param path 容器路径
+ * @param key 密钥
+ * @param meta 容器元数据
+ * @returns 校验结果
+ */
+export function verifyContainer(
+  path: string,
+  key: Buffer,
+  meta: { fileSize: number; chunkSize: number; totalChunks: number; fileSha256: string; chunkDigests: string[] },
+): ContainerVerification {
+  if (!existsSync(path)) return { ok: false, reason: '本地录音文件缺失' }
+  const expectedEncrypted = Array.from({ length: meta.totalChunks }, (_item, seq) =>
+    frameLength(seq, meta.chunkSize, meta.fileSize),
+  ).reduce((sum, length) => sum + length, 0)
+  const actual = statSync(path).size
+  if (actual !== expectedEncrypted) {
+    return { ok: false, reason: `本地文件大小不符（期望 ${expectedEncrypted}，实际 ${actual}）` }
+  }
+
+  const whole = createHash('sha256')
+  const handle = openSync(path, 'r')
+  try {
+    for (let seq = 0; seq < meta.totalChunks; seq += 1) {
+      const plainSize = expectedChunkSize(seq, meta.fileSize, meta.chunkSize)
+      if (plainSize <= 0) break
+      const length = frameLength(seq, meta.chunkSize, meta.fileSize)
+      const frame = Buffer.alloc(length)
+      readSync(handle, frame, 0, length, frameOffset(seq, meta.chunkSize, meta.fileSize))
+      const plain = decryptBlock(key, frame, plainSize)
+      const digest = sha256Hex(plain)
+      const expected = meta.chunkDigests[seq]
+      if (expected && digest !== expected) {
+        return { ok: false, reason: `分片 ${seq} 摘要与登记不一致` }
+      }
+      whole.update(Buffer.from(plain))
+    }
+  } catch (error) {
+    return { ok: false, reason: error instanceof Error ? error.message : '本地文件解密失败' }
+  } finally {
+    closeSync(handle)
+  }
+
+  const fileSha = whole.digest('hex')
+  if (meta.fileSha256 && fileSha !== meta.fileSha256) {
+    return { ok: false, reason: '整文件 SHA-256 与登记不一致' }
+  }
+  return { ok: true }
+}

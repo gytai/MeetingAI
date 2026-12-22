@@ -8,8 +8,11 @@ import { Notification } from 'electron'
 
 import { getSettings } from './config'
 
-export type NoticeKind = 'recording-started' | 'recording-stopped' | 'upload-completed' | 'upload-failed' | 'todo-overdue'
+import { isNoticeKind, type NoticeKind } from '../shared/notice'
 
+export { isNoticeKind, type NoticeKind }
+
+/** 允许的通知类型白名单。 */
 const TITLES: Record<NoticeKind, string> = {
   'recording-started': '录音已开始',
   'recording-stopped': '录音已结束',
@@ -28,6 +31,8 @@ const TITLES: Record<NoticeKind, string> = {
 export function notify(kind: NoticeKind, body: string): boolean {
   if (!getSettings().notifications) return false
   if (!Notification.isSupported()) return false
-  new Notification({ title: TITLES[kind], body }).show()
+  const title = TITLES[kind]
+  if (!title) return false
+  new Notification({ title, body }).show()
   return true
 }

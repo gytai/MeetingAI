@@ -6,7 +6,7 @@
 
 import { unlinkSync } from 'node:fs'
 
-import { listRecordings, removeRecording } from './localStore'
+import { listRecordings, updateRecording } from './localStore'
 import { planCleanup, summarizeCache, type CleanableRecording } from '../shared/cleanup'
 import { LOCAL_RETENTION_DAYS } from '../shared/settings'
 import type { CacheStatus } from '../shared/types'
@@ -52,10 +52,30 @@ export function runCleanup(): { cleaned: string[]; kept: string[] } {
     try {
       unlinkSync(target.localPath)
     } catch {
-      // 文件已不存在时仍清理元数据
+      // 文件已不存在时仍标记为已清理
     }
-    removeRecording(localRecordingId)
+    // 只删录音数据，保留元数据用于缓存占用与清理状态展示
+    updateRecording(localRecordingId, { state: 'cleaned', fileExists: false })
     cleaned.push(localRecordingId)
   }
   return { cleaned, kept: plan.keep }
+}
+
+/** 每日清理一次已过保留期的本地副本。 */
+const CLEANUP_INTERVAL_MS = 24 * 60 * 60 * 1000
+let timer: NodeJS.Timeout | null = null
+
+/** 启动定时清理。 */
+export function startCleanupScheduler(): void {
+  if (timer) return
+  timer = setInterval(() => {
+    runCleanup()
+  }, CLEANUP_INTERVAL_MS)
+}
+
+/** 停止定时清理。 */
+export function stopCleanupScheduler(): void {
+  if (!timer) return
+  clearInterval(timer)
+  timer = null
 }

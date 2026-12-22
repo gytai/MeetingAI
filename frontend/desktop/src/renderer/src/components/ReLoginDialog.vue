@@ -29,7 +29,9 @@ async function submit(): Promise<void> {
     }
     setSession(result.data)
     setAuthExpired('')
+    // 重新登录后同时恢复会议与录音队列，先 query 再续传
     await window.desktop.syncQueue()
+    await window.desktop.syncUploads()
   } finally {
     submitting.value = false
   }

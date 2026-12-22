@@ -5,7 +5,7 @@
  * 失败或未完成的文件不清理。
  */
 
-import { RecordingReader } from '../recording/container'
+import { RecordingReader, verifyContainer } from '../recording/container'
 import { getRecordingKey } from '../recordingKey'
 import { listLocalMeetings, listRecordings, saveMeetingMapping, updateRecording, verifyRecordingFiles } from '../localStore'
 import { notify } from '../notify'
@@ -15,8 +15,8 @@ import { uploadRecording } from './uploader'
 import type { UploadJob, UploadStore, UploadTransport } from './transport'
 import type { LocalRecording, UploadQueueSnapshot } from '../../shared/types'
 
-/** 需要继续处理的录音状态。 */
-const PENDING_STATES = new Set(['waiting_meeting', 'uploading', 'retry_wait', 'recorded'])
+/** 需要继续处理的录音状态（含 401 暂停，重新登录后复位续传）。 */
+const PENDING_STATES = new Set(['waiting_meeting', 'uploading', 'retry_wait', 'recorded', 'auth_paused'])
 
 let running = false
 let timer: NodeJS.Timeout | null = null
@@ -70,7 +70,52 @@ function createStore(): UploadStore {
  */
 export function recoverUploadQueue(): void {
   verifyRecordingFiles()
+  // 启动复核：校验密文大小、逐片摘要与整文件 SHA-256，不一致标记受保护并提示重新录制
+  const key = getRecordingKey()
+  for (const recording of listRecordings()) {
+    if (recording.state === 'completed' || recording.state === 'cleaned' || recording.state === 'protected') continue
+    if (!recording.fileExists) continue
+    const result = verifyContainer(recording.localPath, key, {
+      fileSize: recording.fileSize,
+      chunkSize: recording.chunkSize,
+      totalChunks: recording.totalChunks,
+      fileSha256: recording.fileSha256,
+      chunkDigests: recording.chunkDigests,
+    })
+    if (!result.ok) {
+      updateRecording(recording.localRecordingId, {
+        state: 'protected',
+        lastError: `本地文件校验失败：${result.reason}，已保留原件，请重新录制`,
+      })
+    }
+  }
   void runUploadQueue()
+}
+
+/**
+ * 重新登录成功后复位 401 暂停的录音状态，交由队列先 query 再续传。
+ */
+export function resumeAuthPausedUploads(): void {
+  if (authPauseReason()) return
+  for (const recording of listRecordings()) {
+    if (recording.state !== 'auth_paused') continue
+    updateRecording(recording.localRecordingId, { state: 'waiting_meeting', nextRetryAt: null })
+  }
+}
+
+/**
+ * 手动重试一条录音（failed / protected / auth_paused 均可）。
+ *
+ * @param localRecordingId 本地录音ID
+ * @returns 是否已重新入队
+ */
+export function retryRecording(localRecordingId: string): boolean {
+  const recording = listRecordings().find((item) => item.localRecordingId === localRecordingId)
+  if (!recording) return false
+  if (!recording.fileExists) return false
+  updateRecording(localRecordingId, { state: 'waiting_meeting', nextRetryAt: null, lastError: '' })
+  void runUploadQueue()
+  return true
 }
 
 /**
@@ -97,6 +142,8 @@ export async function runUploadQueue(): Promise<UploadQueueSnapshot> {
   try {
     const reason = authPauseReason()
     if (reason) return uploadQueueSnapshot()
+    // 未暂停时把 auth_paused 复位为待上传，保证 401 后可恢复
+    resumeAuthPausedUploads()
 
     const transport = createRealTransport()
     const store = createStore()

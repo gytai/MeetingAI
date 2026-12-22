@@ -21,6 +21,10 @@ let offClose: (() => void) | null = null
 onMounted(async () => {
   await bootstrap()
   ready.value = true
+  // 网络恢复时立即触发一次同步（主进程另有 30s 定时调度兜底）
+  window.addEventListener('online', () => {
+    void window.desktop.notifyNetworkOnline()
+  })
   // 首次启动展示权限引导（Windows 麦克风与系统声音助手、macOS 麦克风）
   showGuide.value = appState.settings?.permissionGuideShown !== true
   offAuth = window.desktop.onAuthExpired((payload) => setAuthExpired(payload.reason))

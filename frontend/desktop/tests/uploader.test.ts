@@ -143,17 +143,54 @@ describe('uploadRecording', () => {
     expect(store.patches.some((patch) => patch.uploadAttempt === 1)).toBe(true)
   })
 
-  it('401 暂停队列且不删除本地数据', async () => {
+  it('401 暂停队列且不删除本地数据，重新登录后可续传完成', async () => {
     const store = makeStore()
+    let paused = true
     const transport = baseTransport({
-      initUpload: async () => err('auth', '登录已过期', 401),
+      initUpload: async () => {
+        if (paused) return err('auth', '登录已过期', 401)
+        return ok({ uploadId: 'upl_after_login', meetingId: 100, chunkSize: CHUNK, totalChunks: 2, receivedChunks: [] })
+      },
+    })
+
+    const first = await uploadRecording(makeJob(), { transport, store, reader })
+    expect(first.state).toBe('auth_paused')
+    expect(store.patches.some((patch) => patch.state === 'auth_paused')).toBe(true)
+    expect(store.patches.some((patch) => 'uploadId' in patch && patch.uploadId === null)).toBe(false)
+
+    // 重新登录后同一任务可继续并完成
+    paused = false
+    const second = await uploadRecording(makeJob(), { transport, store, reader })
+    expect(second.state).toBe('completed')
+  })
+
+  it('分片阶段 410 时换新的上传会话幂等键重建，建会幂等键不变', async () => {
+    const store = makeStore()
+    const keys: string[] = []
+    let chunkCall = 0
+    const transport = baseTransport({
+      initUpload: async (_meetingId, _payload, idempotencyKey) => {
+        keys.push(idempotencyKey)
+        return ok({
+          uploadId: `upl_${keys.length}`,
+          meetingId: 100,
+          chunkSize: CHUNK,
+          totalChunks: 2,
+          receivedChunks: [],
+        })
+      },
+      uploadChunk: async (_id, seq) => {
+        chunkCall += 1
+        if (chunkCall === 1) return err('expired', 'UPLOAD_EXPIRED：上传会话已过期', 410)
+        return ok({ uploadId: 'upl_x', chunk: { seq, size: CHUNKS[seq].length, sha256: DIGESTS[seq] } })
+      },
     })
 
     const outcome = await uploadRecording(makeJob(), { transport, store, reader })
-    expect(outcome.state).toBe('auth_paused')
-    expect(outcome.resumeWithQuery).toBe(true)
-    expect(store.patches.some((patch) => patch.state === 'auth_paused')).toBe(true)
-    expect(store.patches.some((patch) => 'uploadId' in patch && patch.uploadId === null)).toBe(false)
+    expect(outcome.state).toBe('completed')
+    expect(keys).toEqual(['rec_local_1', 'rec_local_1#1'])
+    // 建会幂等键始终是 localMeetingId，不随上传会话重建变化
+    expect(store.mappings).toEqual([])
   })
 
   it('429 遵守 Retry-After 进入退避等待', async () => {

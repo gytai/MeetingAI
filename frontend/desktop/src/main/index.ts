@@ -2,7 +2,7 @@
  * 主进程入口：窗口、托盘、关闭到托盘、录音中关窗提示与开机启动。
  */
 
-import { BrowserWindow, app, shell } from 'electron'
+import { BrowserWindow, app, session, shell } from 'electron'
 import { join } from 'node:path'
 
 import { getSettings } from './config'
@@ -10,9 +10,49 @@ import { applyAutoLaunch, isRecordingActive, registerIpc, setMainWindow } from '
 import { createTray, destroyTray } from './tray'
 import { restoreSession } from './session'
 import { syncQueue } from './sync'
+import { startSyncScheduler } from './syncScheduler'
 import { recoverUploadQueue } from './upload/queue'
-import { runCleanup } from './cleanupJob'
+import { runCleanup, startCleanupScheduler } from './cleanupJob'
 import { startReminderScheduler } from './reminders'
+
+/** 生产环境严格 CSP：渲染进程只允许加载本地资源。 */
+const CSP_PRODUCTION =
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; " +
+  "font-src 'self' data:; connect-src 'self' http: https:; object-src 'none'; base-uri 'self'; " +
+  "frame-ancestors 'none'; form-action 'none'"
+
+/** 开发环境放宽脚本与 WebSocket，保证 vite HMR 可用。 */
+const CSP_DEVELOPMENT =
+  "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; " +
+  "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' http: https: ws: wss:; " +
+  "object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+
+/**
+ * 统一注入 CSP 响应头。
+ *
+ * 用主进程注入而不是 index.html meta，避免开发态 vite HMR 被严格策略拦截。
+ */
+function applyContentSecurityPolicy(): void {
+  const policy = process.env.ELECTRON_RENDERER_URL ? CSP_DEVELOPMENT : CSP_PRODUCTION
+  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    callback({
+      responseHeaders: {
+        ...details.responseHeaders,
+        'Content-Security-Policy': [policy],
+      },
+    })
+  })
+}
+
+/** 只允许用系统浏览器打开 http/https 外链。 */
+function isSafeExternalUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
 
 let mainWindow: BrowserWindow | null = null
 let quitting = false
@@ -30,16 +70,24 @@ function createWindow(): void {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      // preload 只用 contextBridge + ipcRenderer，可安全开启沙箱
+      sandbox: true,
     },
   })
 
   mainWindow.on('ready-to-show', () => mainWindow?.show())
 
-  // 外链一律用系统浏览器打开，不在客户端内导航
+  // 外链一律用系统浏览器打开，且只允许 http/https
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    void shell.openExternal(url)
+    if (isSafeExternalUrl(url)) void shell.openExternal(url)
     return { action: 'deny' }
+  })
+
+  // 禁止渲染进程自行导航到外部地址（含 file:// 等协议）
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    const devServer = process.env.ELECTRON_RENDERER_URL
+    const allowed = devServer ? url.startsWith(devServer) : url.startsWith('file://')
+    if (!allowed) event.preventDefault()
   })
 
   mainWindow.on('close', (event) => {
@@ -75,6 +123,7 @@ function createWindow(): void {
 }
 
 app.whenReady().then(async () => {
+  applyContentSecurityPolicy()
   registerIpc()
   applyAutoLaunch(getSettings().autoLaunch)
   createWindow()
@@ -94,6 +143,10 @@ app.whenReady().then(async () => {
   runCleanup()
   // 待办逾期与会前 10 分钟提醒（服务端数据为准，断网用本地缓存兜底）
   startReminderScheduler()
+  // 定时检查到期条目并在网络恢复时自动同步（遵守 401 暂停与指数退避）
+  startSyncScheduler()
+  // 每日清理已过保留期的本地副本（未同步文件不清理）
+  startCleanupScheduler()
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()

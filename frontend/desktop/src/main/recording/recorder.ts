@@ -37,6 +37,9 @@ interface ActiveRecording {
 
 let active: ActiveRecording | null = null
 
+/** 系统声音待混合缓冲上限（约 5 秒），超出丢弃最旧帧。 */
+const MAX_SYSTEM_QUEUE_FRAMES = 50
+
 function recordingsDir(): string {
   return join(app.getPath('userData'), 'recordings')
 }
@@ -128,10 +131,13 @@ export function pushMicFrame(pcm: Int16Array): void {
  */
 export function pushSystemFrame(pcm: Int16Array): void {
   if (!active || !active.systemAudio) return
+  if (active.pausedAt !== null) return // 暂停时丢弃系统声音帧，避免缓冲无界增长
   if (!active.microphone) {
     writeSamples(pcm)
     return
   }
+  // 麦克风异常导致缓冲堆积时丢弃最旧帧，防止内存增长
+  if (active.systemQueue.length >= MAX_SYSTEM_QUEUE_FRAMES) active.systemQueue.shift()
   active.systemQueue.push(pcm)
 }
 
@@ -155,6 +161,8 @@ export function pauseRecording(): void {
   if (!active || active.pausedAt !== null) return
   active.pausedAt = Date.now()
   active.accumulatedMs += active.pausedAt - active.startedAt
+  // 暂停期间不再混音，清空待混合的系统声音缓冲
+  active.systemQueue = []
 }
 
 /** 继续录音。 */
