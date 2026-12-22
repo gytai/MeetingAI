@@ -17,8 +17,8 @@ files:
   - '!src/**'
   - '!scripts/**'
 
-extraMetadata:
-  main: out/main/index.js
+# 注意：不要使用 extraMetadata 覆盖 main —— 打包工具会把精简后的 package.json 回写到源码目录，
+# 造成 scripts/devDependencies 丢失。main 已在 package.json 中声明为 ./out/main/index.js。
 
 asar: true
 
