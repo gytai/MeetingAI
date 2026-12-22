@@ -26,6 +26,7 @@ from module_meeting.entity.vo.meeting_vo import (
 )
 from module_meeting.service import recording_service, upload_service
 from module_meeting.service.upload_service import UPLOAD_CHUNK_SIZE, ChunkedUploadService
+from utils.time_util import TimezoneUtil
 
 CHUNK = UPLOAD_CHUNK_SIZE
 _PATTERN = bytes(range(251))
@@ -313,7 +314,7 @@ async def test_chunk_hash_mismatch_and_seq_and_size_errors(
 
 @pytest.mark.asyncio
 async def test_complete_merges_file_and_triggers_transcription_once(
-    data_session: AsyncSession, upload_root: Path
+    data_session: AsyncSession, upload_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     meeting_id = await _make_meeting(data_session)
     full = _fill(CHUNK + 100)
@@ -329,6 +330,25 @@ async def test_complete_merges_file_and_triggers_transcription_once(
         data_session, upload_id, 1, c1, chunk_sha256=_sha(c1), operator_name='alice'
     )
 
+    # 记录真实触发次数：complete 必须真正按 reprocess 口径触发一次转写
+    triggered_calls: list[tuple[int, list[int]]] = []
+
+    async def _fake_reprocess(
+        _db: AsyncSession,
+        meeting_id_arg: int,
+        request_model: object,
+        *,
+        operator_name: str = '',
+    ) -> dict[str, object]:
+        triggered_calls.append((meeting_id_arg, list(request_model.recording_ids or [])))
+        return {'meetingId': meeting_id_arg, 'running': True}
+
+    monkeypatch.setattr(
+        recording_service.RecordingService,
+        'reprocess_recordings_services',
+        staticmethod(_fake_reprocess),
+    )
+
     result = await ChunkedUploadService.complete_upload_services(
         data_session,
         upload_id,
@@ -340,8 +360,10 @@ async def test_complete_merges_file_and_triggers_transcription_once(
     assert result['status'] == 'completed'
     assert result['transcriptionTriggered'] is True
     assert result['transcriptionJobId'].startswith('trn_')
+    assert len(triggered_calls) == 1, '首次 complete 必须真正触发一次转写'
+    assert triggered_calls[0] == (meeting_id, [result['recordingId']])
 
-    # 合并文件与整文件上传同口径落为录音段，等待现有 reprocess 路径转写
+    # 合并文件与整文件上传同口径落为录音段
     rec = await MeetingDao.get_recording_by_id(data_session, result['recordingId'])
     assert rec is not None
     assert rec.meeting_id == meeting_id
@@ -366,8 +388,145 @@ async def test_complete_merges_file_and_triggers_transcription_once(
     )
     assert again['transcriptionJobId'] == result['transcriptionJobId']
     assert again['transcriptionTriggered'] is False
+    assert len(triggered_calls) == 1, '重复 complete 不得再次触发转写'
     recs = await MeetingDao.get_recordings_by_meeting(data_session, meeting_id)
     assert len(recs) == 1
+
+
+@pytest.mark.asyncio
+async def test_complete_concurrent_claim_allows_only_one_merge(
+    data_session: AsyncSession, upload_root: Path
+) -> None:
+    """并发 complete：只有抢到 completing 的一方才合并，另一方被拒绝且不产生第二条录音。"""
+    meeting_id = await _make_meeting(data_session)
+    full = _fill(CHUNK + 100)
+    init = await ChunkedUploadService.init_upload_services(
+        data_session, meeting_id, _init_payload(len(full), sha=_sha(full)), operator_name='alice'
+    )
+    upload_id = init['uploadId']
+    await ChunkedUploadService.upload_chunk_services(
+        data_session, upload_id, 0, full[:CHUNK], chunk_sha256=_sha(full[:CHUNK]), operator_name='alice'
+    )
+    await ChunkedUploadService.upload_chunk_services(
+        data_session, upload_id, 1, full[CHUNK:], chunk_sha256=_sha(full[CHUNK:]), operator_name='alice'
+    )
+
+    # 模拟另一请求已抢到合并权且仍在进行（未超过崩溃残留阈值）
+    session = await data_session.get(MtUploadSession, upload_id)
+    session.status = 'completing'
+    session.update_time = TimezoneUtil.utc_now()
+    await data_session.commit()
+
+    with pytest.raises(ServiceException) as exc:
+        await ChunkedUploadService.complete_upload_services(
+            data_session,
+            upload_id,
+            CompleteUploadRequestModel(
+                meeting_id=meeting_id, file_sha256=_sha(full), total_chunks=2, total_bytes=len(full)
+            ),
+            operator_name='alice',
+        )
+    assert 'UPLOAD_IN_PROGRESS' in str(exc.value.message)
+    recs = await MeetingDao.get_recordings_by_meeting(data_session, meeting_id)
+    assert len(recs) == 0, '未抢到合并权不得写入录音段'
+
+    # 合并进行中的会话同样拒绝继续传分片与中止，避免破坏正在合并的文件
+    with pytest.raises(ServiceException) as chunk_exc:
+        await ChunkedUploadService.upload_chunk_services(
+            data_session, upload_id, 0, full[:CHUNK], chunk_sha256=_sha(full[:CHUNK]), operator_name='alice'
+        )
+    assert 'UPLOAD_IN_PROGRESS' in str(chunk_exc.value.message)
+    with pytest.raises(ServiceException) as abort_exc:
+        await ChunkedUploadService.abort_upload_services(
+            data_session, upload_id, AbortUploadRequestModel(meeting_id=meeting_id), operator_name='alice'
+        )
+    assert 'UPLOAD_IN_PROGRESS' in str(abort_exc.value.message)
+
+
+@pytest.mark.asyncio
+async def test_complete_failure_releases_claim_and_keeps_chunks(
+    data_session: AsyncSession, upload_root: Path
+) -> None:
+    """合并失败必须把会话放回 uploading 并保留分片，客户端可 query 后重试。"""
+    meeting_id = await _make_meeting(data_session)
+    full = _fill(CHUNK + 100)
+    init = await ChunkedUploadService.init_upload_services(
+        data_session, meeting_id, _init_payload(len(full)), operator_name='alice'
+    )
+    upload_id = init['uploadId']
+    await ChunkedUploadService.upload_chunk_services(
+        data_session, upload_id, 0, full[:CHUNK], chunk_sha256=_sha(full[:CHUNK]), operator_name='alice'
+    )
+    await ChunkedUploadService.upload_chunk_services(
+        data_session, upload_id, 1, full[CHUNK:], chunk_sha256=_sha(full[CHUNK:]), operator_name='alice'
+    )
+
+    with pytest.raises(ServiceException):
+        await ChunkedUploadService.complete_upload_services(
+            data_session,
+            upload_id,
+            CompleteUploadRequestModel(
+                meeting_id=meeting_id, file_sha256=_sha(b'wrong'), total_chunks=2, total_bytes=len(full)
+            ),
+            operator_name='alice',
+        )
+
+    session = await data_session.get(MtUploadSession, upload_id)
+    await data_session.refresh(session)
+    assert session.status == 'uploading', '合并失败必须释放合并权'
+    rows = await data_session.execute(select(func.count()).select_from(MtUploadChunk))
+    assert rows.scalar_one() == 2, '失败不得删除分片记录'  # noqa: PLR2004
+    query = await ChunkedUploadService.query_chunks_services(data_session, upload_id, operator_name='alice')
+    assert [c['seq'] for c in query['receivedChunks']] == [0, 1]
+
+
+@pytest.mark.asyncio
+async def test_complete_transcription_failure_does_not_rollback_merge(
+    data_session: AsyncSession, upload_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """转写触发失败（如语音服务不可达）不得回滚已完成的合并，录音保持 pending。"""
+    meeting_id = await _make_meeting(data_session)
+    full = _fill(CHUNK)
+    init = await ChunkedUploadService.init_upload_services(
+        data_session, meeting_id, _init_payload(len(full), sha=_sha(full)), operator_name='alice'
+    )
+    upload_id = init['uploadId']
+    await ChunkedUploadService.upload_chunk_services(
+        data_session, upload_id, 0, full, chunk_sha256=_sha(full), operator_name='alice'
+    )
+
+    async def _failing_reprocess(
+        _db: AsyncSession,
+        _meeting_id: int,
+        _request_model: object,
+        *,
+        operator_name: str = '',
+    ) -> dict[str, object]:
+        raise ServiceException(message='语音识别服务当前不可达')
+
+    monkeypatch.setattr(
+        recording_service.RecordingService,
+        'reprocess_recordings_services',
+        staticmethod(_failing_reprocess),
+    )
+
+    result = await ChunkedUploadService.complete_upload_services(
+        data_session,
+        upload_id,
+        CompleteUploadRequestModel(
+            meeting_id=meeting_id, file_sha256=_sha(full), total_chunks=1, total_bytes=len(full)
+        ),
+        operator_name='alice',
+    )
+    assert result['status'] == 'completed'
+    assert result['transcriptionTriggered'] is False
+    assert '不可达' in result['transcriptionMessage']
+    session = await data_session.get(MtUploadSession, upload_id)
+    await data_session.refresh(session)
+    assert session.status == 'completed'
+    rec = await MeetingDao.get_recording_by_id(data_session, result['recordingId'])
+    assert rec is not None
+    assert rec.transcribe_status == 'pending'
 
 
 @pytest.mark.asyncio

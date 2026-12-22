@@ -2,6 +2,7 @@ from decimal import Decimal
 from typing import Any, Literal, overload
 
 from redis import asyncio as aioredis
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from common.vo import CrudResponseModel, PageModel
@@ -153,18 +154,32 @@ class MeetingService:
         return MeetingDetailModel(**base_dict)
 
     @classmethod
-    async def add_meeting_services(cls, query_db: AsyncSession, meeting_model: MeetingModel) -> dict[str, Any]:
+    async def add_meeting_services(
+        cls,
+        query_db: AsyncSession,
+        meeting_model: MeetingModel,
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
         """
-        创建新会议。
+        创建新会议；带 X-Idempotency-Key 时按账号隔离幂等，同键重试返回同一真实 meetingId。
 
         :param query_db: 异步数据库会话
         :param meeting_model: 会议入参模型
-        :return: 创建后的会议 camelCase 字典
-        :raises ServiceException: 标题为空
+        :param idempotency_key: 客户端幂等键（约定传 localMeetingId），为空则不做幂等
+        :return: 创建后（或幂等命中）的会议 camelCase 字典
+        :raises ServiceException: 标题为空，或幂等键绑定的会议已被删除
         """
         title = (meeting_model.title or '').strip()
         if not title:
             raise ServiceException(message='会议主题不能为空')
+
+        operator_name = (meeting_model.create_by or '').strip()[:64]
+        key = (idempotency_key or '').strip()[:128] or None
+        if key:
+            existing = await MeetingDao.get_meeting_idempotency_dao(query_db, operator_name, key)
+            if existing is not None:
+                return await cls._resolve_idempotent_meeting(query_db, existing.meeting_id, key)
 
         payload: dict[str, Any] = {
             'title': title,
@@ -188,12 +203,74 @@ class MeetingService:
         }
         try:
             db_meeting = await MeetingDao.add_meeting_dao(query_db, payload)
+            if key:
+                # 与建会同一事务写入映射：响应丢失后同键重试仍返回同一真实 meetingId
+                await MeetingDao.add_meeting_idempotency_dao(
+                    query_db,
+                    {
+                        'idempotency_key': key,
+                        'meeting_id': db_meeting.meeting_id,
+                        'create_by': operator_name,
+                    },
+                )
             await query_db.commit()
             await query_db.refresh(db_meeting)
             return cls._serialize_model(db_meeting)
+        except IntegrityError:
+            # 并发同键建会：唯一约束拦截后回滚本次插入，改查已提交的那一条
+            await query_db.rollback()
+            if not key:
+                raise
+            existing = await MeetingDao.get_meeting_idempotency_dao(query_db, operator_name, key)
+            if existing is None:
+                raise
+            return await cls._resolve_idempotent_meeting(query_db, existing.meeting_id, key)
         except Exception as exc:
             await query_db.rollback()
             raise exc
+
+    @classmethod
+    async def _resolve_idempotent_meeting(
+        cls, query_db: AsyncSession, meeting_id: int, idempotency_key: str
+    ) -> dict[str, Any]:
+        """
+        幂等键命中时返回已绑定的真实会议；绑定会议已被删除时明确拒绝，避免同键再造重复会议。
+
+        :param query_db: 异步数据库会话
+        :param meeting_id: 幂等键首次绑定的真实会议ID
+        :param idempotency_key: 客户端幂等键
+        :return: 已绑定会议的 camelCase 字典
+        :raises ServiceException: 绑定会议不存在或已被删除
+        """
+        meeting = await MeetingDao.get_meeting_by_id(query_db, meeting_id)
+        if meeting is None:
+            raise ServiceException(
+                message=f'IDEMPOTENCY_KEY_BOUND_TO_DELETED_MEETING：幂等键 {idempotency_key} 绑定的会议 {meeting_id} 已被删除'
+            )
+        return cls._serialize_model(meeting)
+
+    @classmethod
+    async def get_meeting_by_idempotency_key_services(
+        cls, query_db: AsyncSession, *, idempotency_key: str, operator_name: str
+    ) -> dict[str, Any] | None:
+        """
+        按账号与幂等键查询已绑定的真实会议（供建会响应丢失后确认映射，不新建会议）。
+
+        :param query_db: 异步数据库会话
+        :param idempotency_key: 客户端幂等键
+        :param operator_name: 当前账号（幂等键按账号隔离）
+        :return: 命中时返回会议 camelCase 字典，未命中返回 None
+        """
+        key = (idempotency_key or '').strip()[:128]
+        if not key:
+            return None
+        existing = await MeetingDao.get_meeting_idempotency_dao(query_db, (operator_name or '').strip()[:64], key)
+        if existing is None:
+            return None
+        meeting = await MeetingDao.get_meeting_by_id(query_db, existing.meeting_id)
+        if meeting is None:
+            return None
+        return cls._serialize_model(meeting)
 
     @classmethod
     async def edit_meeting_services(cls, query_db: AsyncSession, meeting_model: MeetingModel) -> CrudResponseModel:

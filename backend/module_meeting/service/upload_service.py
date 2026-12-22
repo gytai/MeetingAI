@@ -9,9 +9,12 @@ initUpload / uploadChunk / queryChunks / completeUpload / abortUpload。
 - 分片哈希（X-Chunk-SHA256）先校验后落盘；相同摘要重试幂等成功，摘要不同的重试覆盖旧片；
 - initUpload 幂等：X-Idempotency-Key（同账号）或 meetingId+localRecordingId+fileSha256 命中活跃会话即复用；
 - 单文件 500MB 上限与整文件上传共用 recording_service 的同一常量，超限返回 HTTP 413；
-- complete 按序合并分片为单文件（与整文件上传同口径写入 mt_meeting_recording，transcribe_status=pending，
-  后续走现有 reprocess 转写路径），会话本身即唯一转写触发记录（upload_id 主键 + transcription_job_id），
-  重复 complete 返回同一 transcriptionJobId，不重复触发转写；
+- complete 按序合并分片为单文件（与整文件上传同口径写入 mt_meeting_recording，transcribe_status=pending），
+  会话本身即唯一转写触发记录（upload_id 主键 + transcription_job_id），重复 complete 返回同一
+  transcriptionJobId，不重复触发转写；
+- complete 先用条件 UPDATE 原子抢占（uploading -> completing），并发 complete 只有一方进入合并，
+  另一方返回 UPLOAD_IN_PROGRESS 或已完成结果；合并失败时把会话放回 uploading，客户端可 query 后重试；
+- 合并成功后按现有 reprocess 口径真正触发一次后台转写（同一会议已有转写任务时不重复触发）；
 - abort 清理未合并分片；已完成会话 abort 返回 UPLOAD_ALREADY_COMPLETED；重复 abort 幂等成功。
 """
 
@@ -25,7 +28,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
-from sqlalchemy import delete, select
+from sqlalchemy import and_, delete, or_, select, update
 
 from exceptions.exception import ServiceException
 from module_ai.offline_transcriber import (
@@ -39,6 +42,7 @@ from module_ai.offline_transcriber import (
 from module_meeting.dao.meeting_dao import MeetingDao
 from module_meeting.entity.do.meeting_do import MtUploadChunk, MtUploadSession
 from module_meeting.service.recording_service import _MAX_AUDIO_FILE_BYTES  # 与整文件上传共用同一 500MB 常量
+from utils.log_util import logger
 from utils.time_util import TimezoneUtil
 
 if TYPE_CHECKING:
@@ -52,6 +56,7 @@ if TYPE_CHECKING:
 
 UPLOAD_CHUNK_SIZE = 4 * 1024 * 1024  # 协议固定 4MB 分片，最后一片可以更小
 UPLOAD_SESSION_TTL = timedelta(days=7)  # 会话过期时间（协议示例 7 天）
+COMPLETING_CLAIM_TTL = timedelta(minutes=30)  # completing 抢占超过该时长视为崩溃残留，允许重新抢占
 _HTTP_413 = 413
 
 
@@ -114,7 +119,89 @@ class ChunkedUploadService:
             raise ServiceException(message='UPLOAD_ALREADY_COMPLETED：上传会话已完成，不能继续上传分片')
         if session.status == 'aborted':
             raise ServiceException(message='上传会话已中止，请新建会话后重新上传')
+        if session.status == 'completing':
+            raise ServiceException(message='UPLOAD_IN_PROGRESS：上传会话正在合并，暂不能上传分片')
         return session
+
+    @classmethod
+    async def _claim_completing(cls, query_db: AsyncSession, upload_id: str, operator_name: str) -> bool:
+        """
+        原子抢占合并权：只有把会话从 uploading 改成 completing 的那一次请求才允许合并。
+
+        并发 complete 时数据库行锁保证只有一方 rowcount==1，另一方返回 False；
+        抢占后崩溃留下的 completing 会在超过阈值后允许重新抢占，分片仍留在磁盘可重新合并。
+
+        :param query_db: 异步数据库会话
+        :param upload_id: 上传会话ID
+        :param operator_name: 操作账号
+        :return: 是否抢占成功
+        """
+        now = TimezoneUtil.utc_now()
+        stale_before = now - COMPLETING_CLAIM_TTL
+        result = await query_db.execute(
+            update(MtUploadSession)
+            .where(
+                MtUploadSession.upload_id == upload_id,
+                MtUploadSession.create_by == (operator_name or '')[:64],
+                or_(
+                    MtUploadSession.status == 'uploading',
+                    and_(MtUploadSession.status == 'completing', MtUploadSession.update_time < stale_before),
+                ),
+            )
+            .values(status='completing', update_by=(operator_name or '')[:64], update_time=now)
+        )
+        await query_db.commit()
+        return bool(result.rowcount)
+
+    @classmethod
+    async def _release_completing(cls, query_db: AsyncSession, upload_id: str, operator_name: str) -> None:
+        """合并失败时把会话放回 uploading，客户端可 queryChunks 后重试，不删除分片。"""
+        await query_db.execute(
+            update(MtUploadSession)
+            .where(
+                MtUploadSession.upload_id == upload_id,
+                MtUploadSession.create_by == (operator_name or '')[:64],
+                MtUploadSession.status == 'completing',
+            )
+            .values(status='uploading', update_by=(operator_name or '')[:64], update_time=TimezoneUtil.utc_now())
+        )
+        await query_db.commit()
+
+    @staticmethod
+    async def _trigger_transcription_once(
+        query_db: AsyncSession, meeting_id: int, recording_id: int, operator_name: str
+    ) -> tuple[bool, str]:
+        """
+        合并成功后按现有 reprocess 口径触发一次后台转写；失败不影响 complete 成功。
+
+        :param query_db: 异步数据库会话
+        :param meeting_id: 会议ID
+        :param recording_id: 本次合并生成的录音段ID
+        :param operator_name: 操作账号
+        :return: (是否真正触发, 未触发原因)
+        """
+        from module_meeting.entity.vo.meeting_vo import ReprocessRecordingsRequestModel  # noqa: PLC0415
+        from module_meeting.service.recording_service import RecordingService  # noqa: PLC0415
+
+        if RecordingService.is_reprocessing(meeting_id):
+            return False, '该会议已有转写任务在运行，本次录音保持 pending，可稍后调用重新转写接口'
+        try:
+            await RecordingService.reprocess_recordings_services(
+                query_db,
+                meeting_id,
+                ReprocessRecordingsRequestModel(
+                    recording_ids=[recording_id],
+                    regenerate_minutes=True,
+                    background=True,
+                ),
+                operator_name=operator_name,
+            )
+        except Exception as exc:  # 转写触发失败不能回滚已完成的合并
+            # ServiceException 的消息在 message 属性上，str() 可能为空
+            reason = str(getattr(exc, 'message', None) or exc)[:200]
+            logger.warning(f'分片上传完成但触发转写失败: meetingId={meeting_id}, recordingId={recording_id}: {reason}')
+            return False, reason
+        return True, ''
 
     @classmethod
     async def _list_chunk_rows(cls, query_db: AsyncSession, upload_id: str) -> list[MtUploadChunk]:
@@ -316,7 +403,7 @@ class ChunkedUploadService:
     # ========================== 5.4 completeUpload ==========================
 
     @classmethod
-    async def complete_upload_services(  # noqa: PLR0912, PLR0915 - 校验/合并/触发顺序固定，拆分反而难读
+    async def complete_upload_services(
         cls,
         query_db: AsyncSession,
         upload_id: str,
@@ -324,7 +411,7 @@ class ChunkedUploadService:
         *,
         operator_name: str,
     ) -> dict[str, Any]:
-        """校验全部分片后按序合并为单文件，写入录音段并建立唯一转写触发记录；重复 complete 幂等返回。"""
+        """校验全部分片后按序合并为单文件，写入录音段并只触发一次转写；重复 complete 幂等返回。"""
         session = await cls._get_owned_session(query_db, upload_id, operator_name)
 
         if session.status == 'completed':
@@ -339,6 +426,41 @@ class ChunkedUploadService:
         if session.status == 'aborted':
             raise ServiceException(message='上传会话已中止，不能完成，请新建会话后重新上传')
 
+        # 原子抢占合并权：并发 complete 只有一方进入合并，另一方读到 completed 结果或 UPLOAD_IN_PROGRESS
+        if not await cls._claim_completing(query_db, upload_id, operator_name):
+            await query_db.refresh(session)
+            if session.status == 'completed':
+                return {
+                    'uploadId': upload_id,
+                    'status': 'completed',
+                    'transcriptionJobId': session.transcription_job_id,
+                    'transcriptionTriggered': False,
+                    'recordingId': session.recording_id,
+                }
+            raise ServiceException(message='UPLOAD_IN_PROGRESS：另一个 complete 正在合并该会话，请稍后重试')
+        await query_db.refresh(session)
+
+        try:
+            return await cls._merge_and_complete(query_db, session, payload, operator_name=operator_name)
+        except Exception:
+            # 合并失败：回滚本次写入并把会话放回 uploading，客户端可 queryChunks 后重试，不删分片
+            await query_db.rollback()
+            await query_db.refresh(session)
+            if session.status != 'completed':
+                await cls._release_completing(query_db, upload_id, operator_name)
+            raise
+
+    @classmethod
+    async def _merge_and_complete(  # noqa: PLR0912, PLR0915 - 校验/合并/触发顺序固定，拆分反而难读
+        cls,
+        query_db: AsyncSession,
+        session: MtUploadSession,
+        payload: CompleteUploadRequestModel,
+        *,
+        operator_name: str,
+    ) -> dict[str, Any]:
+        """已抢占合并权的会话：校验、合并、落录音段、标记完成并触发一次转写。"""
+        upload_id = session.upload_id
         if payload.meeting_id != session.meeting_id:
             raise ServiceException(message='会议ID与上传会话归属不一致')
         if payload.total_chunks != session.total_chunks:
@@ -437,11 +559,17 @@ class ChunkedUploadService:
             except OSError:
                 pass
 
+        # 只有抢占到合并权的那一次请求走到这里，因此转写只会被触发一次
+        triggered, reason = await cls._trigger_transcription_once(
+            query_db, session.meeting_id, rec.recording_id, operator_name
+        )
+
         return {
             'uploadId': upload_id,
             'status': 'completed',
             'transcriptionJobId': session.transcription_job_id,
-            'transcriptionTriggered': True,
+            'transcriptionTriggered': triggered,
+            'transcriptionMessage': reason,
             'recordingId': rec.recording_id,
             'fileSha256': final_sha,
         }
@@ -464,6 +592,9 @@ class ChunkedUploadService:
             raise ServiceException(message='UPLOAD_ALREADY_COMPLETED：上传会话已完成，不能中止')
         if session.status == 'aborted':
             return {'uploadId': upload_id, 'status': 'aborted', 'reason': payload.reason}
+        if session.status == 'completing':
+            # 合并进行中不能删分片，否则会破坏正在合并的文件
+            raise ServiceException(message='UPLOAD_IN_PROGRESS：上传会话正在合并，暂不能中止')
 
         rows = await cls._list_chunk_rows(query_db, upload_id)
         await query_db.execute(delete(MtUploadChunk).where(MtUploadChunk.upload_id == upload_id))

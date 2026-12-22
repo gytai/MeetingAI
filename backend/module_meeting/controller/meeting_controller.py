@@ -1,6 +1,6 @@
 from typing import Annotated, Any
 
-from fastapi import Body, Path, Query, Request, Response
+from fastapi import Body, Header, Path, Query, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from common.annotation.log_annotation import Log
@@ -51,6 +51,26 @@ async def get_meeting_list(
     return ResponseUtil.success(model_content=result)
 
 
+@meeting_controller.get(
+    '/idempotency',
+    summary='按幂等键查询已建会议',
+    description='建会响应丢失后按 X-Idempotency-Key 反查已绑定的真实会议；未命中返回 data 为 null，不会新建会议',
+    response_model=DataResponseModel[MeetingModel | None],
+    dependencies=[UserInterfaceAuthDependency('meeting:meeting:query')],
+)
+async def get_meeting_by_idempotency_key(
+    request: Request,
+    query_db: Annotated[AsyncSession, DBSessionDependency()],
+    current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
+    key: Annotated[str, Query(description='客户端幂等键（约定传 localMeetingId）')],
+) -> Response:
+    found = await MeetingService.get_meeting_by_idempotency_key_services(
+        query_db, idempotency_key=key, operator_name=current_user.user.user_name
+    )
+    logger.info(f'按幂等键查询会议: key={key}, hit={found is not None}')
+    return ResponseUtil.success(data=found)
+
+
 @meeting_controller.patch(
     '/insight/{insight_id}/feedback',
     summary='标记观点采纳/忽略反馈',
@@ -73,7 +93,7 @@ async def update_insight_feedback(
 @meeting_controller.post(
     '',
     summary='创建新会议',
-    description='创建一场新的智能会议并配置唤醒词、预设规则、插话策略与关联飞书群',
+    description='创建一场新的智能会议并配置唤醒词、预设规则、插话策略与关联飞书群；带 X-Idempotency-Key 时按账号幂等，同键重试返回同一真实 meetingId',
     response_model=DataResponseModel[MeetingModel],
     dependencies=[UserInterfaceAuthDependency('meeting:meeting:add')],
 )
@@ -83,6 +103,7 @@ async def add_meeting(
     add_meeting_model: MeetingModel,
     query_db: Annotated[AsyncSession, DBSessionDependency()],
     current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
+    idempotency_key: Annotated[str | None, Header(alias='X-Idempotency-Key')] = None,
 ) -> Response:
     add_meeting_model.create_by = current_user.user.user_name
     add_meeting_model.update_by = current_user.user.user_name
@@ -93,7 +114,9 @@ async def add_meeting(
     if add_meeting_model.dept_id is None:
         add_meeting_model.dept_id = current_user.user.dept_id
 
-    created = await MeetingService.add_meeting_services(query_db, add_meeting_model)
+    created = await MeetingService.add_meeting_services(
+        query_db, add_meeting_model, idempotency_key=idempotency_key
+    )
     logger.info(f'新增会议成功: meetingId={created.get("meetingId")}')
     return ResponseUtil.success(msg='新增成功', data=created)
 

@@ -30,6 +30,7 @@ from config.database import Base
 from config.env import UploadConfig
 from module_meeting.entity.do.meeting_do import (
     MtMeeting,
+    MtMeetingIdempotency,
     MtMeetingRecording,
     MtUploadChunk,
     MtUploadSession,
@@ -37,6 +38,7 @@ from module_meeting.entity.do.meeting_do import (
 
 _TABLES = [
     MtMeeting.__table__,
+    MtMeetingIdempotency.__table__,
     MtMeetingRecording.__table__,
     MtUploadSession.__table__,
     MtUploadChunk.__table__,

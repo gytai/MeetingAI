@@ -673,6 +673,40 @@ class MtUploadSession(Base):
     )
 
 
+class MtMeetingIdempotency(Base):
+    """建会幂等键映射表（v0.2 桌面客户端离线建会：localMeetingId -> serverMeetingId）。"""
+
+    __tablename__ = 'mt_meeting_idempotency'
+    __table_args__ = (
+        UniqueConstraint('create_by', 'idempotency_key', name='uk_mt_meeting_idem'),
+        Index('idx_mt_meeting_idem_meeting', 'meeting_id'),
+        {'comment': '建会幂等键映射表（按账号隔离，同键重试返回同一真实 meetingId）'},
+    )
+
+    id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, 'sqlite'),
+        primary_key=True,
+        nullable=False,
+        autoincrement=True,
+        comment='映射ID',
+    )
+    idempotency_key: Mapped[str] = mapped_column(
+        String(128), nullable=False, comment='客户端 X-Idempotency-Key（约定传 localMeetingId）'
+    )
+    meeting_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey('mt_meeting.meeting_id', ondelete='CASCADE'),
+        nullable=False,
+        comment='首次建会成功返回的真实会议ID',
+    )
+    create_by: Mapped[str] = mapped_column(
+        String(64), nullable=False, server_default="''", default='', comment='创建者（账号隔离维度）'
+    )
+    create_time: Mapped[datetime | None] = mapped_column(
+        DbUtcDateTime(), nullable=True, default=TimezoneUtil.utc_now, comment='创建时间（UTC）'
+    )
+
+
 class MtUploadChunk(Base):
     """分片上传分片表（每片一条记录，分片字节落盘存储）。"""
 

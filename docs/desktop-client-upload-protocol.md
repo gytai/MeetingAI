@@ -17,16 +17,17 @@
 | 能力 | 当前后端注册路径 | 当前状态 | 原型中的说明 |
 | --- | --- | --- | --- |
 | 登录 | `POST /login` | 已实现 | 前端发送表单，读取顶层 `token` |
-| 建会 | `POST /meeting` | 已实现 | `meeting_controller.add_meeting` 返回真实 `meetingId` |
+| 建会 | `POST /meeting` | 已实现 | `meeting_controller.add_meeting` 返回真实 `meetingId`；支持 `X-Idempotency-Key` 幂等 |
+| 按幂等键反查会议 | `GET /meeting/idempotency?key=` | 已实现 | 建会响应丢失后确认映射，未命中不新建会议 |
 | 整文件导入并自动建会 | `POST /meeting/recordings/import` | 已实现 | multipart `files`，会创建会议并写入录音 |
 | 向已有会议追加整文件 | `POST /meeting/{meetingId}/recordings/upload` | 已实现 | multipart `files`，每个文件单独校验并追加 |
-| `initUpload`、`uploadChunk`、`queryChunks`、`completeUpload`、`abortUpload` | 下表中的拟注册路径 | **待开发，当前没有后端路由** | 文档中的响应和错误是协议草案，不能声称已联通 |
+| `initUpload`、`uploadChunk`、`queryChunks`、`completeUpload`、`abortUpload` | 下表中的路径 | **已实现**（M1，迁移 0002） | `upload_controller`，`order_num=21` 早于 recording/meeting 控制器 |
 
-当前整文件服务层在 `backend/module_meeting/service/recording_service.py` 中按文件名后缀校验音频，并以 `500 * 1024 * 1024` 字节限制单个文件。现有代码没有分片会话、断点查询、分片哈希、整文件完成回执或同一会议累计上限。
+整文件服务层在 `backend/module_meeting/service/recording_service.py` 中按文件名后缀校验音频，并以 `500 * 1024 * 1024` 字节限制单个文件；分片上传复用同一常量。分片会话、已收分片查询、分片哈希校验、合并完成回执见 `backend/module_meeting/service/upload_service.py`；同一会议累计上限仍未启用。
 
-### 1.3 五个待开发接口的逐项路径表
+### 1.3 五个分片接口的逐项路径表
 
-下表的“后端注册路径”是待实现的目标路径。它们统一挂在 `/meeting` 下，删除旧草案中的错误版本前缀。客户端最终路径是 `VITE_APP_BASE_API + 相对 url`，开发环境示例均以 `/dev-api` 开头。
+下表路径已在后端注册。它们统一挂在 `/meeting` 下。客户端最终路径是 `VITE_APP_BASE_API + 相对 url`，开发环境示例均以 `/dev-api` 开头。
 
 | 接口 | HTTP 方法 | 后端注册路径（拟） | 客户端相对 `url` | 开发环境客户端最终路径示例 |
 | --- | --- | --- | --- | --- |
@@ -320,14 +321,14 @@ X-Request-Id: <uuid>
 ### 6.2 联网恢复的顺序
 
 1. 启动或网络恢复时先检查本地路径、文件大小和 SHA-256。文件不存在或被改动时暂停该条并保护其余录音。
-2. 先用**同一个幂等键**建会。建议客户端发送 `X-Idempotency-Key: localMeetingId`，服务端把该键与当前账号绑定，并让同一键的重试返回同一真实 `meetingId`。当前 `POST /meeting` 尚未实现这个幂等约定，属于待补能力。
-3. 如果建会响应丢失，客户端不得换新键再次 POST。使用同一个键重试，或在服务端补齐按幂等键查询后再确认。重启后继续使用同一键。这样才能避免响应丢失造成重复会议。
+2. 先用**同一个幂等键**建会。客户端发送 `X-Idempotency-Key: localMeetingId`，服务端把该键与当前账号绑定，并让同一键的重试返回同一真实 `meetingId`。**已实现**：`POST /meeting` 读取该请求头，映射存 `mt_meeting_idempotency`（`create_by + idempotency_key` 唯一），映射与建会在同一事务写入；并发同键由唯一约束拦截后回滚并改查已提交的那一条。
+3. 如果建会响应丢失，客户端不得换新键再次 POST。使用同一个键重试，或调用 `GET /meeting/idempotency?key=<localMeetingId>` 反查（**已实现**，未命中返回 `data` 为 `null`，不会新建会议）。重启后继续使用同一键。幂等键绑定的会议若已被删除，服务端返回 `IDEMPOTENCY_KEY_BOUND_TO_DELETED_MEETING`，客户端不得复用该键重试。
 4. 建会成功后，客户端以原子事务持久化 `localMeetingId -> serverMeetingId` 映射，再处理这场会议的录音。建会明确失败时保留录音和本地会议，按退避重试，不删除数据。
 5. 每段录音使用真实 `serverMeetingId` 调用 `initUpload`。保存返回的 `uploadId` 和 `chunkSize`，再调用 `queryChunks`，只上传 `receivedChunks` 中没有或摘要不一致的片段，最后调用 `completeUpload`。
 6. `initUpload` 也使用 `localRecordingId + fileSha256` 做幂等键。响应丢失时用同样身份重试并复用服务器会话。重启后从本地映射恢复，不重新生成文件或 `uploadId`。
 7. 服务器返回 completed 但客户端响应丢失时，下一次先 query 或 complete 同一 `uploadId`，读取同一个 `transcriptionJobId`。服务器返回 expired 时保留原文件并新建会话，不能复用旧 `uploadId`。
 
-真正的建会幂等键、上传会话表、按文件身份复用 `uploadId` 和转写触发唯一约束目前都尚未实现，服务端需要单独评审和开发。原型可以演示 `waiting_meeting`、`meeting_create_retry`、`mapping_saved`、`querying_chunks`、`uploading`、`completed`、`auth_paused`、`protected_after_failure` 等状态。
+上传会话表、按文件身份复用 `uploadId` 和转写触发唯一约束已实现（迁移 0002/0003）。`completeUpload` 已实现合并权原子抢占（`uploading -> completing`），并发 complete 只有一方合并，另一方读到已完成结果或 `UPLOAD_IN_PROGRESS`；合并失败把会话放回 `uploading` 并保留分片，客户端可 query 后重试。合并成功后按现有 reprocess 口径真正触发一次转写，触发失败不回滚合并，录音保持 `pending`，响应中 `transcriptionTriggered=false` 并带 `transcriptionMessage`。原型可以演示 `waiting_meeting`、`meeting_create_retry`、`mapping_saved`、`querying_chunks`、`uploading`、`completed`、`auth_paused`、`protected_after_failure` 等状态。
 
 ## 7. 状态、错误和配额提示
 
@@ -371,8 +372,8 @@ uploading
 ## 9. 当前待主人确认/待开发项
 
 1. 是否启用单会议累计配额，启用时的数值、计算范围和错误码。
-2. 服务端建会的 `X-Idempotency-Key` 存储、过期时间和按账号/服务器隔离规则。
-3. 五个分片接口的路由、数据库模型、临时文件清理任务、分片并发上限和转写唯一触发实现。
-4. `contentType` 与扩展名交叉校验、实际音频解码探测以及浏览器 `video/*` MIME 归一化的服务端落地。
+2. 服务端建会幂等键已按账号隔离存储（`mt_meeting_idempotency`），**过期时间仍未定义**：当前映射长期保留，绑定会议被删除后同键重试返回 `IDEMPOTENCY_KEY_BOUND_TO_DELETED_MEETING`。是否引入过期时间、跨服务器隔离是否只靠客户端本地维度，仍待确认。
+3. 五个分片接口的路由、数据库模型和转写唯一触发已实现；**临时文件清理任务与分片并发上限仍未实现**（过期会话与孤儿分片目前不自动清理）。
+4. `contentType` 与扩展名交叉校验已在 `initUpload` 落地；**实际音频解码探测与浏览器 `video/*` MIME 归一化仍由客户端负责**。
 5. 桌面端系统钥匙串/Windows 凭据存储的实现、退出登录时的清理范围和多服务器账号选择。
-6. 整文件接口继续作为协议落地前的兼容路径。它已实现单文件 500 MB 校验，但不提供上述五个分片接口的断点语义。
+6. 整文件接口继续作为兼容路径。它已实现单文件 500 MB 校验，但不提供上述五个分片接口的断点语义。

@@ -10,6 +10,7 @@ from module_meeting.entity.do.meeting_do import (
     MtActionItem,
     MtInsight,
     MtMeeting,
+    MtMeetingIdempotency,
     MtMeetingRecording,
     MtMinutes,
     MtQaLog,
@@ -325,6 +326,43 @@ class MeetingDao:
         db.add(db_meeting)
         await db.flush()
         return db_meeting
+
+    @classmethod
+    async def get_meeting_idempotency_dao(
+        cls, db: AsyncSession, create_by: str, idempotency_key: str
+    ) -> MtMeetingIdempotency | None:
+        """
+        按账号与幂等键查询建会幂等映射。
+
+        :param db: 异步数据库会话
+        :param create_by: 创建者账号（幂等键按账号隔离）
+        :param idempotency_key: 客户端 X-Idempotency-Key
+        :return: 幂等映射实体或 None
+        """
+        result = await db.execute(
+            select(MtMeetingIdempotency).where(
+                MtMeetingIdempotency.create_by == create_by,
+                MtMeetingIdempotency.idempotency_key == idempotency_key,
+            )
+        )
+        return result.scalars().first()
+
+    @classmethod
+    async def add_meeting_idempotency_dao(
+        cls, db: AsyncSession, idempotency_data: dict[str, Any]
+    ) -> MtMeetingIdempotency:
+        """
+        新增建会幂等映射（同账号同键唯一，冲突时由唯一约束拦截）。
+
+        :param db: 异步数据库会话
+        :param idempotency_data: 幂等映射字段字典
+        :return: 新增的幂等映射实体
+        """
+        payload = {k: v for k, v in idempotency_data.items() if k not in {'id', 'create_time'}}
+        row = MtMeetingIdempotency(**payload)
+        db.add(row)
+        await db.flush()
+        return row
 
     @classmethod
     async def edit_meeting_dao(cls, db: AsyncSession, meeting_id: int, update_data: dict[str, Any]) -> None:
