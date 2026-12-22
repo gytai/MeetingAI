@@ -232,6 +232,8 @@ mysql -u root -p ruoyi-fastapi < backend/sql/meeting_ai_init.sql
 
 升级到 v0.2 后端时**必须实际应用 0002–0006 全部 Alembic 迁移**：`config/lifecycle.py` 的 `create_all` 既不会给已存在的表补唯一约束，也不会回填数据，仅靠启动服务不会生效。
 
+**真机验证（V1–V17）暂缓**（主人决定）：Windows NSIS 构建、安装放行与权限引导、实录上传、WASAPI、mac dmg 安装等真机项保持未验证记录，清单见 `docs/desktop-client-manual-verification.md`。
+
 ```bash
 cd backend
 alembic upgrade head   # 必须应用到 0006_v02_planned_start_and_wecom_push
