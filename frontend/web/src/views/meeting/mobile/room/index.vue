@@ -123,17 +123,17 @@
             开始面聊后，实时转写字幕会出现在这里
           </div>
           <div
-            v-for="item in transcripts"
-            :key="item.transcriptId ?? `${item.seqNo}-${item.startMs}`"
+            v-for="para in displayParagraphs"
+            :key="para.key"
             class="transcript-line"
           >
             <span
               class="speaker-badge"
-              :class="{ 'is-real': isRealSpeakerLabel(item.speakerLabel) }"
+              :class="{ 'is-real': isRealSpeakerLabel(para.speakerLabel) }"
             >
-              {{ item.speakerLabel }}
+              {{ para.speakerLabel }}
             </span>
-            <span class="transcript-text">{{ item.content }}</span>
+            <span class="transcript-text">{{ para.content }}</span>
           </div>
           <div
             v-if="interimText"
@@ -187,6 +187,7 @@ import {
   type WsTranscriptUpdatePayload,
 } from '@/api/meeting'
 import { isRealSpeakerLabel } from '@/utils/wecomMobile'
+import { mergeTranscriptParagraphs } from '@/utils/transcriptParagraphs'
 import useUserStore from '@/store/modules/user'
 
 interface WakeLockSentinelLike {
@@ -217,6 +218,8 @@ const ending = ref(false)
 const elapsedSeconds = ref(0)
 const wakeLockLabel = ref<'idle' | 'active' | 'unsupported'>('idle')
 const transcriptScrollRef = ref<HTMLElement | null>(null)
+
+const displayParagraphs = computed(() => mergeTranscriptParagraphs(transcripts.value))
 
 const wsStatusLabel = computed(() => {
   if (wsStatus.value === 'connected') return '实时通道已连接'

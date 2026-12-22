@@ -290,15 +290,6 @@
         </template>
       </el-table-column>
       <el-table-column
-        label="关联飞书群"
-        min-width="150"
-        show-overflow-tooltip
-      >
-        <template #default="{ row }">
-          <span>{{ row.feishuChatName || row.feishuChatId || '-' }}</span>
-        </template>
-      </el-table-column>
-      <el-table-column
         label="创建时间"
         prop="createTime"
         width="165"
@@ -310,7 +301,7 @@
       </el-table-column>
       <el-table-column
         label="操作"
-        width="410"
+        width="425"
         align="center"
         fixed="right"
         class-name="meeting-action-col"
@@ -371,7 +362,7 @@
               size="small"
               @click="openTranscripts(row as MeetingItem)"
             >
-              对话原文
+              原文和纪要
             </el-button>
             <el-button
               v-hasPermi="['meeting:meeting:edit']"
@@ -573,27 +564,6 @@
         </el-row>
 
         <el-form-item
-          label="关联飞书群"
-          prop="feishuChatId"
-        >
-          <el-select
-            v-model="form.feishuChatId"
-            placeholder="选择散会后推送纪要卡片的飞书群"
-            clearable
-            filterable
-            allow-create
-            style="width: 100%"
-            @change="handleChatChange"
-          >
-            <el-option
-              v-for="chat in feishuChats"
-              :key="chat.chatId"
-              :label="`${chat.name} (${chat.chatId})`"
-              :value="chat.chatId"
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item
           label="会议系列"
           prop="seriesKey"
         >
@@ -638,12 +608,9 @@ import {
   delMeeting,
   generateMeetingMinutes,
   getMeeting,
-  listFeishuChats,
   listMeetings,
   reprocessMeetingRecordings,
-  unwrapListResponse,
   updateMeeting,
-  type FeishuChatItem,
   type InterjectMode,
   type MeetingForm,
   type MeetingItem,
@@ -670,7 +637,6 @@ const total = ref(0)
 const meetingList = ref<MeetingItem[]>([])
 const selectedIds = ref<number[]>([])
 const multiple = ref(true)
-const feishuChats = ref<FeishuChatItem[]>([])
 
 const queryParams = reactive<MeetingQuery & { pageNum: number; pageSize: number }>({
   pageNum: 1,
@@ -810,15 +776,6 @@ async function getList() {
   }
 }
 
-async function loadFeishuChats() {
-  try {
-    const res = await listFeishuChats()
-    feishuChats.value = unwrapListResponse(res)
-  } catch {
-    feishuChats.value = []
-  }
-}
-
 function handleQuery() {
   queryParams.pageNum = 1
   getList()
@@ -838,10 +795,6 @@ function handleSelectionChange(selection: MeetingItem[]) {
 
 function resetFormState() {
   Object.assign(form, createDefaultForm())
-  if (feishuChats.value.length > 0) {
-    form.feishuChatId = feishuChats.value[0].chatId
-    form.feishuChatName = feishuChats.value[0].name
-  }
 }
 
 function fillExampleRules() {
@@ -850,11 +803,6 @@ function fillExampleRules() {
     '2. 最终公开上线日期定为 2026-05-15，上线前必须预留至少 5 天安全合规与压测验收。',
     '3. 硬件采购需经财务和法务双审批，未审批不得下单。',
   ].join('\n')
-}
-
-function handleChatChange(chatId: string) {
-  const found = feishuChats.value.find((c) => c.chatId === chatId)
-  form.feishuChatName = found ? found.name : chatId
 }
 
 function handleAdd() {
@@ -967,7 +915,6 @@ async function handleReprocessRow(row: MeetingItem) {
 
 onMounted(() => {
   getList()
-  loadFeishuChats()
 })
 </script>
 

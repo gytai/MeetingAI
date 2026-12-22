@@ -335,14 +335,14 @@
 
           <div class="t-lines">
             <div
-              v-for="item in grp.items"
-              :key="item.transcriptId ?? `${item.seqNo}-${item.startMs}`"
+              v-for="para in grp.paragraphs"
+              :key="para.key"
               class="t-line"
             >
-              <span class="t-line-time">{{ formatClockMs(item.startMs) }}</span>
+              <span class="t-line-time">{{ formatClockMs(para.startMs) }}</span>
               <span
                 class="t-line-text"
-                v-html="highlightText(item.content)"
+                v-html="highlightText(para.content)"
               />
             </div>
           </div>
@@ -357,6 +357,10 @@ import { computed, onBeforeUnmount, reactive, ref } from 'vue'
 import { ElMessageBox } from 'element-plus'
 import { saveAs } from 'file-saver'
 import modal from '@/plugins/modal'
+import {
+  buildSpeakerParagraphGroups,
+  type TranscriptSpeakerParagraphGroup,
+} from '@/utils/transcriptParagraphs'
 import {
   deleteMeetingRecording,
   exportMeetingTranscripts,
@@ -444,42 +448,25 @@ const speakerStats = computed(() => {
   return Array.from(counts.entries()).map(([name, count]) => ({ name, count }))
 })
 
-interface TranscriptGroup {
-  key: string
-  speakerLabel: string
-  startMs: number
-  sourceType?: string
-  items: TranscriptItem[]
-}
-
-const groupedTranscripts = computed<TranscriptGroup[]>(() => {
+const groupedTranscripts = computed<TranscriptSpeakerParagraphGroup[]>(() => {
   const kw = effectiveKeyword.value.toLowerCase()
-  const filtered = props.transcripts.filter((item) => {
-    const label = item.speakerLabel || '说话人 1'
-    if (activeSpeaker.value !== 'ALL' && label !== activeSpeaker.value) return false
-    if (kw && !item.content.toLowerCase().includes(kw) && !label.toLowerCase().includes(kw)) {
-      return false
-    }
-    return true
-  })
+  const speakerFiltered =
+    activeSpeaker.value === 'ALL'
+      ? props.transcripts
+      : props.transcripts.filter(
+          (item) => (item.speakerLabel || '说话人 1') === activeSpeaker.value
+        )
 
-  const groups: TranscriptGroup[] = []
-  for (const item of filtered) {
-    const label = item.speakerLabel || '说话人 1'
-    const last = groups[groups.length - 1]
-    if (last && last.speakerLabel === label) {
-      last.items.push(item)
-    } else {
-      groups.push({
-        key: `${item.transcriptId ?? item.seqNo}-${item.startMs}-${label}`,
-        speakerLabel: label,
-        startMs: item.startMs ?? 0,
-        sourceType: item.sourceType,
-        items: [item],
-      })
-    }
-  }
+  const groups = buildSpeakerParagraphGroups(speakerFiltered)
+  if (!kw) return groups
+
   return groups
+    .map((grp) => {
+      if (grp.speakerLabel.toLowerCase().includes(kw)) return grp
+      const matched = grp.paragraphs.filter((para) => para.content.toLowerCase().includes(kw))
+      return matched.length > 0 ? { ...grp, paragraphs: matched } : null
+    })
+    .filter((grp): grp is TranscriptSpeakerParagraphGroup => grp !== null)
 })
 
 function escapeHtml(text: string): string {
@@ -638,9 +625,14 @@ async function handleRenameSpeaker(oldName: string) {
 }
 
 function buildOriginalPlainText(): string {
-  return props.transcripts
-    .map((item) => `[${formatClockMs(item.startMs)}] ${item.speakerLabel || '说话人 1'}：${item.content}`)
-    .join('\n')
+  const groups = buildSpeakerParagraphGroups(props.transcripts)
+  const lines: string[] = []
+  for (const grp of groups) {
+    for (const para of grp.paragraphs) {
+      lines.push(`[${formatClockMs(para.startMs)}] ${grp.speakerLabel}：${para.content}`)
+    }
+  }
+  return lines.join('\n')
 }
 
 async function handleCopyOriginalText() {

@@ -26,6 +26,17 @@ from utils.log_util import logger
 # 支持 /api-ws/v1/realtime + fun-asr 实时流式转写的模型名
 _DEFAULT_REALTIME_ASR_MODEL = 'qwen-audio-3.0-realtime-plus'
 
+# 实时流式 ASR 的 Server VAD 参数：尽量等待说话人自然停顿时长，减少一句话被拆成多段
+_REALTIME_VAD_THRESHOLD = 0.20
+_REALTIME_VAD_PREFIX_PADDING_MS = 300
+_REALTIME_VAD_SILENCE_MS = 950
+
+# 离线/补录转写使用更宽松的 VAD 静音判定，并在结尾补足静音收尾
+_OFFLINE_VAD_THRESHOLD = 0.20
+_OFFLINE_VAD_PREFIX_PADDING_MS = 300
+_OFFLINE_VAD_SILENCE_MS = 1200
+_OFFLINE_SILENCE_TAIL_SEC = 1.5
+
 # Realtime 协议中常见的非致命竞态错误（如 response.cancel 晚于回复结束、收尾空缓冲 commit），
 # 这些事件不影响后续音频流转写，不应把语音服务标记为“不可达”。
 _BENIGN_REALTIME_ERROR_CODES = {
@@ -233,8 +244,9 @@ class AliyunParaformerASRProvider(BaseASRProvider):
                                     'input_audio_transcription': {'model': 'fun-asr'},
                                     'turn_detection': {
                                         'type': 'server_vad',
-                                        'threshold': 0.15,
-                                        'silence_duration_ms': 500,
+                                        'threshold': _REALTIME_VAD_THRESHOLD,
+                                        'prefix_padding_ms': _REALTIME_VAD_PREFIX_PADDING_MS,
+                                        'silence_duration_ms': _REALTIME_VAD_SILENCE_MS,
                                         'create_response': False,
                                     },
                                 },
@@ -526,8 +538,9 @@ class AliyunParaformerASRProvider(BaseASRProvider):
                                 'input_audio_transcription': {'model': 'fun-asr'},
                                 'turn_detection': {
                                     'type': 'server_vad',
-                                    'threshold': 0.15,
-                                    'silence_duration_ms': 500,
+                                    'threshold': _OFFLINE_VAD_THRESHOLD,
+                                    'prefix_padding_ms': _OFFLINE_VAD_PREFIX_PADDING_MS,
+                                    'silence_duration_ms': _OFFLINE_VAD_SILENCE_MS,
                                     'create_response': False,
                                 },
                             },
@@ -554,8 +567,8 @@ class AliyunParaformerASRProvider(BaseASRProvider):
                         if frame_interval_sec > 0:
                             await asyncio.sleep(frame_interval_sec)
 
-                    # 补 700ms 静音帮助 server_vad 收尾并触发尾句定稿
-                    silence_tail = b'\x00' * int(bytes_per_sec * 0.7)
+                    # 补足静音帮助 server_vad 收尾并触发尾句定稿
+                    silence_tail = b'\x00' * int(bytes_per_sec * _OFFLINE_SILENCE_TAIL_SEC)
                     await ws.send(
                         json.dumps(
                             {

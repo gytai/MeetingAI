@@ -27,6 +27,7 @@ from module_ai.prompts import detect_wake_word, is_followup_exit
 from module_ai.providers.base import AIConfigBundle, TranscriptChunk
 from module_ai.providers.factory import AIProviderFactory
 from module_ai.slow_brain import SlowBrain
+from module_ai.transcript_merger import join_transcript_text, should_merge_transcript
 from utils.log_util import logger
 from utils.time_util import TimezoneUtil
 
@@ -57,6 +58,7 @@ class MeetingSession:
     last_qa_id: int | None = None
     meeting_meta: dict[str, Any] = field(default_factory=dict)
     seq_no: int = 0
+    last_final_transcript: dict[str, Any] | None = None
     started_epoch_ms: int = field(default_factory=_now_ms)
     new_final_turns_since_slow: int = 0
     last_speech_ts_ms: int = 0
@@ -108,6 +110,7 @@ class MeetingSessionManager:
         session.state = 'LISTENING'
         session.started_epoch_ms = _now_ms()
         session.new_final_turns_since_slow = 0
+        session.last_final_transcript = None
         await self._load_meeting_meta(session)
 
         if redis is not None:
@@ -575,17 +578,84 @@ class MeetingSessionManager:
 
         resolved_speaker = session.speaker_aliases.get(chunk.speaker_label, chunk.speaker_label)
         chunk.speaker_label = resolved_speaker
+        wake_word = str(session.meeting_meta.get('wake_word') or '小美同学')
 
         transcript_id = 0
         seq_no = session.seq_no
+        broadcast_speaker = chunk.speaker_label
+        broadcast_content = chunk.content
+        broadcast_start_ms = chunk.start_ms
+        broadcast_end_ms = chunk.end_ms
+        merged_from_prev_content: str | None = None
+
         if chunk.is_final:
-            session.seq_no += 1
-            seq_no = session.seq_no
-            transcript_id = await self._persist_transcript(session.meeting_id, seq_no, chunk)
-            session.new_final_turns_since_slow += 1
-            if session.recording_writer is not None and chunk.source_type == 'realtime':
-                session.recording_live_turns += 1
-            await self._push_recent_turn_redis(session, seq_no, transcript_id, chunk)
+            prev = session.last_final_transcript
+            if (
+                chunk.source_type == 'realtime'
+                and prev is not None
+                and int(prev.get('transcript_id') or 0) > 0
+                and should_merge_transcript(
+                    str(prev.get('speaker_label') or ''),
+                    str(prev.get('content') or ''),
+                    int(prev.get('start_ms') or 0),
+                    int(prev.get('end_ms') or 0),
+                    str(prev.get('source_type') or ''),
+                    chunk.speaker_label,
+                    chunk.content,
+                    chunk.start_ms,
+                    chunk.end_ms,
+                    chunk.source_type,
+                    wake_word=wake_word,
+                    is_followup=(session.state == 'FOLLOWUP'),
+                )
+            ):
+                merged_from_prev_content = str(prev.get('content') or '')
+                merged_content = join_transcript_text(merged_from_prev_content, chunk.content)
+                merged_start_ms = int(prev.get('start_ms') or 0)
+                merged_end_ms = max(int(prev.get('end_ms') or 0), chunk.end_ms)
+                transcript_id = int(prev.get('transcript_id') or 0)
+                seq_no = int(prev.get('seq_no') or session.seq_no)
+                await self._update_merged_transcript(
+                    session.meeting_id,
+                    transcript_id,
+                    merged_content,
+                    merged_end_ms,
+                )
+                await self._update_recent_turn_redis(
+                    session,
+                    transcript_id,
+                    merged_content,
+                    merged_end_ms,
+                )
+                prev['content'] = merged_content
+                prev['end_ms'] = merged_end_ms
+                session.last_final_transcript = prev
+                broadcast_speaker = str(prev.get('speaker_label') or chunk.speaker_label)
+                broadcast_content = merged_content
+                broadcast_start_ms = merged_start_ms
+                broadcast_end_ms = merged_end_ms
+                if len(chunk.content.strip()) >= 6:
+                    session.new_final_turns_since_slow += 1
+            else:
+                session.seq_no += 1
+                seq_no = session.seq_no
+                transcript_id = await self._persist_transcript(session.meeting_id, seq_no, chunk)
+                session.new_final_turns_since_slow += 1
+                if session.recording_writer is not None and chunk.source_type == 'realtime':
+                    session.recording_live_turns += 1
+                await self._push_recent_turn_redis(session, seq_no, transcript_id, chunk)
+                if chunk.source_type == 'realtime':
+                    session.last_final_transcript = {
+                        'transcript_id': transcript_id,
+                        'seq_no': seq_no,
+                        'speaker_label': chunk.speaker_label,
+                        'content': chunk.content,
+                        'start_ms': chunk.start_ms,
+                        'end_ms': chunk.end_ms,
+                        'source_type': chunk.source_type,
+                    }
+                else:
+                    session.last_final_transcript = None
 
         await self._broadcast(
             session,
@@ -593,10 +663,10 @@ class MeetingSessionManager:
             {
                 'transcriptId': transcript_id,
                 'seqNo': seq_no,
-                'speakerLabel': chunk.speaker_label,
-                'content': chunk.content,
-                'startMs': chunk.start_ms,
-                'endMs': chunk.end_ms,
+                'speakerLabel': broadcast_speaker,
+                'content': broadcast_content,
+                'startMs': broadcast_start_ms,
+                'endMs': broadcast_end_ms,
                 'isFinal': chunk.is_final,
             },
         )
@@ -604,9 +674,10 @@ class MeetingSessionManager:
         if not chunk.is_final:
             return
 
-        # 唤醒词检测与追问免唤醒窗口判定
-        wake_word = str(session.meeting_meta.get('wake_word') or '小美同学')
+        # 唤醒词检测与追问免唤醒窗口判定（若唤醒词本身被切在前后两段，合并后也应正常唤醒）
         woke, extracted_question = detect_wake_word(chunk.content, wake_word)
+        if not woke and merged_from_prev_content is not None and not detect_wake_word(merged_from_prev_content, wake_word)[0]:
+            woke, extracted_question = detect_wake_word(broadcast_content, wake_word)
         if woke:
             await self._launch_fast_brain_query(
                 session,
@@ -1256,6 +1327,7 @@ class MeetingSessionManager:
         session.asr_task = None
         session.audio_queue = None
         session.active_turn = None
+        session.last_final_transcript = None
 
     # ------------------------------------------------------------------
     # WebSocket 发送与广播
@@ -1356,6 +1428,14 @@ class MeetingSessionManager:
                     session.speaker_aliases[raw_key] = new_speaker
             session.speaker_aliases[old_speaker] = new_speaker
 
+        last = session.last_final_transcript
+        if last is not None:
+            if transcript_id is not None:
+                if int(last.get('transcript_id') or 0) == transcript_id:
+                    last['speaker_label'] = new_speaker
+            elif last.get('speaker_label') == old_speaker:
+                last['speaker_label'] = new_speaker
+
         try:
             async with DataSourceRegistry.session(log_sql=False) as db:
                 if transcript_id is not None:
@@ -1426,6 +1506,64 @@ class MeetingSessionManager:
                 'transcriptId': transcript_id,
             },
         )
+
+    @staticmethod
+    async def _update_merged_transcript(
+        meeting_id: int,
+        transcript_id: int,
+        content: str,
+        end_ms: int,
+    ) -> None:
+        """实时碎句合并时原地更新已有逐字稿正文与结束时间。"""
+        try:
+            async with DataSourceRegistry.session(log_sql=False) as db:
+                stmt = text(
+                    'UPDATE mt_transcript SET content = :content, end_ms = :end_ms '
+                    'WHERE meeting_id = :meeting_id AND transcript_id = :transcript_id'
+                )
+                await db.execute(
+                    stmt,
+                    {
+                        'content': content,
+                        'end_ms': end_ms,
+                        'meeting_id': meeting_id,
+                        'transcript_id': transcript_id,
+                    },
+                )
+                await db.commit()
+        except Exception as exc:
+            logger.warning(f'更新合并后 mt_transcript 失败: {exc}')
+
+    @staticmethod
+    async def _update_recent_turn_redis(
+        session: MeetingSession,
+        transcript_id: int,
+        content: str,
+        end_ms: int,
+    ) -> None:
+        """同步更新 Redis recent_turns 中对应合并条目的正文与结束时间。"""
+        if session.redis is None or transcript_id <= 0:
+            return
+        key = f'meeting:{session.meeting_id}:recent_turns'
+        try:
+            raw_items = await session.redis.lrange(key, 0, -1)
+            if not raw_items:
+                return
+            for idx, raw in enumerate(raw_items):
+                text_raw = raw.decode('utf-8') if isinstance(raw, (bytes, bytearray)) else str(raw)
+                try:
+                    item = json.loads(text_raw)
+                except Exception:
+                    continue
+                if int(item.get('transcriptId') or 0) != transcript_id:
+                    continue
+                item['content'] = content
+                item['endMs'] = end_ms
+                await session.redis.lset(key, idx, json.dumps(item, ensure_ascii=False))
+                await session.redis.expire(key, _REDIS_STATE_TTL_SECONDS)
+                break
+        except Exception as exc:
+            logger.debug(f'更新 Redis recent_turns 合并条目失败: {exc}')
 
     @staticmethod
     async def _persist_transcript(meeting_id: int, seq_no: int, chunk: TranscriptChunk) -> int:

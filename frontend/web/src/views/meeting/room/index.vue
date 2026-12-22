@@ -348,12 +348,12 @@
               </div>
               <div class="group-lines">
                 <div
-                  v-for="item in group.items"
-                  :key="item.transcriptId ?? `${item.seqNo}-${item.startMs}`"
+                  v-for="para in group.paragraphs"
+                  :key="para.key"
                   class="transcript-line"
                 >
-                  <span class="ts-time">{{ formatMs(item.startMs) }}</span>
-                  <span class="ts-content">{{ item.content }}</span>
+                  <span class="ts-time">{{ formatMs(para.startMs) }}</span>
+                  <span class="ts-content">{{ para.content }}</span>
                 </div>
               </div>
             </div>
@@ -807,6 +807,10 @@ import {
   type WsTranscriptUpdatePayload,
   type WsTtsAudioPayload,
 } from '@/api/meeting'
+import {
+  buildSpeakerParagraphGroups,
+  type TranscriptSpeakerParagraphGroup,
+} from '@/utils/transcriptParagraphs'
 import ImportRecordingDialog from '../components/ImportRecordingDialog.vue'
 
 interface QaDisplayItem {
@@ -998,13 +1002,6 @@ function speakerInitial(name: string): string {
   return clean.slice(0, 1)
 }
 
-interface TranscriptSpeakerGroup {
-  key: string
-  speakerLabel: string
-  startMs: number
-  items: TranscriptItem[]
-}
-
 const speakerStats = computed(() => {
   const counts = new Map<string, number>()
   for (const item of transcripts.value) {
@@ -1014,7 +1011,7 @@ const speakerStats = computed(() => {
   return Array.from(counts.entries()).map(([name, count]) => ({ name, count }))
 })
 
-const groupedTranscripts = computed<TranscriptSpeakerGroup[]>(() => {
+const groupedTranscripts = computed<TranscriptSpeakerParagraphGroup[]>(() => {
   const filtered =
     activeSpeakerFilter.value === 'ALL'
       ? transcripts.value
@@ -1022,22 +1019,7 @@ const groupedTranscripts = computed<TranscriptSpeakerGroup[]>(() => {
           (item) => (item.speakerLabel || '说话人 1') === activeSpeakerFilter.value
         )
 
-  const groups: TranscriptSpeakerGroup[] = []
-  for (const item of filtered) {
-    const label = item.speakerLabel || '说话人 1'
-    const last = groups[groups.length - 1]
-    if (last && last.speakerLabel === label) {
-      last.items.push(item)
-    } else {
-      groups.push({
-        key: `${item.transcriptId ?? item.seqNo}-${item.startMs}-${label}`,
-        speakerLabel: label,
-        startMs: item.startMs ?? 0,
-        items: [item],
-      })
-    }
-  }
-  return groups
+  return buildSpeakerParagraphGroups(filtered)
 })
 
 const showInterimRow = computed(() => {

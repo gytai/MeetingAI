@@ -25,6 +25,7 @@ from module_ai.providers.aliyun.paraformer_asr import AliyunParaformerASRProvide
 from module_ai.providers.base import TranscriptChunk
 from module_ai.providers.factory import AIProviderFactory
 from module_ai.speaker_diarizer import RealtimeSpeakerDiarizer
+from module_ai.transcript_merger import merge_transcript_chunks
 from utils.log_util import logger
 
 ALLOWED_AUDIO_EXTENSIONS: frozenset[str] = frozenset(
@@ -269,4 +270,4 @@ class OfflineTranscriber:
                     source_type='offline',
                 )
             )
-        return shifted
+        return merge_transcript_chunks(shifted)

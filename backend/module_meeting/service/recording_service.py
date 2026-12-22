@@ -22,8 +22,10 @@ from module_ai.offline_transcriber import (
     probe_audio_duration_ms,
     resolve_recording_path,
 )
+from module_ai.providers.base import TranscriptChunk
 from module_ai.providers.factory import AIProviderFactory
 from module_ai.speaker_diarizer import RealtimeSpeakerDiarizer
+from module_ai.transcript_merger import merge_transcript_chunks
 from module_meeting.dao.meeting_dao import MeetingDao
 from module_meeting.entity.vo.meeting_vo import RenameTranscriptSpeakerRequestModel, ReprocessRecordingsRequestModel
 from module_meeting.service.meeting_access import assert_meeting_writable
@@ -546,17 +548,31 @@ class RecordingService:
         if not meeting:
             raise ServiceException(message='会议不存在或已被删除')
         transcripts = await MeetingDao.get_transcripts_by_meeting(query_db, meeting_id, is_final=True)
+        merged_transcripts = merge_transcript_chunks(
+            [
+                TranscriptChunk(
+                    speaker_label=str(item.speaker_label or ''),
+                    content=str(item.content or ''),
+                    start_ms=int(item.start_ms or 0),
+                    end_ms=int(item.end_ms or 0),
+                    is_final=True,
+                    source_type='export',
+                )
+                for item in transcripts
+            ],
+            wake_word=str(meeting.wake_word or ''),
+        )
 
         lines: list[str] = [
             f'会议主题：{meeting.title}',
-            f'对话原文条数：{len(transcripts)} 条',
+            f'对话原文条数：{len(merged_transcripts)} 条',
             '=' * 56,
             '',
         ]
-        if not transcripts:
+        if not merged_transcripts:
             lines.append('（暂无原始对话转写记录）')
         else:
-            for item in transcripts:
+            for item in merged_transcripts:
                 total_sec = max(0, int(item.start_ms or 0) // 1000)
                 hh, rem = divmod(total_sec, 3600)
                 mm, ss = divmod(rem, 60)
