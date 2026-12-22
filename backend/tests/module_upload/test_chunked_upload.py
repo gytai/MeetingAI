@@ -300,6 +300,85 @@ async def test_expired_session_rejected_everywhere(data_session: AsyncSession, u
 
 
 @pytest.mark.asyncio
+async def test_expired_session_can_be_rebuilt_and_old_upload_id_stays_410(
+    data_session: AsyncSession, upload_root: Path
+) -> None:
+    """过期后保留原件并新建 uploadId：同键重建、不带键、同 localRecordingId+fileSha256 三种方式都要成功。"""
+    meeting_id = await _make_meeting(data_session)
+    full = _fill(CHUNK)
+    sha = _sha(full)
+
+    # 方式一：同键重建
+    first = await ChunkedUploadService.init_upload_services(
+        data_session, meeting_id, _init_payload(CHUNK, sha=sha), operator_name='alice', idempotency_key='rebuild-key'
+    )
+    old_upload_id = first['uploadId']
+    session = await data_session.get(MtUploadSession, old_upload_id)
+    session.expires_at = TimezoneUtil.utc_now() - timedelta(days=1)
+    await data_session.commit()
+
+    rebuilt = await ChunkedUploadService.init_upload_services(
+        data_session, meeting_id, _init_payload(CHUNK, sha=sha), operator_name='alice', idempotency_key='rebuild-key'
+    )
+    assert rebuilt['uploadId'] != old_upload_id, '过期后必须拿到新的 uploadId'
+
+    # 旧 uploadId 仍然 410，不能复用
+    with pytest.raises(HTTPException) as old_exc:
+        await ChunkedUploadService.upload_chunk_services(
+            data_session, old_upload_id, 0, full, chunk_sha256=sha, operator_name='alice'
+        )
+    assert old_exc.value.status_code == 410  # noqa: PLR2004
+    old_session = await data_session.get(MtUploadSession, old_upload_id)
+    await data_session.refresh(old_session)
+    assert old_session.status == 'expired'
+    assert old_session.idempotency_key is None, '过期会话必须释放幂等键占用'
+
+    # 新会话可以完整走完上传
+    await ChunkedUploadService.upload_chunk_services(
+        data_session, rebuilt['uploadId'], 0, full, chunk_sha256=sha, operator_name='alice'
+    )
+    done = await ChunkedUploadService.complete_upload_services(
+        data_session,
+        rebuilt['uploadId'],
+        CompleteUploadRequestModel(meeting_id=meeting_id, file_sha256=sha, total_chunks=1, total_bytes=CHUNK),
+        operator_name='alice',
+    )
+    assert done['status'] == 'completed'
+
+    # 方式二：不带键，同文件身份重建
+    second = await ChunkedUploadService.init_upload_services(
+        data_session, meeting_id, _init_payload(CHUNK, sha=sha), operator_name='alice'
+    )
+    second_session = await data_session.get(MtUploadSession, second['uploadId'])
+    second_session.expires_at = TimezoneUtil.utc_now() - timedelta(days=1)
+    await data_session.commit()
+    rebuilt_no_key = await ChunkedUploadService.init_upload_services(
+        data_session, meeting_id, _init_payload(CHUNK, sha=sha), operator_name='alice'
+    )
+    assert rebuilt_no_key['uploadId'] != second['uploadId']
+
+    # 方式三：换新键但同 localRecordingId + fileSha256
+    third = await ChunkedUploadService.init_upload_services(
+        data_session,
+        meeting_id,
+        _init_payload(CHUNK, sha=sha, local_id='rec_local_777'),
+        operator_name='alice',
+        idempotency_key='third-key',
+    )
+    third_session = await data_session.get(MtUploadSession, third['uploadId'])
+    third_session.expires_at = TimezoneUtil.utc_now() - timedelta(days=1)
+    await data_session.commit()
+    rebuilt_new_key = await ChunkedUploadService.init_upload_services(
+        data_session,
+        meeting_id,
+        _init_payload(CHUNK, sha=sha, local_id='rec_local_777'),
+        operator_name='alice',
+        idempotency_key='fourth-key',
+    )
+    assert rebuilt_new_key['uploadId'] != third['uploadId']
+
+
+@pytest.mark.asyncio
 async def test_init_reuses_active_session_by_file_identity(data_session: AsyncSession, upload_root: Path) -> None:
     meeting_id = await _make_meeting(data_session)
     sha = _sha(b'full-file')

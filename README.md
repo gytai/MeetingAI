@@ -228,6 +228,36 @@ mysql -u root -p ruoyi-fastapi < backend/sql/meeting_ai_init.sql
 
 已有数据库升级 P0 结构时，在后端目录执行 `alembic upgrade head`，然后按 [推送通道配置说明](./docs/push_channels.md) 补齐推送配置与调度任务。首次全量初始化使用的 `backend/sql/meeting_ai_init.sql` 已包含 P0 相关表、配置和任务种子。
 
+#### v0.2 桌面客户端上传协议升级（必读）
+
+升级到 v0.2 后端时**必须实际应用 Alembic 迁移**，`config/lifecycle.py` 的 `create_all` 不会给已存在的表补唯一约束，也不会回填数据：
+
+```bash
+cd backend
+alembic upgrade head   # 至少应用到 0005_v02_meeting_owner_backfill
+alembic current        # 确认版本号为 0005_v02_meeting_owner_backfill
+```
+
+| 迁移 | 作用 | 未应用的后果 |
+| --- | --- | --- |
+| `0002_v02_upload` | 分片上传会话表与分片表 | 五个分片接口不可用 |
+| `0003_v02_meeting_idem` | 建会幂等键映射表 | 离线建会重试会产生重复会议 |
+| `0004_v02_upload_idem_unique` | `mt_upload_session` 幂等键唯一约束 | 并发同键 init 仍会产生重复 `uploadId` |
+| `0005_v02_meeting_owner_backfill` | 存量会议 `create_by` 回填 | 空 `create_by` 的存量会议对所有人（含原创建者）返回 `MEETING_ACCESS_DENIED` |
+
+`0005` 的回填规则：`create_by` 为空且 `update_by` 非空时用 `update_by` 回填；两者都为空时**不做猜测**，该会议保持不可写入，需运维手工指定归属：
+
+```sql
+-- 列出仍无法确认归属的会议
+SELECT meeting_id, title, create_by, update_by, host_user_id FROM mt_meeting
+WHERE (create_by IS NULL OR create_by = '') AND del_flag = '0';
+
+-- 手工指定归属（账号为 sys_user.user_name）
+UPDATE mt_meeting SET create_by = 'admin', update_by = 'admin' WHERE meeting_id = 12345;
+```
+
+也可直接给会议指定主持人（`host_user_id` 命中当前用户即可写）：`UPDATE mt_meeting SET host_user_id = 1 WHERE meeting_id = 12345;`
+
 ### 3. 启动后端服务
 
 ```bash

@@ -118,6 +118,18 @@ class ChunkedUploadService:
         return session
 
     @staticmethod
+    def _is_expired(session: MtUploadSession) -> bool:
+        """
+        判断会话是否已过期（含已被显式标记为 expired 的旧会话）。
+
+        :param session: 上传会话
+        :return: 是否过期
+        """
+        if session.status == 'expired':
+            return True
+        return session.expires_at is not None and session.expires_at <= TimezoneUtil.utc_now()
+
+    @staticmethod
     def _assert_not_expired(session: MtUploadSession) -> None:
         """
         会话过期后一律拒绝，客户端必须保留本地原件并新建 uploadId，不能复用旧会话。
@@ -125,11 +137,28 @@ class ChunkedUploadService:
         :param session: 上传会话
         :raises HTTPException: 会话已过期（410 UPLOAD_EXPIRED）
         """
-        if session.expires_at is not None and session.expires_at <= TimezoneUtil.utc_now():
+        if ChunkedUploadService._is_expired(session):
             raise HTTPException(
                 status_code=_HTTP_410,
                 detail='UPLOAD_EXPIRED：上传会话已过期，请保留本地原件并新建上传会话，不能复用旧 uploadId',
             )
+
+    @classmethod
+    async def _expire_session(cls, query_db: AsyncSession, session: MtUploadSession, operator_name: str) -> None:
+        """
+        把已过期的旧会话标记为 expired 并释放幂等键占用，允许同键或同文件身份重建新会话。
+
+        旧 uploadId 仍然保留（分片与元数据不删除），后续对其调用一律返回 410 UPLOAD_EXPIRED。
+
+        :param query_db: 异步数据库会话
+        :param session: 已过期的会话
+        :param operator_name: 操作账号
+        """
+        session.status = 'expired'
+        # 释放 (create_by, idempotency_key) 唯一约束占用，否则同键无法新建会话
+        session.idempotency_key = None
+        session.update_by = (operator_name or '')[:64]
+        await query_db.commit()
 
     @classmethod
     async def _get_uploading_session(
@@ -236,7 +265,7 @@ class ChunkedUploadService:
     # ========================== 5.1 initUpload ==========================
 
     @classmethod
-    async def init_upload_services(  # noqa: PLR0912 - 校验/幂等/冲突分支固定，拆分反而难读
+    async def init_upload_services(  # noqa: PLR0912, PLR0915 - 校验/幂等/冲突/过期重建分支固定，拆分反而难读
         cls,
         query_db: AsyncSession,
         meeting_id: int,
@@ -276,7 +305,8 @@ class ChunkedUploadService:
         file_sha256 = (payload.file_sha256 or '').strip().lower() or None
 
         # 幂等一：X-Idempotency-Key 与当前账号绑定；同键重试返回同一会话，
-        # 但跨会议或 payload 不一致必须显式冲突，不能静默返回旧会话
+        # 但跨会议或 payload 不一致必须显式冲突，不能静默返回旧会话；
+        # 命中已过期会话时先释放幂等键占用，再按本次请求新建会话（协议 §6.2/§7）
         key = (idempotency_key or '').strip() or None
         if key:
             existing = await query_db.execute(
@@ -287,14 +317,17 @@ class ChunkedUploadService:
             )
             hit = existing.scalars().first()
             if hit is not None:
-                return await cls._reuse_idempotent_session(
-                    query_db,
-                    hit,
-                    meeting_id=meeting_id,
-                    local_recording_id=payload.local_recording_id[:128],
-                    file_size=payload.file_size,
-                    file_sha256=file_sha256,
-                )
+                if cls._is_expired(hit):
+                    await cls._expire_session(query_db, hit, operator_name)
+                else:
+                    return await cls._reuse_idempotent_session(
+                        query_db,
+                        hit,
+                        meeting_id=meeting_id,
+                        local_recording_id=payload.local_recording_id[:128],
+                        file_size=payload.file_size,
+                        file_sha256=file_sha256,
+                    )
 
         # 幂等二：相同账号下 meetingId + localRecordingId + fileSha256 的活跃会话复用，避免重启产生重复 uploadId
         identity_query = select(MtUploadSession).where(
@@ -310,54 +343,63 @@ class ChunkedUploadService:
         existing = await query_db.execute(identity_query)
         hit = existing.scalars().first()
         if hit is not None:
-            cls._assert_not_expired(hit)
-            rows = await cls._list_chunk_rows(query_db, hit.upload_id)
-            return cls._session_payload(hit, [cls._chunk_row_payload(r) for r in rows])
+            if cls._is_expired(hit):
+                # 旧会话已过期：标记 expired 后按本次请求新建，不复用旧 uploadId
+                await cls._expire_session(query_db, hit, operator_name)
+            else:
+                rows = await cls._list_chunk_rows(query_db, hit.upload_id)
+                return cls._session_payload(hit, [cls._chunk_row_payload(r) for r in rows])
 
-        session = MtUploadSession(
-            upload_id=f'upl_{uuid.uuid4().hex}',
-            meeting_id=meeting_id,
-            local_recording_id=payload.local_recording_id[:128],
-            file_name=file_name[:255],
-            content_type=content_type[:64],
-            file_size=payload.file_size,
-            file_sha256=file_sha256,
-            chunk_size=UPLOAD_CHUNK_SIZE,
-            total_chunks=total_chunks,
-            received_bytes=0,
-            status='uploading',
-            idempotency_key=key[:128] if key else None,
-            expires_at=TimezoneUtil.utc_now() + UPLOAD_SESSION_TTL,
-            create_by=operator_name[:64],
-            update_by=operator_name[:64],
-        )
-        query_db.add(session)
-        try:
-            await query_db.commit()
-        except IntegrityError:
-            # 并发同键 init：唯一约束拦截后回读已提交的会话，不产生第二个 uploadId
-            await query_db.rollback()
-            if not key:
-                raise
-            existing = await query_db.execute(
-                select(MtUploadSession).where(
-                    MtUploadSession.create_by == operator_name,
-                    MtUploadSession.idempotency_key == key,
-                )
-            )
-            hit = existing.scalars().first()
-            if hit is None:
-                raise
-            return await cls._reuse_idempotent_session(
-                query_db,
-                hit,
+        # 并发同键 init 由唯一约束拦截；命中已过期会话时释放后重试插入，最多三次收敛
+        for _attempt in range(3):
+            session = MtUploadSession(
+                upload_id=f'upl_{uuid.uuid4().hex}',
                 meeting_id=meeting_id,
                 local_recording_id=payload.local_recording_id[:128],
+                file_name=file_name[:255],
+                content_type=content_type[:64],
                 file_size=payload.file_size,
                 file_sha256=file_sha256,
+                chunk_size=UPLOAD_CHUNK_SIZE,
+                total_chunks=total_chunks,
+                received_bytes=0,
+                status='uploading',
+                idempotency_key=key[:128] if key else None,
+                expires_at=TimezoneUtil.utc_now() + UPLOAD_SESSION_TTL,
+                create_by=operator_name[:64],
+                update_by=operator_name[:64],
             )
-        await query_db.refresh(session)
-        return cls._session_payload(session, [])
+            query_db.add(session)
+            try:
+                await query_db.commit()
+            except IntegrityError:
+                await query_db.rollback()
+                if not key:
+                    raise
+                existing = await query_db.execute(
+                    select(MtUploadSession).where(
+                        MtUploadSession.create_by == operator_name,
+                        MtUploadSession.idempotency_key == key,
+                    )
+                )
+                hit = existing.scalars().first()
+                if hit is None:
+                    raise
+                if cls._is_expired(hit):
+                    await cls._expire_session(query_db, hit, operator_name)
+                    continue
+                return await cls._reuse_idempotent_session(
+                    query_db,
+                    hit,
+                    meeting_id=meeting_id,
+                    local_recording_id=payload.local_recording_id[:128],
+                    file_size=payload.file_size,
+                    file_sha256=file_sha256,
+                )
+            await query_db.refresh(session)
+            return cls._session_payload(session, [])
+
+        raise ServiceException(message='IDEMPOTENCY_KEY_CONFLICT：并发同键初始化未能收敛，请重试')
 
     @staticmethod
     def _assert_meeting_writable(meeting: Any, *, operator_name: str, operator_user_id: int | None) -> None:
@@ -416,8 +458,7 @@ class ChunkedUploadService:
             raise ServiceException(message='IDEMPOTENCY_KEY_CONFLICT：幂等键已绑定不同的整文件 SHA-256，请改用新的幂等键')
         if hit.status == 'aborted':
             raise ServiceException(message='IDEMPOTENCY_KEY_CONFLICT：幂等键绑定的会话已中止，请改用新的幂等键')
-        if hit.status == 'uploading':
-            cls._assert_not_expired(hit)
+        # 已过期会话在调用前已由 init 释放幂等键并重建，这里不会命中；其余状态按幂等复用返回
         rows = await cls._list_chunk_rows(query_db, hit.upload_id)
         return cls._session_payload(hit, [cls._chunk_row_payload(r) for r in rows])
 
@@ -554,6 +595,7 @@ class ChunkedUploadService:
                 'status': 'completed',
                 'transcriptionJobId': session.transcription_job_id,
                 'transcriptionTriggered': False,
+                'transcriptionMessage': '重复 complete 不再触发转写',
                 'recordingId': session.recording_id,
             }
         cls._assert_not_expired(session)
@@ -569,6 +611,7 @@ class ChunkedUploadService:
                     'status': 'completed',
                     'transcriptionJobId': session.transcription_job_id,
                     'transcriptionTriggered': False,
+                    'transcriptionMessage': '并发 complete 已由另一请求完成，本次不再触发转写',
                     'recordingId': session.recording_id,
                 }
             raise ServiceException(message='UPLOAD_IN_PROGRESS：另一个 complete 正在合并该会话，请稍后重试')

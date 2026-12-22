@@ -170,7 +170,7 @@
 
 服务端校验登录会话、**会议归属（仅创建者或主持人可写，否则 `MEETING_ACCESS_DENIED`）**、扩展名/MIME、单文件大小和可选会议配额。相同 `meetingId + localRecordingId + fileSha256` 返回已有活跃会话，避免重启时创建重复 `uploadId`（已实现）。
 
-`X-Idempotency-Key` 在同一账号内由唯一约束 `uk_mt_upload_idem (create_by, idempotency_key)` 保证唯一：并发同键 init 由数据库拦截后回读已提交会话，不产生第二个 `uploadId`。幂等键命中时若 `meetingId`、`localRecordingId`、`fileSize` 或整文件 SHA-256 与已绑定会话不一致，返回 `IDEMPOTENCY_KEY_CONFLICT`，**不静默返回旧会话**；绑定的会话已中止时同样返回冲突，客户端须改用新的幂等键。会话过期后 init 复用旧会话返回 `410 UPLOAD_EXPIRED`。
+`X-Idempotency-Key` 在同一账号内由唯一约束 `uk_mt_upload_idem (create_by, idempotency_key)` 保证唯一：并发同键 init 由数据库拦截后回读已提交会话，不产生第二个 `uploadId`。幂等键命中时若 `meetingId`、`localRecordingId`、`fileSize` 或整文件 SHA-256 与已绑定会话不一致，返回 `IDEMPOTENCY_KEY_CONFLICT`，**不静默返回旧会话**；绑定的会话已中止时同样返回冲突，客户端须改用新的幂等键。init 命中已过期会话时，先把旧会话置为 `expired` 并释放幂等键与文件身份占用，再按本次请求新建会话（同键重建、不带键、同 `localRecordingId + fileSha256` 三种方式都能拿到新的 `uploadId`）；旧 `uploadId` 保留但后续 `uploadChunk`/`queryChunks`/`completeUpload`/`abortUpload` 一律返回 `410 UPLOAD_EXPIRED`。
 
 成功响应示例：
 
@@ -205,7 +205,7 @@ X-Meeting-Id: mtg_01J...
 X-Request-Id: <uuid>
 ```
 
-`seq` 从 0 到 `totalChunks - 1`。除最后一片外，片长必须为 4 MB；最后一片不得超过 `fileSize - seq * chunkSize`。服务端按 `(uploadId, seq)` 唯一保存，**先判累计配额再落盘**（超 500MB 直接返回 413，不留磁盘残留），再校验片长和 SHA-256 后写盘。相同摘要的重试返回幂等成功，摘要不同的重试在新片校验通过后覆盖旧片，不追加尾部。`X-Meeting-Id` 与会话归属会议交叉校验，不一致返回 `MEETING_ID_MISMATCH`。会话过期返回 `410 UPLOAD_EXPIRED`。
+`seq` 从 0 到 `totalChunks - 1`。除最后一片外，片长必须为 4 MB；最后一片不得超过 `fileSize - seq * chunkSize`。服务端按 `(uploadId, seq)` 唯一保存，**先判累计配额再落盘**（超 500MB 直接返回 413，不留磁盘残留），再校验片长和 SHA-256 后写盘。相同摘要的重试返回幂等成功，摘要不同的重试在新片校验通过后覆盖旧片，不追加尾部。`X-Meeting-Id` 是**可选请求头**：提供时必须与上传会话归属会议一致，不一致返回 `MEETING_ID_MISMATCH`；不提供时服务端只按 `uploadId` 归属校验。会话过期返回 `410 UPLOAD_EXPIRED`。
 
 成功响应只返回一个 `chunk` 对象，不再复制一份序号清单：
 
