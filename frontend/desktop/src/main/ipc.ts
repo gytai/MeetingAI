@@ -11,6 +11,7 @@ import { requestRaw } from './http'
 import { addLocalMeeting, listLocalMeetings, listRecordings, pauseLocalQueue, queueSnapshot } from './localStore'
 import * as meetingApi from './meetingApi'
 import { notify, type NoticeKind } from './notify'
+import { refreshReminderCache, reminderSchedulerStatus, runReminderCheck } from './reminders'
 import {
   cancelRecording,
   pauseRecording,
@@ -95,6 +96,11 @@ export function registerIpc(): void {
   ipcMain.handle('meeting:transcripts', (_event, meetingId: number) => meetingApi.listTranscripts(meetingId))
   ipcMain.handle('meeting:minutes', (_event, meetingId: number) => meetingApi.getMinutes(meetingId))
   ipcMain.handle('meeting:recordings', (_event, meetingId: number) => meetingApi.listRecordings(meetingId))
+  ipcMain.handle('minutes:update', (_event, minutesId: number, input) => meetingApi.updateMinutes(minutesId, input))
+  ipcMain.handle('minutes:push', (_event, minutesId: number, input) => meetingApi.pushMinutes(minutesId, input))
+  ipcMain.handle('transcript:rename', (_event, meetingId: number, input) =>
+    meetingApi.renameSpeaker(meetingId, input),
+  )
 
   ipcMain.handle('meeting:create', async (_event, input: CreateMeetingInput) => {
     const settings = getSettings()
@@ -172,6 +178,10 @@ export function registerIpc(): void {
   ipcMain.handle('upload:list', () => listRecordings())
   ipcMain.handle('upload:snapshot', () => uploadQueueSnapshot())
   ipcMain.handle('upload:sync', () => runUploadQueue())
+
+  ipcMain.handle('reminders:status', () => reminderSchedulerStatus())
+  ipcMain.handle('reminders:refresh', () => refreshReminderCache())
+  ipcMain.handle('reminders:run', () => runReminderCheck())
 
   ipcMain.handle('cache:status', () => cacheStatus())
   ipcMain.handle('cache:clean', () => runCleanup())

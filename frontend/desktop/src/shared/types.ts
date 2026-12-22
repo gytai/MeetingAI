@@ -23,6 +23,18 @@ export interface AppSettings {
   localRetentionDays: number
   /** 最近一次登录账号（仅用于回填，不含凭据） */
   lastAccount: string
+  /** Windows WASAPI loopback 采集助手配置；未配置时使用 Mock 采集器 */
+  systemAudioHelper?: SystemAudioHelperConfig | null
+}
+
+/** 系统声音采集助手配置（外部进程以 s16le PCM 输出到 stdout）。 */
+export interface SystemAudioHelperConfig {
+  /** 助手可执行文件路径 */
+  command: string
+  /** 额外参数 */
+  args: string[]
+  /** 采样率，默认 16000 */
+  sampleRate?: number
 }
 
 /** 登录结果（不含 token，token 只留在主进程）。 */
@@ -107,16 +119,42 @@ export interface TranscriptItem {
 /** 纪要版本。 */
 export interface MinutesItem {
   minutesId: number
+  meetingId?: number
   version: number
   summaryMd?: string | null
   structuredJson?: Record<string, unknown> | null
   createTime?: string | null
+  updateTime?: string | null
+  /** 飞书推送状态（0未推送 1已推送 2失败） */
+  pushStatus?: string | null
+  pushTime?: string | null
+  feishuDocUrl?: string | null
+  feishuDocToken?: string | null
+  feishuMsgId?: string | null
 }
 
-/** 纪要查询结果。 */
+/** 纪要查询结果（与后端 get_minutes_list_services 对齐）。 */
 export interface MinutesResult {
-  list: MinutesItem[]
+  meetingId?: number
+  meetingTitle?: string
+  generating?: boolean
+  analyzing?: boolean
+  minutesSyncStatus?: string | null
+  needsMinutesRegenerate?: boolean
+  pendingTranscriptCount?: number
+  minutesSyncHint?: string
+  /** 版本列表，最新在前 */
+  versions: MinutesItem[]
   latest: MinutesItem | null
+}
+
+/** 提醒缓存（服务端数据的本地副本，断网时兜底触发）。 */
+export interface ReminderCache {
+  actions: import('./reminders').ReminderAction[]
+  meetings: import('./reminders').ReminderMeeting[]
+  syncedAt: string
+  /** 已提醒过的去重键 */
+  notifiedKeys: string[]
 }
 
 /** 待办条目。 */

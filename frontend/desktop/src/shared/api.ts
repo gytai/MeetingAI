@@ -19,12 +19,14 @@ import type {
   MinutesResult,
   QueueSnapshot,
   RecordingItem,
+  ReminderCache,
   RecordingStatus,
   SessionInfo,
   TranscriptItem,
   UploadQueueSnapshot,
 } from './types'
 import type { CaptureCapabilities } from './recording'
+import type { PushReceipt } from './push'
 
 export interface LoginInput {
   serverAddress: string
@@ -75,6 +77,18 @@ export interface DesktopApi {
   seriesPending(seriesKey: string): Promise<ApiResult<{ data?: ActionItem[] }>>
   listTranscripts(meetingId: number): Promise<ApiResult<{ data?: TranscriptItem[] }>>
   getMinutes(meetingId: number): Promise<ApiResult<{ data?: MinutesResult }>>
+  updateMinutes(
+    minutesId: number,
+    input: { summaryMd: string; structuredJson?: Record<string, unknown> | null; createNewVersion?: boolean },
+  ): Promise<ApiResult<{ data?: Record<string, unknown> }>>
+  pushMinutes(
+    minutesId: number,
+    input?: { feishuChatId?: string; syncDoc?: boolean; sendCard?: boolean; syncActions?: boolean },
+  ): Promise<ApiResult<{ data?: PushReceipt }>>
+  renameSpeaker(
+    meetingId: number,
+    input: { oldSpeaker?: string; newSpeaker: string; transcriptId?: number },
+  ): Promise<ApiResult<{ data?: { updatedCount?: number } }>>
   listRecordings(meetingId: number): Promise<ApiResult<{ data?: RecordingItem[] }>>
 
   listActions(params?: { pageNum?: number; pageSize?: number; meetingId?: number; status?: string }): Promise<
@@ -108,6 +122,17 @@ export interface DesktopApi {
   listLocalRecordings(): Promise<LocalRecording[]>
   uploadSnapshot(): Promise<UploadQueueSnapshot>
   syncUploads(): Promise<UploadQueueSnapshot>
+
+  reminderStatus(): Promise<{
+    running: boolean
+    lastCheckAt: string | null
+    lastError: string
+    syncedAt: string
+    cachedActions: number
+    cachedMeetings: number
+  }>
+  refreshReminders(): Promise<ReminderCache>
+  runReminders(): Promise<{ overdue: number; soon: number }>
 
   cacheStatus(): Promise<CacheStatus>
   cleanCache(): Promise<{ cleaned: string[]; kept: string[] }>

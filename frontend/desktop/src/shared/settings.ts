@@ -27,6 +27,7 @@ export function defaultSettings(): AppSettings {
     notifications: true,
     localRetentionDays: LOCAL_RETENTION_DAYS,
     lastAccount: '',
+    systemAudioHelper: null,
   }
 }
 
@@ -50,7 +51,24 @@ export function mergeSettings(persisted: unknown): AppSettings {
     notifications: typeof raw.notifications === 'boolean' ? raw.notifications : base.notifications,
     localRetentionDays: LOCAL_RETENTION_DAYS,
     lastAccount: typeof raw.lastAccount === 'string' ? raw.lastAccount : '',
+    systemAudioHelper: normalizeHelper(raw.systemAudioHelper),
   }
+}
+
+/**
+ * 规范化系统声音采集助手配置。
+ *
+ * @param value 持久化值
+ * @returns 合法配置或 null
+ */
+function normalizeHelper(value: unknown): import('./types').SystemAudioHelperConfig | null {
+  if (typeof value !== 'object' || value === null) return null
+  const raw = value as { command?: unknown; args?: unknown; sampleRate?: unknown }
+  const command = typeof raw.command === 'string' ? raw.command.trim() : ''
+  if (!command) return null
+  const args = Array.isArray(raw.args) ? raw.args.map((item) => String(item)) : []
+  const sampleRate = typeof raw.sampleRate === 'number' && raw.sampleRate > 0 ? raw.sampleRate : undefined
+  return { command, args, sampleRate }
 }
 
 /** 允许的音频扩展名与规范 MIME，与服务端 ALLOWED_AUDIO_EXTENSIONS 同一口径。 */

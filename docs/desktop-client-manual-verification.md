@@ -1,0 +1,81 @@
+# MeetingAI 桌面客户端真机人工验证清单（v0.2 · M3）
+
+状态：M3 已交付代码与单测，但 Electron 未在无显示环境实际启动，录音 / 加密容器 / 上传链路仅由单测与构建覆盖。
+本文档供测试或主人在 Windows / macOS 真机上逐项核对。
+
+## 0. 前置条件
+
+- [ ] 已安装 Node 22.22.2+ 或 24.15.0+，`frontend/desktop` 已执行 `npm install`
+- [ ] 后端已按 README 应用 Alembic 迁移到 head（`0005_v02_meeting_owner_backfill`），`alembic current` 确认
+- [ ] 后端未开启强制传输层加密（`TRANSPORT_CRYPTO_MODE` 为 `off` 或 `optional`），否则连接测试会按版本不兼容拦截
+- [ ] 已有 Web 后台账号，且对目标会议具备 `meeting:meeting:edit` / `meeting:minutes:edit` 权限
+- [ ] macOS：系统设置 → 隐私与安全性 → 麦克风 → 允许 MeetingAI（**首版不请求系统声音权限**）
+
+## 1. 有界面环境实录上传流程（Windows / macOS）
+
+| # | 步骤 | 预期结果 |
+| --- | --- | --- |
+| 1 | `cd frontend/desktop && npm run dev` | 主窗口启动，显示登录页；托盘出现 MeetingAI 图标 |
+| 2 | 填写服务器地址（如 `http://192.168.1.20:8000`），必要时填接口前缀，点「测试连接」 | 显示「连接正常」；地址错误/超时/证书问题分别给出对应错误态 |
+| 3 | 输入 Web 后台账号密码登录 | 进入「我的会议」，顶栏显示「已连接」，侧栏显示服务器与账号 |
+| 4 | 打开任意会议详情页 | 出现「现场录音」卡片；macOS 只显示麦克风开关并提示「Mac 仅支持麦克风」；Windows 额外显示「系统声音 · Windows / WASAPI loopback」开关 |
+| 5 | 点「开始录音」并说话 30 秒 | 计时器走动、状态为「录音中」；系统通知「录音已开始」 |
+| 6 | 录音中点窗口关闭按钮 | 弹出「录音正在进行」提示，可选「返回会议」或「关闭到托盘」；录音不中断 |
+| 7 | 点「结束并保存」 | 状态变为待上传；系统通知「录音已结束」；首页出现「有 N 段录音等待上传」提示 |
+| 8 | 首页点「立即重试」 | 录音按 4MB 分片上传，完成后系统通知「上传完成」，提示消失 |
+| 9 | 断网后重新录音并结束，再恢复网络 | 断网期间录音加密保存在本机、提示「等待上传」；恢复网络后自动续传，不重复上传已收分片 |
+| 10 | 上传中途手动断网再联网 | 队列进入退避重试；恢复后先 `queryChunks` 再补传缺失分片，不从第 0 片重传 |
+| 11 | 登录态过期（服务端使 token 失效）后上传 | 弹出「登录态已过期（401）」，队列暂停；重新登录同一账号后恢复，**本地会议、录音、uploadId 与分片元数据均保留** |
+| 12 | 设置页查看「缓存与上传」 | 显示本地占用、保留天数 7 天、受保护条数；「手动清理」只清理已过保留期的已完成副本 |
+| 13 | 核对 7 天自动清理 | 上传完成满 7 天后本地加密文件与元数据被清理；未同步/失败文件始终保留 |
+
+## 2. Windows WASAPI loopback 采集助手配置
+
+实现位置：`frontend/desktop/src/main/recording/systemAudio.ts`。
+
+**契约**：助手进程必须以 WASAPI loopback 打开系统声音，并按 **16kHz、单声道、s16le（小端）PCM** 持续写入 **stdout**；
+主进程按 100ms 一帧读取并与麦克风 PCM 混合。助手退出后采集器自动释放。
+
+配置入口（Windows）：设置 → 「系统声音采集助手（Windows / WASAPI loopback）」，或直接写 `userData/config.json`：
+
+```json
+{
+  "systemAudioHelper": {
+    "command": "C:/tools/wasapi-loopback.exe",
+    "args": ["--rate", "16000", "--channels", "1"],
+    "sampleRate": 16000
+  }
+}
+```
+
+未配置 `command` 时使用 **Mock 采集器**（静音帧），仅用于联调，不能作为真机验收结果。
+
+| # | 步骤 | 预期结果 |
+| --- | --- | --- |
+| 1 | 配置助手后开始录音，播放系统音频 | 录音卡片来源显示「麦克风 + 系统声音」，回放包含系统声音 |
+| 2 | 只勾系统声音、不勾麦克风 | 来源显示「系统声音」，录音仅含系统声音 |
+| 3 | 麦克风与系统声音同时大声输入 | 混合后采样被裁剪到 int16 边界，无爆音/溢出（`mixPcm16`） |
+| 4 | 录音中拔掉 USB 麦克风 | 界面提示设备已断开、音频仍保存在本机；结束录音后重新选择设备可再次录音 |
+| 5 | 录音前插入新麦克风 | 设备列表自动刷新；原设备不存在时自动重选第一个可用输入 |
+| 6 | 助手进程异常退出 | 采集器释放，不崩溃；已保存的音频不受影响 |
+
+## 3. 已知限制与真机验证前置
+
+- Electron 未在无显示环境实际启动：录音采集、AES-256-GCM 加密容器、分片上传链路仅由 `vitest` 单测与 `electron-vite build` 覆盖。
+- 信封加密未实现：服务端 `transportCryptoMode=required` 或 `requiredPaths` 覆盖本客户端路径时，连接测试按「版本不兼容」拦截，不会静默失败。
+- 单文件上限 500MB；同一会议可追加多段，**不设单会议累计上限**。
+- Mac 首版仅麦克风，不请求系统声音权限；Windows 系统声音需外部采集助手，未配置时为 Mock。
+- 本地原件上传成功后保留 7 天自动清理；失败、未完成、取消未确认的数据不清理。
+
+## 4. 验证命令（提交前已执行）
+
+```sh
+cd frontend/desktop
+npx vitest run                                   # 单测
+npx tsc --noEmit -p tsconfig.node.json           # 主进程/共享模块类型
+npx vue-tsc --noEmit -p tsconfig.web.json        # 渲染进程类型
+npx electron-vite build                          # 构建
+
+cd ../../backend
+.venv/bin/python -m pytest tests/module_upload tests/test_meeting_recordings.py -q
+```

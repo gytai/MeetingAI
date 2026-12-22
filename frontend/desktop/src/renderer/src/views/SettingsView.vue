@@ -19,6 +19,8 @@ const saving = ref(false)
 const message = ref('')
 const cache = ref<CacheStatus | null>(null)
 const cleaning = ref(false)
+const helperCommand = ref('')
+const helperArgs = ref('')
 
 async function loadCache(): Promise<void> {
   cache.value = await window.desktop.cacheStatus()
@@ -43,7 +45,20 @@ onMounted(async () => {
   closeToTray.value = settings.closeToTray
   autoLaunch.value = settings.autoLaunch
   notifications.value = settings.notifications
+  helperCommand.value = settings.systemAudioHelper?.command ?? ''
+  helperArgs.value = (settings.systemAudioHelper?.args ?? []).join(' ')
 })
+
+async function saveHelper(): Promise<void> {
+  const command = helperCommand.value.trim()
+  await window.desktop.updateSettings({
+    systemAudioHelper: command
+      ? { command, args: helperArgs.value.split(' ').filter(Boolean), sampleRate: 16000 }
+      : null,
+  })
+  await reloadSettings()
+  message.value = command ? '系统声音采集助手已保存，重启录音后生效' : '已恢复为 Mock 采集器'
+}
 
 async function saveServer(): Promise<void> {
   saving.value = true
@@ -146,6 +161,23 @@ async function logout(): Promise<void> {
           </div>
           <div class="settings-subnote">
             录音中关闭窗口会先提示，可选择返回会议或关闭到托盘；录音不会因关窗中断。
+          </div>
+        </div>
+
+        <div v-if="appState.platform === 'win32'" class="settings-section">
+          <h4>系统声音采集助手（Windows / WASAPI loopback）</h4>
+          <div class="field">
+            <label for="helper-command">助手可执行文件</label>
+            <el-input id="helper-command" v-model="helperCommand" placeholder="例如 C:/tools/wasapi-loopback.exe" />
+          </div>
+          <div class="field">
+            <label for="helper-args">参数 <span class="optional">空格分隔</span></label>
+            <el-input id="helper-args" v-model="helperArgs" placeholder="例如 --rate 16000 --channels 1" />
+          </div>
+          <el-button size="small" @click="saveHelper">保存助手配置</el-button>
+          <div class="settings-subnote">
+            助手需以 WASAPI loopback 打开系统声音，并按 16kHz 单声道 s16le PCM 输出到 stdout；
+            未配置时使用 Mock 采集器（静音帧），仅用于联调。
           </div>
         </div>
 

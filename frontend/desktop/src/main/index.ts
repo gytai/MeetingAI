@@ -12,6 +12,7 @@ import { restoreSession } from './session'
 import { syncQueue } from './sync'
 import { recoverUploadQueue } from './upload/queue'
 import { runCleanup } from './cleanupJob'
+import { startReminderScheduler } from './reminders'
 
 let mainWindow: BrowserWindow | null = null
 let quitting = false
@@ -91,6 +92,8 @@ app.whenReady().then(async () => {
   // 复核本地录音文件、恢复未同步上传队列，并清理已过保留期的本地副本
   recoverUploadQueue()
   runCleanup()
+  // 待办逾期与会前 10 分钟提醒（服务端数据为准，断网用本地缓存兜底）
+  startReminderScheduler()
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()

@@ -9,7 +9,15 @@ import type { ActionItem } from '@shared/types'
 const actions = ref<ActionItem[]>([])
 const loading = ref(false)
 const error = ref('')
-const notified = new Set<number>()
+const scheduler = ref<{
+  running: boolean
+  lastCheckAt: string | null
+  lastError: string
+  syncedAt: string
+  cachedActions: number
+  cachedMeetings: number
+} | null>(null)
+const checking = ref(false)
 
 const today = new Date().toISOString().slice(0, 10)
 
@@ -31,14 +39,20 @@ async function load(): Promise<void> {
       return
     }
     actions.value = result.data.rows
-    // 逾期提醒：每个待办只通知一次
-    for (const item of overdue.value) {
-      if (notified.has(item.actionId)) continue
-      notified.add(item.actionId)
-      await window.desktop.notify('todo-overdue', `${item.taskTitle}${item.dueDate ? `（截止 ${item.dueDate}）` : ''}`)
-    }
+    scheduler.value = await window.desktop.reminderStatus()
   } finally {
     loading.value = false
+  }
+}
+
+async function runCheck(): Promise<void> {
+  checking.value = true
+  try {
+    await window.desktop.runReminders()
+    scheduler.value = await window.desktop.reminderStatus()
+    await load()
+  } finally {
+    checking.value = false
   }
 }
 
@@ -61,7 +75,18 @@ onMounted(load)
       </div>
       <div class="heading-actions">
         <el-button @click="load">刷新</el-button>
+        <el-button :loading="checking" @click="runCheck">立即检查提醒</el-button>
       </div>
+    </div>
+
+    <div class="settings-subnote" style="margin-bottom: 14px">
+      提醒由主进程调度：会前 10 分钟与待办逾期以服务端数据为准，断网时用最近一次同步的本地缓存兜底；
+      本页只展示服务端口径的行动项，不另建手动提醒清单。
+      <span v-if="scheduler">
+        最近同步 {{ scheduler.syncedAt || '未同步' }}，最近检查 {{ scheduler.lastCheckAt || '未执行' }}，
+        缓存待办 {{ scheduler.cachedActions }} 条、会议 {{ scheduler.cachedMeetings }} 场。
+      </span>
+      <span v-if="scheduler?.lastError">最近错误：{{ scheduler.lastError }}</span>
     </div>
 
     <p v-if="error" class="form-error">{{ error }}</p>

@@ -10,11 +10,13 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { dirname, join } from 'node:path'
 
 import { buildQueue, emptyQueue, markMapped, markRetry, pauseQueue, resumeQueue } from '../shared/queue'
-import type { LocalMeeting, LocalRecording, QueueSnapshot } from '../shared/types'
+import type { LocalMeeting, LocalRecording, QueueSnapshot, ReminderCache } from '../shared/types'
 
 interface LocalStoreData {
   meetings: LocalMeeting[]
   recordings: LocalRecording[]
+  /** 服务端提醒数据的本地副本，断网时兜底触发提醒 */
+  reminders: ReminderCache | null
 }
 
 let cached: LocalStoreData | null = null
@@ -38,6 +40,7 @@ function load(): LocalStoreData {
   cached = {
     meetings: Array.isArray(raw.meetings) ? raw.meetings : [],
     recordings: Array.isArray(raw.recordings) ? raw.recordings : [],
+    reminders: raw.reminders && typeof raw.reminders === 'object' ? (raw.reminders as ReminderCache) : null,
   }
   return cached
 }
@@ -160,6 +163,21 @@ export function verifyRecordingFiles(): LocalRecording[] {
   })
   if (changed) persist({ ...data, recordings })
   return recordings
+}
+
+/** 读取提醒缓存。 */
+export function getReminderCache(): ReminderCache | null {
+  return load().reminders
+}
+
+/**
+ * 保存提醒缓存（服务端数据的本地副本）。
+ *
+ * @param cache 提醒缓存
+ */
+export function saveReminderCache(cache: ReminderCache): void {
+  const data = load()
+  persist({ ...data, reminders: cache })
 }
 
 /** 同步队列快照（会议维度）。 */

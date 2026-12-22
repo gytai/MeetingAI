@@ -30,6 +30,9 @@ const api: DesktopApi = {
   seriesPending: (seriesKey) => ipcRenderer.invoke('meeting:seriesPending', seriesKey),
   listTranscripts: (meetingId) => ipcRenderer.invoke('meeting:transcripts', meetingId),
   getMinutes: (meetingId) => ipcRenderer.invoke('meeting:minutes', meetingId),
+  updateMinutes: (minutesId, input) => ipcRenderer.invoke('minutes:update', minutesId, input),
+  pushMinutes: (minutesId, input) => ipcRenderer.invoke('minutes:push', minutesId, input),
+  renameSpeaker: (meetingId, input) => ipcRenderer.invoke('transcript:rename', meetingId, input),
   listRecordings: (meetingId) => ipcRenderer.invoke('meeting:recordings', meetingId),
 
   listActions: (params = {}) => ipcRenderer.invoke('action:list', params),
@@ -53,6 +56,10 @@ const api: DesktopApi = {
   listLocalRecordings: () => ipcRenderer.invoke('upload:list'),
   uploadSnapshot: () => ipcRenderer.invoke('upload:snapshot'),
   syncUploads: () => ipcRenderer.invoke('upload:sync'),
+
+  reminderStatus: () => ipcRenderer.invoke('reminders:status'),
+  refreshReminders: () => ipcRenderer.invoke('reminders:refresh'),
+  runReminders: () => ipcRenderer.invoke('reminders:run'),
 
   cacheStatus: () => ipcRenderer.invoke('cache:status'),
   cleanCache: () => ipcRenderer.invoke('cache:clean'),

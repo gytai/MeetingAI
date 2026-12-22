@@ -14,6 +14,7 @@ import type {
   RecordingItem,
   TranscriptItem,
 } from '../shared/types'
+import type { PushReceipt } from '../shared/push'
 
 interface PageEnvelope<T> {
   rows?: T[]
@@ -144,6 +145,65 @@ export async function listActions(params: {
   const rows = result.data?.rows ?? result.data?.data?.rows ?? []
   const total = result.data?.total ?? result.data?.data?.total ?? rows.length
   return { ok: true, data: { rows, total } }
+}
+
+/**
+ * 在线编辑会议纪要（复用后端 PUT /meeting/minutes/{minutesId}）。
+ *
+ * @param minutesId 纪要ID
+ * @param input 纪要正文与是否另存新版本
+ * @returns 保存结果
+ */
+export async function updateMinutes(
+  minutesId: number,
+  input: { summaryMd: string; structuredJson?: Record<string, unknown> | null; createNewVersion?: boolean },
+) {
+  return authedRequest<{ data?: Record<string, unknown> }>(`/meeting/minutes/${minutesId}`, {
+    method: 'PUT',
+    json: {
+      summaryMd: input.summaryMd,
+      structuredJson: input.structuredJson ?? null,
+      createNewVersion: Boolean(input.createNewVersion),
+    },
+  })
+}
+
+/**
+ * 重命名转写原文中的发言人（复用后端 PATCH /meeting/{meetingId}/transcripts/speaker）。
+ *
+ * @param meetingId 会议ID
+ * @param input 原说话人、新说话人或单条逐字稿ID
+ * @returns 更新结果
+ */
+export async function renameSpeaker(
+  meetingId: number,
+  input: { oldSpeaker?: string; newSpeaker: string; transcriptId?: number },
+) {
+  return authedRequest<{ data?: { updatedCount?: number } }>(`/meeting/${meetingId}/transcripts/speaker`, {
+    method: 'PATCH',
+    json: {
+      oldSpeaker: input.oldSpeaker ?? '',
+      newSpeaker: input.newSpeaker,
+      transcriptId: input.transcriptId,
+    },
+  })
+}
+
+/**
+ * 推送纪要（复用后端统一 PushChannel，返回各通道回执）。
+ *
+ * @param minutesId 纪要ID
+ * @param input 推送选项
+ * @returns 推送回执
+ */
+export async function pushMinutes(
+  minutesId: number,
+  input: { feishuChatId?: string; syncDoc?: boolean; sendCard?: boolean; syncActions?: boolean } = {},
+) {
+  return authedRequest<{ data?: PushReceipt }>(`/meeting/minutes/${minutesId}/push-feishu`, {
+    method: 'POST',
+    json: input,
+  })
 }
 
 /**

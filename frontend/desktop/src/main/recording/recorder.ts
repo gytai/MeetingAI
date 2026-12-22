@@ -7,6 +7,7 @@ import { app } from 'electron'
 import { join } from 'node:path'
 
 import { RecordingWriter } from './container'
+import { getSettings } from '../config'
 import { getRecordingKey } from '../recordingKey'
 import { createSystemAudioCapture, type SystemAudioCapture } from './systemAudio'
 import { addRecording } from '../localStore'
@@ -66,7 +67,7 @@ export async function startRecording(input: {
 
   let system: SystemAudioCapture | null = null
   if (input.systemAudio) {
-    system = createSystemAudioCapture(process.platform, null)
+    system = createSystemAudioCapture(process.platform, getSettings().systemAudioHelper ?? null)
     if (!system) {
       writer.abort()
       return { ok: false, message: '当前平台不支持系统声音采集' }
