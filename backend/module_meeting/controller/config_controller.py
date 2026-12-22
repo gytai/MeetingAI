@@ -64,7 +64,7 @@ async def get_push_channels(
             'wecomWebhookConfigured': bool(settings.get('wecom_webhook_url')),
             'wecomDeliveryMode': normalize_delivery_mode(settings.get('wecom_delivery_mode')),
             'wecomAppConfigured': is_app_configured(wecom_config),
-            'wecomMode': str(wecom_config.get(KEY_MODE) or 'mock').strip() or 'mock',
+            'wecomMode': 'real',
             'remindUpcomingEnabled': enabled(settings.get('remind_upcoming_enabled', '1')),
             'remindUpcomingLeadMinutes': lead_minutes,
             'remindOverdueEnabled': enabled(settings.get('remind_overdue_enabled', '1')),
@@ -281,7 +281,7 @@ async def test_feishu_webhook(
 @config_controller.post(
     '/wecom/webhook/test',
     summary='测试企微群机器人 Webhook 发消息',
-    description='向指定或已保存的企微群机器人 Webhook 地址真实发送一条连通性测试消息；未配置时返回 mock 稳定回执',
+    description='向指定或已保存的企微群机器人 Webhook 地址真实发送一条连通性测试消息',
     response_model=DataResponseModel[dict[str, Any]],
     dependencies=[UserInterfaceAuthDependency('meeting:config:edit')],
 )

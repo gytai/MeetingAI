@@ -66,7 +66,7 @@ class MeetingConfigService:
         ('remind_upcoming_lead_minutes', 'meeting.remind.upcoming.lead_minutes', '会前提醒-提前分钟数', '10', False),
         ('remind_overdue_enabled', 'meeting.remind.overdue.enabled', '逾期待办催办-总开关', '1', False),
         # 企微自建应用（方案 1 全闭环）
-        ('wecom_mode', 'meeting.wecom.mode', '企微自建应用-运行模式', 'mock', False),
+        ('wecom_mode', 'meeting.wecom.mode', '企微自建应用-运行模式', 'real', False),
         ('wecom_corp_id', 'meeting.wecom.corp_id', '企微自建应用-CorpID', '', False),
         ('wecom_agent_id', 'meeting.wecom.agent_id', '企微自建应用-AgentID', '', False),
         ('wecom_secret', 'meeting.wecom.secret', '企微自建应用-Secret', '', True),

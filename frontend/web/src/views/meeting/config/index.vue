@@ -6,9 +6,9 @@
     <!-- 顶部状态概览与快捷操作 -->
     <div class="config-header">
       <div>
-        <h2 class="page-title">小美同学 · AI 引擎与飞书联动配置</h2>
+        <h2 class="page-title">小美同学 · AI 引擎与推送联动配置</h2>
         <p class="page-desc">
-          动态读写系统参数并实时刷新 Provider 工厂，支持阿里云百炼 / DeepSeek / 火山方舟等 OpenAI 兼容模型与飞书开放平台无缝切换。
+          动态读写系统参数并实时刷新 Provider 工厂，统一管理大模型双脑、飞书与企业微信推送通道以及会前/逾期自动提醒。
         </p>
       </div>
       <div class="header-actions">
@@ -306,7 +306,7 @@
         </el-row>
       </el-card>
 
-      <!-- 卡片 4：飞书联动配置（双模式：群机器人 Webhook 个人号秒连 / 飞书应用扫码三件套） -->
+      <!-- 卡片 4：推送通道与自动提醒（飞书 / 企业微信统一闭环配置） -->
       <el-card
         shadow="never"
         class="config-card"
@@ -314,298 +314,7 @@
         <template #header>
           <div class="card-head">
             <div class="card-title-group">
-              <span class="card-title">4. 飞书开放平台闭环联动</span>
-              <el-tag
-                :type="feishuStatusTagType"
-                size="small"
-                effect="light"
-              >
-                {{ feishuStatusTagLabel }}
-              </el-tag>
-            </div>
-            <el-button
-              v-if="feishuConnectTab === 'real'"
-              link
-              type="primary"
-              icon="Refresh"
-              :loading="loadingChats"
-              @click="loadChats(true)"
-            >
-              刷新群列表
-            </el-button>
-          </div>
-        </template>
-
-        <!-- 双模式选择器 -->
-        <div class="feishu-mode-switcher">
-          <div
-            class="mode-option-card"
-            :class="{ 'is-active': feishuConnectTab === 'webhook' }"
-            @click="selectFeishuTab('webhook')"
-          >
-            <div class="mode-option-head">
-              <span class="mode-option-title">群机器人 Webhook</span>
-              <el-tag
-                type="success"
-                size="small"
-                effect="plain"
-              >
-                推荐个人号 · 30秒秒连
-              </el-tag>
-            </div>
-            <div class="mode-option-desc">
-              粘贴 1 条群机器人链接即可推送「纪要结论 + 行动待办」交互卡片，无需开放平台审批，永不报 21001。
-            </div>
-          </div>
-          <div
-            class="mode-option-card"
-            :class="{ 'is-active': feishuConnectTab === 'real' }"
-            @click="selectFeishuTab('real')"
-          >
-            <div class="mode-option-head">
-              <span class="mode-option-title">飞书应用扫码绑定</span>
-              <el-tag
-                type="primary"
-                size="small"
-                effect="plain"
-              >
-                企业 / 团队组织 · 三件套
-              </el-tag>
-            </div>
-            <div class="mode-option-desc">
-              扫码自动创建并绑定应用，支持自动创建飞书云文档 + 群卡片 + 飞书原生任务（个人号请先建免费团队组织）。
-            </div>
-          </div>
-        </div>
-
-        <!-- 模式一：群机器人 Webhook（个人号 / 零门槛） -->
-        <div
-          v-if="feishuConnectTab === 'webhook'"
-          class="feishu-webhook-panel"
-        >
-          <div class="webhook-guide-bar">
-            <span class="guide-badge">怎么拿链接？</span>
-            <span>
-              打开飞书任意群 → 右上角 <b>群设置</b> → <b>群机器人</b> → <b>添加自定义机器人</b> → 复制 Webhook 地址粘贴到下方即可。
-            </span>
-          </div>
-
-          <el-form-item label="Webhook 地址">
-            <div class="webhook-url-row">
-              <el-input
-                v-model="form.feishuWebhookUrl"
-                placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
-                clearable
-              />
-              <el-button
-                v-hasPermi="['meeting:config:edit']"
-                type="success"
-                plain
-                icon="Promotion"
-                :loading="testingWebhook"
-                @click="handleTestWebhook"
-              >
-                发送测试卡片
-              </el-button>
-            </div>
-          </el-form-item>
-
-          <el-form-item label="签名校验密钥">
-            <el-input
-              v-model="form.feishuWebhookSecret"
-              type="password"
-              show-password
-              placeholder="可选：仅当你在飞书自定义机器人里勾选了「签名校验」时才需要填写；留空保持不变"
-            >
-              <template
-                v-if="form.feishuWebhookSecretConfigured"
-                #append
-              >
-                <el-tag
-                  type="success"
-                  size="small"
-                >
-                  已配置
-                </el-tag>
-              </template>
-            </el-input>
-          </el-form-item>
-        </div>
-
-        <!-- 模式二：飞书应用扫码绑定（企业/团队组织） -->
-        <template v-else>
-          <!-- 飞书扫码一键绑定状态横幅 -->
-          <div
-            class="feishu-bind-banner"
-            :class="{ 'is-bound': feishuBound }"
-          >
-            <div class="feishu-bind-info">
-              <div class="feishu-bind-icon">
-                <img
-                  v-if="feishuBound && form.feishuBotAvatar"
-                  :src="form.feishuBotAvatar"
-                  :alt="form.feishuBotName || '飞书机器人'"
-                  class="feishu-bot-avatar"
-                >
-                <el-icon
-                  v-else
-                  :size="22"
-                >
-                  <CircleCheckFilled v-if="feishuBound" />
-                  <Iphone v-else />
-                </el-icon>
-              </div>
-              <div class="feishu-bind-text">
-                <div class="feishu-bind-title">
-                  <template v-if="feishuBound">
-                    <span>已绑定飞书机器人</span>
-                    <span
-                      v-if="form.feishuBotName"
-                      class="bot-name-pill"
-                    >
-                      {{ form.feishuBotName }}
-                    </span>
-                    <code
-                      class="app-id-pill is-clickable"
-                      title="点击复制应用 ID"
-                      @click="copyFeishuAppId"
-                    >
-                      ID: {{ form.feishuAppId }}
-                    </code>
-                  </template>
-                  <template v-else>
-                    手机飞书扫一扫，免填 ID 一键完成绑定
-                  </template>
-                </div>
-                <div class="feishu-bind-desc">
-                  <template v-if="feishuBound">
-                    <template v-if="form.feishuBotName">
-                      凭证已安全保存并启用真实联动；在飞书群里搜索并添加「<b>{{ form.feishuBotName }}</b>」后，点右上角刷新即可下拉选群。
-                    </template>
-                    <template v-else>
-                      凭证已安全保存并启用真实联动；若遇到个人号 21001 策略限制，建议切回左侧「群机器人 Webhook」模式。
-                    </template>
-                  </template>
-                  <template v-else>
-                    无需登录飞书开发者后台抄写 App ID 和 App Secret，扫码确认后系统自动创建并绑定专属会议机器人。
-                  </template>
-                </div>
-              </div>
-            </div>
-
-            <div class="feishu-bind-actions">
-              <el-button
-                v-hasPermi="['meeting:config:edit']"
-                type="primary"
-                icon="Iphone"
-                @click="openQrBindDialog"
-              >
-                {{ feishuBound ? '重新扫码换绑' : '飞书扫码一键绑定' }}
-              </el-button>
-              <el-button
-                v-if="feishuBound"
-                v-hasPermi="['meeting:config:edit']"
-                type="danger"
-                plain
-                :loading="unbinding"
-                @click="handleUnbindFeishu"
-              >
-                解除绑定
-              </el-button>
-            </div>
-          </div>
-
-          <el-form-item
-            label="默认纪要接收群"
-            class="feishu-chat-item"
-          >
-            <el-select
-              v-model="form.feishuDefaultChatId"
-              placeholder="选择默认接收飞书群（支持搜索或手动输入群 ID）"
-              filterable
-              allow-create
-              clearable
-              style="width: 100%"
-            >
-              <el-option
-                v-for="chat in feishuChats"
-                :key="chat.chatId"
-                :label="chat.memberCount ? `${chat.name}（${chat.memberCount}人）` : chat.name"
-                :value="chat.chatId"
-              >
-                <div class="chat-option-row">
-                  <span class="chat-option-name">{{ chat.name }}</span>
-                  <span class="chat-option-meta">
-                    {{ chat.memberCount ? `${chat.memberCount}人 · ` : '' }}{{ chat.chatId }}
-                  </span>
-                </div>
-              </el-option>
-            </el-select>
-            <div
-              v-if="feishuBound && feishuChats.length === 0"
-              class="chat-empty-hint"
-            >
-              暂未检测到机器人所在的飞书群：请在飞书里打开目标群 → 群设置 → 群机器人 → 添加刚绑定的应用，然后点击右上角「刷新群列表」。
-            </div>
-          </el-form-item>
-
-          <!-- 高级兜底：手动填写 App ID / App Secret（默认折叠） -->
-          <el-collapse
-            v-model="feishuManualPanels"
-            class="feishu-manual-collapse"
-          >
-            <el-collapse-item name="manual">
-              <template #title>
-                <span class="manual-collapse-title">
-                  高级选项：手动填写 App ID / App Secret（企业限制扫码建应用时兜底使用）
-                </span>
-              </template>
-              <el-row :gutter="20">
-                <el-col :span="12">
-                  <el-form-item label="Feishu App ID">
-                    <el-input
-                      v-model="form.feishuAppId"
-                      placeholder="cli_xxxxxxxxxxxxx"
-                    />
-                  </el-form-item>
-                </el-col>
-                <el-col :span="12">
-                  <el-form-item label="Feishu App Secret">
-                    <el-input
-                      v-model="form.feishuAppSecret"
-                      type="password"
-                      show-password
-                      placeholder="留空保持不变"
-                    >
-                      <template
-                        v-if="form.feishuAppSecretConfigured"
-                        #append
-                      >
-                        <el-tag
-                          type="success"
-                          size="small"
-                        >
-                          已配置
-                        </el-tag>
-                      </template>
-                    </el-input>
-                  </el-form-item>
-                </el-col>
-              </el-row>
-            </el-collapse-item>
-          </el-collapse>
-        </template>
-      </el-card>
-
-      <!-- 卡片 5：推送通道与自动提醒（飞书 / 企业微信统一闭环配置） -->
-      <el-card
-        shadow="never"
-        class="config-card"
-      >
-        <template #header>
-          <div class="card-head">
-            <div class="card-title-group">
-              <span class="card-title">5. 推送通道与自动提醒（纪要推送 / 待办催办）</span>
+              <span class="card-title">4. 推送通道与自动提醒（纪要推送 / 待办催办）</span>
               <el-tag
                 :type="pushChannelStatusTagType"
                 size="small"
@@ -614,7 +323,7 @@
                 {{ pushChannelStatusLabel }}
               </el-tag>
             </div>
-            <span class="card-sub">飞书群机器人 / 企微自建应用精准私信 / 会前会后提醒统一收口</span>
+            <span class="card-sub">飞书联动 / 企微群机器人与自建应用精准私信 / 会前会后提醒统一收口</span>
           </div>
         </template>
 
@@ -624,20 +333,312 @@
               :model-value="form.pushFeishuEnabled === '1'"
               @change="(val: unknown) => { form.pushFeishuEnabled = val ? '1' : '0' }"
             />
-            <span class="form-tip push-inline-tip">关闭后纪要推送与催办不再走飞书（飞书联动配置仍保留）</span>
+            <span class="form-tip push-inline-tip">开启后在下方配置飞书群机器人 Webhook 或飞书应用扫码绑定；关闭后不再走飞书推送与催办</span>
           </el-form-item>
-          <el-form-item label="企业微信通道">
+
+          <div
+            v-if="form.pushFeishuEnabled === '1'"
+            class="channel-config-panel feishu-config-panel"
+          >
+            <div class="channel-panel-head">
+              <div class="channel-panel-title-group">
+                <span class="channel-panel-title">飞书开放平台闭环联动</span>
+                <el-tag
+                  :type="feishuStatusTagType"
+                  size="small"
+                  effect="light"
+                >
+                  {{ feishuStatusTagLabel }}
+                </el-tag>
+              </div>
+              <el-button
+                v-if="feishuConnectTab === 'real'"
+                link
+                type="primary"
+                icon="Refresh"
+                :loading="loadingChats"
+                @click="loadChats(true)"
+              >
+                刷新群列表
+              </el-button>
+            </div>
+
+            <!-- 双模式选择器 -->
+            <div class="feishu-mode-switcher">
+              <div
+                class="mode-option-card"
+                :class="{ 'is-active': feishuConnectTab === 'webhook' }"
+                @click="selectFeishuTab('webhook')"
+              >
+                <div class="mode-option-head">
+                  <span class="mode-option-title">群机器人 Webhook</span>
+                  <el-tag
+                    type="success"
+                    size="small"
+                    effect="plain"
+                  >
+                    推荐个人号 · 30秒秒连
+                  </el-tag>
+                </div>
+                <div class="mode-option-desc">
+                  粘贴 1 条群机器人链接即可推送「纪要结论 + 行动待办」交互卡片，无需开放平台审批，永不报 21001。
+                </div>
+              </div>
+              <div
+                class="mode-option-card"
+                :class="{ 'is-active': feishuConnectTab === 'real' }"
+                @click="selectFeishuTab('real')"
+              >
+                <div class="mode-option-head">
+                  <span class="mode-option-title">飞书应用扫码绑定</span>
+                  <el-tag
+                    type="primary"
+                    size="small"
+                    effect="plain"
+                  >
+                    企业 / 团队组织 · 三件套
+                  </el-tag>
+                </div>
+                <div class="mode-option-desc">
+                  扫码自动创建并绑定应用，支持自动创建飞书云文档 + 群卡片 + 飞书原生任务（个人号请先建免费团队组织）。
+                </div>
+              </div>
+            </div>
+
+            <!-- 模式一：群机器人 Webhook（个人号 / 零门槛） -->
+            <div
+              v-if="feishuConnectTab === 'webhook'"
+              class="feishu-webhook-panel"
+            >
+              <div class="webhook-guide-bar">
+                <span class="guide-badge">怎么拿链接？</span>
+                <span>
+                  打开飞书任意群 → 右上角 <b>群设置</b> → <b>群机器人</b> → <b>添加自定义机器人</b> → 复制 Webhook 地址粘贴到下方即可。
+                </span>
+              </div>
+
+              <el-form-item label="Webhook 地址">
+                <div class="webhook-url-row">
+                  <el-input
+                    v-model="form.feishuWebhookUrl"
+                    placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+                    clearable
+                  />
+                  <el-button
+                    v-hasPermi="['meeting:config:edit']"
+                    type="success"
+                    plain
+                    icon="Promotion"
+                    :loading="testingWebhook"
+                    @click="handleTestWebhook"
+                  >
+                    发送测试卡片
+                  </el-button>
+                </div>
+              </el-form-item>
+
+              <el-form-item label="签名校验密钥">
+                <el-input
+                  v-model="form.feishuWebhookSecret"
+                  type="password"
+                  show-password
+                  placeholder="可选：仅当你在飞书自定义机器人里勾选了「签名校验」时才需要填写；留空保持不变"
+                >
+                  <template
+                    v-if="form.feishuWebhookSecretConfigured"
+                    #append
+                  >
+                    <el-tag
+                      type="success"
+                      size="small"
+                    >
+                      已配置
+                    </el-tag>
+                  </template>
+                </el-input>
+              </el-form-item>
+            </div>
+
+            <!-- 模式二：飞书应用扫码绑定（企业/团队组织） -->
+            <template v-else>
+              <!-- 飞书扫码一键绑定状态横幅 -->
+              <div
+                class="feishu-bind-banner"
+                :class="{ 'is-bound': feishuBound }"
+              >
+                <div class="feishu-bind-info">
+                  <div class="feishu-bind-icon">
+                    <img
+                      v-if="feishuBound && form.feishuBotAvatar"
+                      :src="form.feishuBotAvatar"
+                      :alt="form.feishuBotName || '飞书机器人'"
+                      class="feishu-bot-avatar"
+                    >
+                    <el-icon
+                      v-else
+                      :size="22"
+                    >
+                      <CircleCheckFilled v-if="feishuBound" />
+                      <Iphone v-else />
+                    </el-icon>
+                  </div>
+                  <div class="feishu-bind-text">
+                    <div class="feishu-bind-title">
+                      <template v-if="feishuBound">
+                        <span>已绑定飞书机器人</span>
+                        <span
+                          v-if="form.feishuBotName"
+                          class="bot-name-pill"
+                        >
+                          {{ form.feishuBotName }}
+                        </span>
+                        <code
+                          class="app-id-pill is-clickable"
+                          title="点击复制应用 ID"
+                          @click="copyFeishuAppId"
+                        >
+                          ID: {{ form.feishuAppId }}
+                        </code>
+                      </template>
+                      <template v-else>
+                        手机飞书扫一扫，免填 ID 一键完成绑定
+                      </template>
+                    </div>
+                    <div class="feishu-bind-desc">
+                      <template v-if="feishuBound">
+                        <template v-if="form.feishuBotName">
+                          凭证已安全保存并启用真实联动；在飞书群里搜索并添加「<b>{{ form.feishuBotName }}</b>」后，点右上角刷新即可下拉选群。
+                        </template>
+                        <template v-else>
+                          凭证已安全保存并启用真实联动；若遇到个人号 21001 策略限制，建议切回左侧「群机器人 Webhook」模式。
+                        </template>
+                      </template>
+                      <template v-else>
+                        无需登录飞书开发者后台抄写 App ID 和 App Secret，扫码确认后系统自动创建并绑定专属会议机器人。
+                      </template>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="feishu-bind-actions">
+                  <el-button
+                    v-hasPermi="['meeting:config:edit']"
+                    type="primary"
+                    icon="Iphone"
+                    @click="openQrBindDialog"
+                  >
+                    {{ feishuBound ? '重新扫码换绑' : '飞书扫码一键绑定' }}
+                  </el-button>
+                  <el-button
+                    v-if="feishuBound"
+                    v-hasPermi="['meeting:config:edit']"
+                    type="danger"
+                    plain
+                    :loading="unbinding"
+                    @click="handleUnbindFeishu"
+                  >
+                    解除绑定
+                  </el-button>
+                </div>
+              </div>
+
+              <el-form-item
+                label="默认纪要接收群"
+                class="feishu-chat-item"
+              >
+                <el-select
+                  v-model="form.feishuDefaultChatId"
+                  placeholder="选择默认接收飞书群（支持搜索或手动输入群 ID）"
+                  filterable
+                  allow-create
+                  clearable
+                  style="width: 100%"
+                >
+                  <el-option
+                    v-for="chat in feishuChats"
+                    :key="chat.chatId"
+                    :label="chat.memberCount ? `${chat.name}（${chat.memberCount}人）` : chat.name"
+                    :value="chat.chatId"
+                  >
+                    <div class="chat-option-row">
+                      <span class="chat-option-name">{{ chat.name }}</span>
+                      <span class="chat-option-meta">
+                        {{ chat.memberCount ? `${chat.memberCount}人 · ` : '' }}{{ chat.chatId }}
+                      </span>
+                    </div>
+                  </el-option>
+                </el-select>
+                <div
+                  v-if="feishuBound && feishuChats.length === 0"
+                  class="chat-empty-hint"
+                >
+                  暂未检测到机器人所在的飞书群：请在飞书里打开目标群 → 群设置 → 群机器人 → 添加刚绑定的应用，然后点击右上角「刷新群列表」。
+                </div>
+              </el-form-item>
+
+              <!-- 高级兜底：手动填写 App ID / App Secret（默认折叠） -->
+              <el-collapse
+                v-model="feishuManualPanels"
+                class="feishu-manual-collapse"
+              >
+                <el-collapse-item name="manual">
+                  <template #title>
+                    <span class="manual-collapse-title">
+                      高级选项：手动填写 App ID / App Secret（企业限制扫码建应用时兜底使用）
+                    </span>
+                  </template>
+                  <el-row :gutter="20">
+                    <el-col :span="12">
+                      <el-form-item label="Feishu App ID">
+                        <el-input
+                          v-model="form.feishuAppId"
+                          placeholder="cli_xxxxxxxxxxxxx"
+                        />
+                      </el-form-item>
+                    </el-col>
+                    <el-col :span="12">
+                      <el-form-item label="Feishu App Secret">
+                        <el-input
+                          v-model="form.feishuAppSecret"
+                          type="password"
+                          show-password
+                          placeholder="留空保持不变"
+                        >
+                          <template
+                            v-if="form.feishuAppSecretConfigured"
+                            #append
+                          >
+                            <el-tag
+                              type="success"
+                              size="small"
+                            >
+                              已配置
+                            </el-tag>
+                          </template>
+                        </el-input>
+                      </el-form-item>
+                    </el-col>
+                  </el-row>
+                </el-collapse-item>
+              </el-collapse>
+            </template>
+          </div>
+
+          <el-form-item
+            label="企业微信通道"
+            class="wecom-switch-item"
+          >
             <el-switch
               :model-value="form.pushWecomEnabled === '1'"
               @change="(val: unknown) => { form.pushWecomEnabled = val ? '1' : '0' }"
             />
-            <span class="form-tip push-inline-tip">开启后可选择群机器人 / 自建应用精准私信 / 双路合并；未配置时走 mock 稳定回执</span>
+            <span class="form-tip push-inline-tip">开启后在下方配置企微群机器人 Webhook 或自建应用精准私信（需填写实际企微凭证）</span>
           </el-form-item>
         </div>
 
         <div
           v-if="form.pushWecomEnabled === '1'"
-          class="wecom-config-panel"
+          class="channel-config-panel wecom-config-panel"
         >
           <el-form-item label="企微投递模式">
             <div class="delivery-mode-wrap">
@@ -714,25 +715,14 @@
             <div class="sub-group-title">
               <span>企微自建应用（精准私信 / 日程 / 回调销项）</span>
               <el-tag
-                :type="form.wecomMode === 'real' ? 'success' : 'info'"
+                :type="wecomAppReady ? 'success' : 'info'"
                 size="small"
                 effect="plain"
               >
-                {{ form.wecomMode === 'real' ? '真实模式' : 'mock 演示' }}
+                {{ wecomAppReady ? '应用凭证已就绪' : '凭证待填写' }}
               </el-tag>
             </div>
             <el-row :gutter="16">
-              <el-col :span="12">
-                <el-form-item label="运行模式">
-                  <el-radio-group
-                    :model-value="form.wecomMode"
-                    @update:model-value="handleWecomModeChange"
-                  >
-                    <el-radio-button value="mock">mock 演示</el-radio-button>
-                    <el-radio-button value="real">real 真实</el-radio-button>
-                  </el-radio-group>
-                </el-form-item>
-              </el-col>
               <el-col :span="12">
                 <el-form-item label="CorpID">
                   <el-input
@@ -741,8 +731,6 @@
                   />
                 </el-form-item>
               </el-col>
-            </el-row>
-            <el-row :gutter="16">
               <el-col :span="12">
                 <el-form-item label="AgentID">
                   <el-input
@@ -751,29 +739,27 @@
                   />
                 </el-form-item>
               </el-col>
-              <el-col :span="12">
-                <el-form-item label="应用 Secret">
-                  <el-input
-                    v-model="form.wecomSecret"
-                    type="password"
-                    show-password
-                    placeholder="留空保持不变"
-                  >
-                    <template
-                      v-if="form.wecomSecretConfigured"
-                      #append
-                    >
-                      <el-tag
-                        type="success"
-                        size="small"
-                      >
-                        已配置
-                      </el-tag>
-                    </template>
-                  </el-input>
-                </el-form-item>
-              </el-col>
             </el-row>
+            <el-form-item label="应用 Secret">
+              <el-input
+                v-model="form.wecomSecret"
+                type="password"
+                show-password
+                placeholder="填写企微自建应用 Secret；留空保持不变"
+              >
+                <template
+                  v-if="form.wecomSecretConfigured"
+                  #append
+                >
+                  <el-tag
+                    type="success"
+                    size="small"
+                  >
+                    已配置
+                  </el-tag>
+                </template>
+              </el-input>
+            </el-form-item>
             <el-row :gutter="16">
               <el-col :span="12">
                 <el-form-item label="回调 Token">
@@ -1129,7 +1115,7 @@ const form = reactive<MeetingAIConfig>({
   remindUpcomingEnabled: '1',
   remindUpcomingLeadMinutes: 10,
   remindOverdueEnabled: '1',
-  wecomMode: 'mock',
+  wecomMode: 'real',
   wecomCorpId: '',
   wecomAgentId: '',
   wecomSecret: '',
@@ -1177,6 +1163,14 @@ const effectiveModeLabel = computed(() => {
 const effectiveModeTagType = computed<'success' | 'warning' | 'info'>(() => {
   if (form.llmApiKeyConfigured || testResult.value?.llmOk) return 'success'
   return 'warning'
+})
+
+const wecomAppReady = computed(() => {
+  return Boolean(
+    (form.wecomCorpId || '').trim() &&
+      (form.wecomAgentId || '').trim() &&
+      (form.wecomSecretConfigured || (form.wecomSecret || '').trim())
+  )
 })
 
 const feishuBound = computed(() => {
@@ -1248,11 +1242,6 @@ function handleDeliveryModeChange(val: string | number | boolean | undefined) {
   }
 }
 
-function handleWecomModeChange(val: string | number | boolean | undefined) {
-  const text = String(val ?? '')
-  form.wecomMode = text === 'real' ? 'real' : 'mock'
-}
-
 function applyLlmPreset(preset: 'dashscope' | 'deepseek' | 'ark') {
   form.llmProvider = 'openai_compat'
   if (preset === 'dashscope') {
@@ -1320,7 +1309,7 @@ async function loadConfig() {
         ? Math.min(120, Math.max(1, Math.round(leadMinutes)))
         : 10
       form.remindOverdueEnabled = String(d.remindOverdueEnabled ?? '1') === '0' ? '0' : '1'
-      form.wecomMode = d.wecomMode === 'real' ? 'real' : 'mock'
+      form.wecomMode = 'real'
       form.wecomCorpId = typeof d.wecomCorpId === 'string' ? d.wecomCorpId : ''
       form.wecomAgentId = typeof d.wecomAgentId === 'string' ? d.wecomAgentId : ''
       form.wecomSecret = typeof d.wecomSecret === 'string' ? d.wecomSecret : ''
@@ -1560,25 +1549,32 @@ async function handleTestWebhook() {
 }
 
 async function handleTestWecom() {
+  const url = (form.pushWecomWebhookUrl || '').trim()
+  if (!url) {
+    modal.msgWarning('请先填写企业微信群机器人 Webhook 地址')
+    return
+  }
   testingWecom.value = true
   try {
     const res = await testWecomWebhook({
-      webhookUrl: (form.pushWecomWebhookUrl || '').trim() || undefined,
+      webhookUrl: url,
       webhookSecret: form.pushWecomSecret || undefined,
     })
-    modal.msgSuccess(res.data?.message || '企微测试消息已发送')
+    modal.msgSuccess(res.data?.message || '企微群机器人测试消息已发送')
   } finally {
     testingWecom.value = false
   }
 }
 
 async function handleTestWecomApp() {
+  if (!wecomAppReady.value) {
+    modal.msgWarning('请先填写企微自建应用的 CorpID、AgentID 和应用 Secret 并保存')
+    return
+  }
   testingWecomApp.value = true
   try {
-    const res = await testWecomApp()
-    const data = res.data
-    const modeLabel = data?.mode === 'real' ? '真实模式' : 'mock 演示模式'
-    modal.msgSuccess(`企微自建应用连通正常（${modeLabel}）`)
+    await testWecomApp()
+    modal.msgSuccess('企微自建应用连通正常')
   } finally {
     testingWecomApp.value = false
   }
@@ -1599,9 +1595,10 @@ async function handleSave() {
     const payload: MeetingAIConfig = {
       ...form,
       feishuMode: resolvedFeishuMode,
+      wecomMode: 'real',
     }
     await updateMeetingAIConfig(payload)
-    modal.msgSuccess('AI 引擎与飞书配置已保存并刷新生效')
+    modal.msgSuccess('AI 引擎与推送通道配置已保存并刷新生效')
     await loadConfig()
     await loadChats()
   } finally {
@@ -2180,12 +2177,44 @@ onBeforeUnmount(() => {
   margin-left: 12px;
 }
 
-.wecom-config-panel {
+.channel-config-panel {
   margin-top: 6px;
-  padding: 4px 14px 2px;
+  padding: 14px 16px 4px;
   border-radius: 12px;
   background: #f8fafc;
   border: 1px solid #e2e8f0;
+}
+
+.feishu-config-panel {
+  margin-bottom: 14px;
+}
+
+.channel-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.channel-panel-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.channel-panel-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.wecom-switch-item {
+  margin-top: 4px;
+}
+
+.wecom-config-panel {
+  padding-top: 12px;
 }
 
 .delivery-mode-wrap {

@@ -835,7 +835,7 @@ class MinutesService:
         from module_wecom.message_service import WeComMessageService  # noqa: PLC0415
 
         config = await get_wecom_config(query_db)
-        mode = 'real' if str(config.get('meeting.wecom.mode') or 'mock').strip().lower() == 'real' else 'mock'
+        mode = 'real'
 
         # 1. 参会人（已绑定企微 userid）纪要卡片
         attendees = await MeetingDao.get_attendees_by_meeting(query_db, meeting.meeting_id)

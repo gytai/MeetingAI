@@ -73,7 +73,7 @@ async def get_wecom_oauth_url(
 @wecom_public_controller.post(
     '/auth/login',
     summary='企微 OAuth 免登登录',
-    description='用 OAuth code 换取企微 userid，自动建账号/绑定并签发项目兼容的 JWT Token；mock 模式零密钥可用',
+    description='用企业微信 OAuth code 换取企微 userid，自动建账号/绑定并签发项目兼容的 JWT Token',
 )
 async def wecom_login(
     request: Request,
@@ -81,11 +81,9 @@ async def wecom_login(
     payload: dict[str, Any] = Body(default_factory=dict),
 ) -> Response:
     code = str(payload.get('code') or '').strip()
-    mock_userid = payload.get('mock_userid') or payload.get('mockUserId')
-    mock_name = payload.get('mock_name') or payload.get('mockName')
     try:
         result = await WeComAuthService.login_by_code(
-            query_db, request, code=code, mock_userid=mock_userid, mock_name=mock_name
+            query_db, request, code=code
         )
     except Exception as exc:
         logger.warning(f'企微免登失败: {exc}')
@@ -298,7 +296,7 @@ async def bind_wecom_user(
 @wecom_controller.post(
     '/test',
     summary='企微自建应用连通测试',
-    description='mock 模式返回稳定成功回执；real 模式调用 gettoken 验证凭证',
+    description='调用企业微信 gettoken 与 ticket/get 验证自建应用凭证连通性',
     response_model=DataResponseModel[dict[str, Any]],
     dependencies=[UserInterfaceAuthDependency('meeting:config:edit')],
 )
@@ -318,7 +316,7 @@ async def test_wecom_app(
     return ResponseUtil.success(
         data={
             'ok': True,
-            'mode': 'real' if client.real else 'mock',
+            'mode': 'real',
             'token': token[:16] + '...' if token else '',
             'jsapiTicket': ticket[:16] + '...' if ticket else '',
         }

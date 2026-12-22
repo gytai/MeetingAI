@@ -40,6 +40,7 @@ CREATE TABLE mt_meeting (
   audio_file_path      VARCHAR(500)  DEFAULT ''              COMMENT '完整录音存储路径（供会后离线精校）',
   start_time           DATETIME(3)   DEFAULT NULL            COMMENT '实际开始时间（UTC）',
   end_time             DATETIME(3)   DEFAULT NULL            COMMENT '实际结束时间（UTC）',
+  planned_start_time   DATETIME(3)   DEFAULT NULL            COMMENT '计划开始时间（UTC，供会前提醒）',
   del_flag             CHAR(1)       NOT NULL DEFAULT '0'    COMMENT '删除标志（0存在 2删除）',
   create_by            VARCHAR(64)   DEFAULT ''              COMMENT '创建者',
   create_time          DATETIME(3)   DEFAULT NULL            COMMENT '创建时间（UTC）',
@@ -137,6 +138,9 @@ CREATE TABLE mt_minutes (
   feishu_msg_id        VARCHAR(128)  DEFAULT ''              COMMENT '推送飞书群卡片后的 message_id',
   push_status          CHAR(1)       NOT NULL DEFAULT '0'    COMMENT '飞书同步状态（0未推送 1已推飞书 2推送失败）',
   push_time            DATETIME(3)   DEFAULT NULL            COMMENT '最近一次推送飞书时间（UTC）',
+  wecom_push_status    CHAR(1)       NOT NULL DEFAULT '0'    COMMENT '企微推送状态（0未推送 1已推送 2推送失败）',
+  wecom_push_time      DATETIME(3)   DEFAULT NULL            COMMENT '最近一次推送企微时间（UTC）',
+  wecom_push_message   VARCHAR(255)  DEFAULT ''              COMMENT '最近一次企微推送回执说明',
   create_by            VARCHAR(64)   DEFAULT ''              COMMENT '创建/生成者',
   create_time          DATETIME(3)   DEFAULT NULL            COMMENT '创建时间（UTC）',
   update_by            VARCHAR(64)   DEFAULT ''              COMMENT '修改者',
@@ -370,7 +374,7 @@ INSERT INTO sys_config (config_id, config_name, config_key, config_value, config
   (121, '推送通道-企微开关',             'meeting.push.wecom.enabled',        '0',                                                      'N', 'admin', SYSDATE(), '1=纪要推送/催办走企微通道 0=关闭（企微群机器人仅推送，不支持待办状态回写）'),
   (122, '推送通道-企微机器人Webhook',    'meeting.push.wecom.webhook_url',    '',                                                       'N', 'admin', SYSDATE(), '企微群自定义机器人 Webhook 地址'),
   (123, '推送通道-企微签名密钥',         'meeting.push.wecom.secret',         '',                                                       'N', 'admin', SYSDATE(), '企微机器人签名密钥（可选）'),
-  (124, '企微自建应用-运行模式',         'meeting.wecom.mode',                'mock',                                                   'N', 'admin', SYSDATE(), 'mock=本地模拟回执零密钥可演示；real=调用真实企微开放平台 API'),
+  (124, '企微自建应用-运行模式',         'meeting.wecom.mode',                'real',                                                   'N', 'admin', SYSDATE(), '仅保留真实企微开放平台 API 调用模式'),
   (125, '企微自建应用-CorpID',           'meeting.wecom.corp_id',             '',                                                       'N', 'admin', SYSDATE(), '企业微信 CorpID'),
   (126, '企微自建应用-AgentID',          'meeting.wecom.agent_id',            '',                                                       'N', 'admin', SYSDATE(), '自建应用 AgentID'),
   (127, '企微自建应用-Secret',           'meeting.wecom.secret',              '',                                                       'N', 'admin', SYSDATE(), '自建应用 Secret（敏感，接口脱敏返回）'),
@@ -437,3 +441,17 @@ INSERT INTO sys_job (job_id, job_name, job_group, job_store, job_executor, invok
 (7, '飞书待办状态对账', 'meeting', 'default', 'default', 'module_meeting.jobs.sync_feishu_action_status', '[]', '{}', '0 */10 * * * ?', 'Asia/Shanghai', 60, true, 1, '0', 'admin', SYSDATE(3), '', NULL, '轮询飞书任务状态回写 mt_action_item（幂等）'),
 (8, '逾期待办催办', 'meeting', 'default', 'default', 'module_meeting.jobs.remind_overdue_actions', '[]', '{}', '0 30 9 * * ?', 'Asia/Shanghai', 300, true, 1, '0', 'admin', SYSDATE(3), '', NULL, '每日扫描逾期未完成待办并按已启用通道催办'),
 (9, '会前提醒推送', 'meeting', 'default', 'default', 'module_meeting.jobs.remind_upcoming_meetings', '[]', '{}', '0 */1 * * * ?', 'Asia/Shanghai', 60, true, 1, '0', 'admin', SYSDATE(3), '', NULL, '每分钟扫描 15 分钟内即将开始的会议，幂等发送企微会前提醒卡片（pre_remind_sent 防重）');
+
+-- ============================================================================
+-- 12. Alembic 版本标记
+-- 本脚本已包含 alembic/versions 0001~0007 的全部结构，导入后直接把版本标记到 head，
+-- 避免后续 `ruoyi db upgrade` 从 base 重放迁移时报「重复列 / 表已存在」。
+-- 新增迁移并同步修改本脚本结构时，请一并把下方版本号更新为最新 head。
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS alembic_version (
+  version_num VARCHAR(64) NOT NULL,
+  PRIMARY KEY (version_num)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+DELETE FROM alembic_version;
+INSERT INTO alembic_version (version_num) VALUES ('0007_wecom_closed_loop');

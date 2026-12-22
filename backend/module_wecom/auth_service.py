@@ -40,10 +40,12 @@ class WeComAuthService:
 
     @staticmethod
     async def build_oauth_url(db: AsyncSession | None = None, redirect_uri: str = '', state: str = '') -> str:
-        """构造企微 OAuth 授权 URL（real 用真实 corp_id，mock 用 demo corp）。"""
+        """构造企微 OAuth 授权 URL（需配置 CorpID 与 AgentID）。"""
         config = await get_wecom_config(db)
-        corp_id = str(config.get(KEY_CORP_ID) or '').strip() or 'demo_corp_id'
-        agent_id = str(config.get(KEY_AGENT_ID) or '').strip() or '1000002'
+        corp_id = str(config.get(KEY_CORP_ID) or '').strip()
+        agent_id = str(config.get(KEY_AGENT_ID) or '').strip()
+        if not corp_id or not agent_id:
+            raise RuntimeError('请先配置企业微信自建应用的 CorpID 和 AgentID')
         params = {
             'appid': corp_id,
             'redirect_uri': redirect_uri,
@@ -61,15 +63,15 @@ class WeComAuthService:
         *,
         code: str,
         request: Any,
-        mock_userid: str | None,
-        mock_name: str | None,
+        mock_userid: str | None = None,
+        mock_name: str | None = None,
     ) -> dict[str, str]:
-        """用 code 换取企微 userid（real 调 API；mock 用传入值或默认值）。"""
+        """用 OAuth code 调企微接口换取 userid（已移除 mock 免登模式）。"""
+        _ = mock_userid
         config = await get_wecom_config(db)
-        if not is_real_mode(config):
-            userid = (mock_userid or '').strip() or 'wecom_demo_user'
-            name = (mock_name or '').strip() or '企微演示用户'
-            return {'userid': userid, 'name': name, 'corp_id': str(config.get(KEY_CORP_ID) or '')}
+        code = (code or '').strip()
+        if not code:
+            raise RuntimeError('缺少企业微信 OAuth 授权 code，请通过企业微信授权登录')
 
         client = WeComClient(config, redis=getattr(getattr(request, 'app', None), 'state', None) and getattr(request.app.state, 'redis', None))
         token = await client.get_access_token()
