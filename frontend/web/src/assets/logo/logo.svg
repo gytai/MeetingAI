@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="1024" height="1024">
+  <defs>
+    <!-- Squircle background gradient -->
+    <linearGradient id="bg1" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1E3A8A" />
+      <stop offset="48%" stop-color="#3B82F6" />
+      <stop offset="100%" stop-color="#06B6D4" />
+    </linearGradient>
+    <!-- Soft top-left ambient light -->
+    <radialGradient id="glow1" cx="24%" cy="18%" r="65%">
+      <stop offset="0%" stop-color="#93C5FD" stop-opacity="0.45" />
+      <stop offset="60%" stop-color="#60A5FA" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#1E3A8A" stop-opacity="0" />
+    </radialGradient>
+    <!-- Subtle bottom-right cyan bloom -->
+    <radialGradient id="glow1b" cx="84%" cy="86%" r="55%">
+      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.42" />
+      <stop offset="100%" stop-color="#06B6D4" stop-opacity="0" />
+    </radialGradient>
+    <!-- M ribbon gradient -->
+    <linearGradient id="mGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#E0F2FE" />
+    </linearGradient>
+    <!-- Subtle translucent shadow behind right fold -->
+    <linearGradient id="foldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.96" />
+      <stop offset="100%" stop-color="#BAE6FD" stop-opacity="0.88" />
+    </linearGradient>
+    <!-- Drop shadow for foreground -->
+    <filter id="shadow1" x="-35%" y="-35%" width="170%" height="170%">
+      <feDropShadow dx="0" dy="12" stdDeviation="16" flood-color="#0F172A" flood-opacity="0.22" />
+    </filter>
+    <!-- Soft glow for AI spark -->
+    <filter id="sparkGlow1" x="-50%" y="-50%" width="200%" height="200%">
+      <feDropShadow dx="0" dy="0" stdDeviation="6" flood-color="#FFFFFF" flood-opacity="0.7" />
+    </filter>
+  </defs>
+
+  <!-- Main App Icon Squircle -->
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#bg1)" />
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#glow1)" />
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#glow1b)" />
+  <!-- Crisp glass inner rim -->
+  <rect x="26" y="26" width="460" height="460" rx="110" fill="none" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="3" />
+
+  <!-- Subtle concentric acoustic wave arcs in background -->
+  <circle cx="256" cy="264" r="168" fill="none" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="2" />
+  <circle cx="256" cy="264" r="126" fill="none" stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="2" />
+
+  <!-- Stylized Soundwave "M" Emblem -->
+  <g filter="url(#shadow1)">
+    <!-- Back/right diagonal & leg (subtle layered depth) -->
+    <path
+      d="M 256 296 L 348 188 C 358 176 376 183 376 199 L 376 346"
+      fill="none"
+      stroke="url(#foldGrad)"
+      stroke-width="46"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+    <!-- Front/left leg & diagonal into valley -->
+    <path
+      d="M 136 346 L 136 199 C 136 183 154 176 164 188 L 256 296"
+      fill="none"
+      stroke="url(#mGrad)"
+      stroke-width="46"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+    <!-- Center soundwave pulse bar hovering above the M valley -->
+    <rect x="239" y="142" width="34" height="74" rx="17" fill="#FFFFFF" opacity="0.95" />
+    <!-- Subtle side voice-wave accent pills -->
+    <rect x="78" y="240" width="24" height="64" rx="12" fill="#FFFFFF" opacity="0.45" />
+    <rect x="410" y="240" width="24" height="64" rx="12" fill="#FFFFFF" opacity="0.45" />
+  </g>
+
+  <!-- Crisp 4-point AI Sparkle Star (top-right) -->
+  <g filter="url(#sparkGlow1)">
+    <path
+      d="M 384 92 C 384 114 394 124 416 124 C 394 124 384 134 384 156 C 384 134 374 124 352 124 C 374 124 384 114 384 92 Z"
+      fill="#FFFFFF"
+    />
+  </g>
+</svg>

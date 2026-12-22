@@ -378,6 +378,15 @@ onBeforeUnmount(() => {
   padding: 0 2px;
 }
 
+.voice-head > div:first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.voice-head .el-button {
+  flex-shrink: 0;
+}
+
 .voice-status-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -392,6 +401,8 @@ onBeforeUnmount(() => {
   border-radius: 12px;
   background: #f8fafc;
   border: 1px solid #eef2f9;
+  min-width: 0;
+  box-sizing: border-box;
 
   span {
     font-size: 11px;
@@ -402,6 +413,8 @@ onBeforeUnmount(() => {
     font-size: 15px;
     color: #0f172a;
     font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
 }
 
@@ -428,15 +441,23 @@ onBeforeUnmount(() => {
   font-weight: 600;
   line-height: 1.6;
   color: #1e3a8a;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .voice-record-btn {
-  height: 46px;
+  height: 48px;
+  min-height: 48px;
   font-weight: 700;
+  margin-left: 0;
 }
 
 .voice-record-tip {
   margin: 9px 0 12px;
+}
+
+.voice-record-card :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 
 .voice-error {
@@ -444,6 +465,7 @@ onBeforeUnmount(() => {
   font-size: 12px;
   line-height: 1.5;
   color: #dc2626;
+  overflow-wrap: anywhere;
 }
 
 .voice-file-input {
@@ -452,5 +474,15 @@ onBeforeUnmount(() => {
 
 .voice-delete-tip {
   margin-bottom: 10px;
+}
+
+@media (max-width: 340px) {
+  .voice-stat {
+    padding: 8px 10px;
+  }
+
+  .voice-stat b {
+    font-size: 14px;
+  }
 }
 </style>

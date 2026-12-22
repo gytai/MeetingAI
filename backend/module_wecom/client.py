@@ -1,8 +1,7 @@
 """企业微信自建应用 API 客户端（access_token / jsapi_ticket 缓存 + JSSDK 签名）。
 
-- 缓存：Redis 优先，进程内存兜底（测试环境无 Redis 也能稳定运行）。
-- mock 模式：零密钥返回稳定模拟值，本地演示/单测无需真实企微凭证。
-- real 模式：httpx.AsyncClient 调用企微开放平台 gettoken / ticket/get。
+- 缓存：Redis 优先，进程内存兜底。
+- 仅支持真实企微接口调用（已移除 mock 模式），缺少凭证时返回明确错误。
 """
 
 from __future__ import annotations
@@ -11,7 +10,7 @@ import hashlib
 import time
 from typing import Any
 
-from module_wecom.config import KEY_AGENT_ID, KEY_CORP_ID, KEY_SECRET, is_real_mode
+from module_wecom.config import KEY_AGENT_ID, KEY_CORP_ID, KEY_SECRET
 
 _ACCESS_TOKEN_CACHE_KEY = 'wecom:access_token'
 _JSAPI_TICKET_CACHE_KEY = 'wecom:jsapi_ticket'
@@ -31,7 +30,7 @@ class WeComClient:
         self.corp_id = str(config.get(KEY_CORP_ID) or '').strip()
         self.agent_id = str(config.get(KEY_AGENT_ID) or '').strip()
         self.secret = str(config.get(KEY_SECRET) or '').strip()
-        self.real = is_real_mode(config) and bool(self.corp_id and self.secret)
+        self.real = True
 
     def _cache_key(self, base: str) -> str:
         suffix = hashlib.md5(f'{self.corp_id}:{self.agent_id}'.encode('utf-8')).hexdigest()[:12]
@@ -62,13 +61,12 @@ class WeComClient:
 
     async def get_access_token(self) -> str:
         """获取 access_token（缓存优先）。"""
+        if not self.corp_id or not self.secret:
+            raise RuntimeError('请先配置企业微信自建应用的 CorpID 和应用 Secret')
         cached = await self._cache_get(_ACCESS_TOKEN_CACHE_KEY)
         if cached:
             return cached
-        if not self.real:
-            token = f'mock_access_token_{self.corp_id or "demo"}_{int(time.time() // _TOKEN_TTL_SECONDS)}'
-        else:
-            token = await self._fetch_access_token()
+        token = await self._fetch_access_token()
         await self._cache_set(_ACCESS_TOKEN_CACHE_KEY, token, _TOKEN_TTL_SECONDS)
         return token
 
@@ -88,13 +86,12 @@ class WeComClient:
 
     async def get_jsapi_ticket(self) -> str:
         """获取 jsapi_ticket（缓存优先）。"""
+        if not self.corp_id or not self.secret:
+            raise RuntimeError('请先配置企业微信自建应用的 CorpID 和应用 Secret')
         cached = await self._cache_get(_JSAPI_TICKET_CACHE_KEY)
         if cached:
             return cached
-        if not self.real:
-            ticket = f'mock_jsapi_ticket_{self.corp_id or "demo"}_{int(time.time() // _TICKET_TTL_SECONDS)}'
-        else:
-            ticket = await self._fetch_jsapi_ticket()
+        ticket = await self._fetch_jsapi_ticket()
         await self._cache_set(_JSAPI_TICKET_CACHE_KEY, ticket, _TICKET_TTL_SECONDS)
         return ticket
 
@@ -126,5 +123,5 @@ class WeComClient:
             'timestamp': timestamp,
             'nonceStr': nonce_str,
             'signature': signature,
-            'mode': 'real' if self.real else 'mock',
+            'mode': 'real',
         }

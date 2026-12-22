@@ -1,28 +1,21 @@
 """企业微信日程同步服务（oa/schedule/add|update|del）。
 
-- mock 模式：返回确定性 schedule_id（按 meeting_id 派生），零密钥可演示/单测；
-- real 模式：httpx.AsyncClient 调用企微开放平台，失败向上抛错由调用方降级为告警。
+仅支持真实企微开放平台接口调用（已移除 mock 模式），未配置凭证或调用失败时向上抛错由调用方降级为告警。
 """
 
 from __future__ import annotations
 
-import hashlib
 from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module_wecom.client import WeComClient
-from module_wecom.config import get_wecom_config, is_real_mode
+from module_wecom.config import get_wecom_config, is_app_configured
 
 
 class WeComScheduleService:
     """企微日程增删改服务。"""
-
-    @staticmethod
-    def mock_schedule_id(meeting_id: int) -> str:
-        digest = hashlib.md5(f'wecom-schedule-{meeting_id}'.encode('utf-8')).hexdigest()[:16]
-        return f'wecom_sched_{digest}'
 
     @staticmethod
     def _format_time(value: datetime | None) -> str:
@@ -62,12 +55,8 @@ class WeComScheduleService:
     ) -> dict[str, Any]:
         """创建企微日程，返回 {'ok', 'schedule_id', 'mode'}。"""
         config = await get_wecom_config(db)
-        if not is_real_mode(config):
-            return {
-                'ok': True,
-                'mode': 'mock',
-                'schedule_id': cls.mock_schedule_id(meeting_id),
-            }
+        if not is_app_configured(config):
+            raise RuntimeError('请先配置企业微信自建应用 CorpID、AgentID 和应用 Secret')
         client = WeComClient(config, redis=redis)
         token = await client.get_access_token()
         payload: dict[str, Any] = {
@@ -111,10 +100,10 @@ class WeComScheduleService:
         attendees: list[dict[str, Any]] | None = None,
         redis: Any | None = None,
     ) -> dict[str, Any]:
-        """更新企微日程；mock 模式下返回确定性 schedule_id。"""
+        """更新企微日程。"""
         config = await get_wecom_config(db)
-        if not is_real_mode(config):
-            return {'ok': True, 'mode': 'mock', 'schedule_id': schedule_id or cls.mock_schedule_id(meeting_id)}
+        if not is_app_configured(config):
+            raise RuntimeError('请先配置企业微信自建应用 CorpID、AgentID 和应用 Secret')
         client = WeComClient(config, redis=redis)
         token = await client.get_access_token()
         payload: dict[str, Any] = {
@@ -152,10 +141,10 @@ class WeComScheduleService:
         meeting_id: int,
         redis: Any | None = None,
     ) -> dict[str, Any]:
-        """删除企微日程；mock 模式返回稳定成功回执。"""
+        """删除企微日程。"""
         config = await get_wecom_config(db)
-        if not is_real_mode(config):
-            return {'ok': True, 'mode': 'mock', 'schedule_id': schedule_id}
+        if not is_app_configured(config):
+            raise RuntimeError('请先配置企业微信自建应用 CorpID、AgentID 和应用 Secret')
         client = WeComClient(config, redis=redis)
         token = await client.get_access_token()
         import httpx  # noqa: PLC0415

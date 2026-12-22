@@ -39,6 +39,8 @@ export interface WecomJssdkSignature {
 export interface WecomAppTestResult {
   ok: boolean
   mode?: string
+  latencyMs?: number
+  message?: string
   token?: string
   jsapiTicket?: string
 }
@@ -254,10 +256,17 @@ export async function bindWecomUser(payload: {
   return { ...res, data: result }
 }
 
-export function testWecomApp() {
+export function testWecomApp(payload?: { corpId?: string; agentId?: string; secret?: string }) {
   return request<DataResponse<WecomAppTestResult>>({
     url: '/wecom/test',
     method: 'post',
+    data: payload
+      ? {
+          corpId: payload.corpId ?? '',
+          agentId: payload.agentId ?? '',
+          secret: payload.secret ?? '',
+        }
+      : undefined,
     headers: { repeatSubmit: false },
     timeout: 20000,
   })

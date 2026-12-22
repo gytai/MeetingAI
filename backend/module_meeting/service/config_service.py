@@ -1,3 +1,4 @@
+import time
 from typing import Any
 
 from redis import asyncio as aioredis
@@ -66,7 +67,7 @@ class MeetingConfigService:
         ('remind_upcoming_lead_minutes', 'meeting.remind.upcoming.lead_minutes', '会前提醒-提前分钟数', '10', False),
         ('remind_overdue_enabled', 'meeting.remind.overdue.enabled', '逾期待办催办-总开关', '1', False),
         # 企微自建应用（方案 1 全闭环）
-        ('wecom_mode', 'meeting.wecom.mode', '企微自建应用-运行模式', 'mock', False),
+        ('wecom_mode', 'meeting.wecom.mode', '企微自建应用-运行模式', 'real', False),
         ('wecom_corp_id', 'meeting.wecom.corp_id', '企微自建应用-CorpID', '', False),
         ('wecom_agent_id', 'meeting.wecom.agent_id', '企微自建应用-AgentID', '', False),
         ('wecom_secret', 'meeting.wecom.secret', '企微自建应用-Secret', '', True),
@@ -296,32 +297,99 @@ class MeetingConfigService:
 
         return await cls.get_ai_config_services(query_db)
 
+    SENSITIVE_TEST_FIELDS: frozenset[str] = frozenset(
+        {
+            'llm_api_key',
+            'feishu_app_secret',
+            'feishu_webhook_secret',
+            'push_wecom_secret',
+            'wecom_secret',
+            'wecom_callback_token',
+            'wecom_callback_aes_key',
+        }
+    )
+
+    @classmethod
+    def _build_test_overrides(cls, override_model: MeetingAIConfigModel | None) -> dict[str, Any] | None:
+        """从实时表单模型提取覆盖参数，脱敏/空密钥统一回退数据库已存值。"""
+        if override_model is None:
+            return None
+        explicit_fields = set(getattr(override_model, 'model_fields_set', set()) or set())
+        if not explicit_fields:
+            return None
+        payload = override_model.model_dump(include=explicit_fields)
+        overrides: dict[str, Any] = {}
+        for key, val in payload.items():
+            if val is None:
+                continue
+            if key in cls.SENSITIVE_TEST_FIELDS:
+                if cls.is_masked_or_empty(None if val is None else str(val)):
+                    continue
+            elif isinstance(val, str) and not val.strip():
+                continue
+            overrides[key] = val
+        return overrides or None
+
     @classmethod
     async def test_ai_config_services(
         cls,
         query_db: AsyncSession,
         override_model: MeetingAIConfigModel | None = None,
+        scope: str = 'all',
     ) -> dict[str, Any]:
         """
-        测试当前大模型与飞书配置连通性（支持优先使用前端传入的实时表单参数）。
+        测试当前大模型与飞书配置连通性（向后兼容聚合接口；scope=all|llm|feishu）。
 
         :param query_db: 异步数据库会话
         :param override_model: 可选的未保存表单参数
+        :param scope: 测试范围（默认 all 保持原有聚合返回结构）
         :return: 连通性测试结果字典
         """
         from module_ai.providers.factory import AIProviderFactory  # noqa: PLC0415
 
-        overrides: dict[str, Any] | None = None
-        if override_model is not None:
-            overrides = override_model.model_dump()
-            if cls.is_masked_or_empty(overrides.get('llm_api_key')):
-                overrides.pop('llm_api_key', None)
-            if cls.is_masked_or_empty(overrides.get('feishu_app_secret')):
-                overrides.pop('feishu_app_secret', None)
-            if cls.is_masked_or_empty(overrides.get('feishu_webhook_secret')):
-                overrides.pop('feishu_webhook_secret', None)
-
+        overrides = cls._build_test_overrides(override_model)
+        normalized_scope = (scope or 'all').strip().lower()
+        if normalized_scope == 'llm':
+            return await AIProviderFactory.test_llm_connectivity(query_db, overrides=overrides)
+        if normalized_scope == 'feishu':
+            return await AIProviderFactory.test_feishu_connectivity(query_db, overrides=overrides)
         return await AIProviderFactory.test_connectivity(query_db, overrides=overrides)
+
+    @classmethod
+    async def test_llm_config_services(
+        cls,
+        query_db: AsyncSession,
+        override_model: MeetingAIConfigModel | None = None,
+    ) -> dict[str, Any]:
+        """仅测试大模型（LLM）配置连通性，不探测飞书与企业微信。"""
+        from module_ai.providers.factory import AIProviderFactory  # noqa: PLC0415
+
+        overrides = cls._build_test_overrides(override_model)
+        return await AIProviderFactory.test_llm_connectivity(query_db, overrides=overrides)
+
+    @classmethod
+    async def test_speech_config_services(
+        cls,
+        query_db: AsyncSession,
+        override_model: MeetingAIConfigModel | None = None,
+    ) -> dict[str, Any]:
+        """仅测试语音识别（ASR）配置连通性，不探测飞书与企业微信。"""
+        from module_ai.providers.factory import AIProviderFactory  # noqa: PLC0415
+
+        overrides = cls._build_test_overrides(override_model)
+        return await AIProviderFactory.test_asr_connectivity(query_db, overrides=overrides)
+
+    @classmethod
+    async def test_feishu_config_services(
+        cls,
+        query_db: AsyncSession,
+        override_model: MeetingAIConfigModel | None = None,
+    ) -> dict[str, Any]:
+        """仅测试飞书配置连通性（支持表单实时凭证/Webhook），不探测大模型或企微。"""
+        from module_ai.providers.factory import AIProviderFactory  # noqa: PLC0415
+
+        overrides = cls._build_test_overrides(override_model)
+        return await AIProviderFactory.test_feishu_connectivity(query_db, overrides=overrides)
 
     @classmethod
     async def check_service_health_services(cls, query_db: AsyncSession) -> dict[str, Any]:
@@ -538,8 +606,21 @@ class MeetingConfigService:
         cfg_secret_row = existing_map.get('meeting.push.wecom.secret')
         cfg_secret = (cfg_secret_row.config_value or '').strip() if cfg_secret_row else ''
         effective_url = (webhook_url or '').strip() or cfg_url
+        if not effective_url:
+            return {
+                'ok': False,
+                'mode': 'real',
+                'latencyMs': 0,
+                'message': '请先填写企业微信群机器人 Webhook 地址',
+            }
         effective_secret = cfg_secret if cls.is_masked_or_empty(webhook_secret) else str(webhook_secret or '').strip()
 
         channel = WeComChannel(webhook_url=effective_url, secret=effective_secret)
+        start = time.perf_counter()
         res = await channel.test_connection(query_db)
-        return res
+        latency_ms = int((time.perf_counter() - start) * 1000)
+        merged = dict(res or {})
+        merged['ok'] = bool(merged.get('ok', True))
+        merged['latencyMs'] = latency_ms
+        merged['message'] = merged.get('message') or '企微群机器人测试消息已发送'
+        return merged

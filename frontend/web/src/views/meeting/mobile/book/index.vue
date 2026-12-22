@@ -40,24 +40,20 @@
         </el-form-item>
         <div class="book-time-grid">
           <el-form-item label="计划开始时间">
-            <el-date-picker
-              v-model="form.plannedStartTime"
-              type="datetime"
-              value-format="YYYY-MM-DD HH:mm:ss"
-              format="YYYY-MM-DD HH:mm"
-              placeholder="选择开始时间"
-              style="width: 100%"
-            />
+            <input
+              v-model="plannedStartLocal"
+              type="datetime-local"
+              class="m-native-datetime"
+              aria-label="计划开始时间"
+            >
           </el-form-item>
           <el-form-item label="计划结束时间">
-            <el-date-picker
-              v-model="form.plannedEndTime"
-              type="datetime"
-              value-format="YYYY-MM-DD HH:mm:ss"
-              format="YYYY-MM-DD HH:mm"
-              placeholder="选择结束时间"
-              style="width: 100%"
-            />
+            <input
+              v-model="plannedEndLocal"
+              type="datetime-local"
+              class="m-native-datetime"
+              aria-label="计划结束时间"
+            >
           </el-form-item>
         </div>
         <el-form-item label="会议地点">
@@ -199,7 +195,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { addMeeting, listWecomUsers, type MeetingForm } from '@/api/meeting'
@@ -229,6 +225,37 @@ const form = reactive({
   plannedEndTime: '',
   location: '',
   syncWecomSchedule: true,
+})
+
+/** 将 YYYY-MM-DD HH:mm:ss 转为原生 datetime-local 需要的 YYYY-MM-DDTHH:mm。 */
+function toLocalDateTimeInput(value: string): string {
+  if (!value) return ''
+  const matched = value.trim().match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})/)
+  return matched ? `${matched[1]}T${matched[2]}` : ''
+}
+
+/** 将原生 datetime-local 的值还原为原接口/校验使用的 YYYY-MM-DD HH:mm:ss。 */
+function fromLocalDateTimeInput(value: string): string {
+  if (!value) return ''
+  const normalized = value.trim().replace('T', ' ')
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(normalized)) {
+    return `${normalized}:00`
+  }
+  return normalized
+}
+
+const plannedStartLocal = computed({
+  get: () => toLocalDateTimeInput(form.plannedStartTime),
+  set: (value: string) => {
+    form.plannedStartTime = fromLocalDateTimeInput(value)
+  },
+})
+
+const plannedEndLocal = computed({
+  get: () => toLocalDateTimeInput(form.plannedEndTime),
+  set: (value: string) => {
+    form.plannedEndTime = fromLocalDateTimeInput(value)
+  },
 })
 
 function isSelected(wecomUserid: string): boolean {
@@ -400,11 +427,17 @@ onMounted(() => {
 
 .book-head {
   padding: 4px 2px 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
 }
 
 .book-back {
-  padding: 0;
+  padding: 0 8px;
+  margin-left: -8px;
   margin-bottom: 4px;
+  min-height: 44px;
+  font-size: 13px;
 }
 
 .book-form {
@@ -419,6 +452,33 @@ onMounted(() => {
   gap: 0 12px;
 }
 
+.m-native-datetime {
+  width: 100%;
+  min-height: 44px;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border: 1px solid #dcdfe6;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 16px;
+  line-height: 1.4;
+  font-family: inherit;
+  -webkit-appearance: none;
+  appearance: none;
+  outline: none;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.m-native-datetime:focus {
+  border-color: #409eff;
+  box-shadow: 0 0 0 2px rgba(64, 158, 255, 0.14);
+}
+
+.m-native-datetime::-webkit-date-and-time-value {
+  text-align: left;
+}
+
 .book-sync-row {
   display: flex;
   align-items: center;
@@ -428,6 +488,15 @@ onMounted(() => {
   border-radius: 12px;
   background: #f8fbff;
   border: 1px solid #dbeafe;
+}
+
+.book-sync-row > div:first-child {
+  min-width: 0;
+  flex: 1;
+}
+
+.book-sync-row .el-switch {
+  flex-shrink: 0;
 }
 
 .book-sync-title {
@@ -444,6 +513,11 @@ onMounted(() => {
   margin-bottom: 12px;
 }
 
+.attendee-tools .el-button {
+  min-height: 44px;
+  margin-left: 0;
+}
+
 .selected-attendees {
   display: flex;
   flex-wrap: wrap;
@@ -454,28 +528,55 @@ onMounted(() => {
 .attendee-chip {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 4px 8px 4px 10px;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 6px 4px 10px;
   border-radius: 999px;
   background: #eff6ff;
   border: 1px solid #bfdbfe;
   font-size: 12px;
   color: #1d4ed8;
+  box-sizing: border-box;
+}
+
+.attendee-chip-name {
+  min-width: 0;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .attendee-chip-id {
   font-size: 10px;
   color: #60a5fa;
+  min-width: 0;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .attendee-chip-remove {
   border: none;
   background: transparent;
   color: #3b82f6;
-  font-size: 15px;
+  font-size: 18px;
   line-height: 1;
   cursor: pointer;
-  padding: 0 2px;
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border-radius: 50%;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.attendee-chip-remove:active {
+  background: rgba(59, 130, 246, 0.14);
 }
 
 .manual-add {
@@ -495,14 +596,32 @@ onMounted(() => {
 
 .manual-row {
   display: grid;
-  grid-template-columns: 1fr 1fr auto;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
+}
+
+.manual-row .el-input {
+  min-width: 0;
+}
+
+.manual-row .el-button {
+  grid-column: 1 / -1;
+  width: 100%;
+  min-height: 44px;
+  margin-left: 0;
+}
+
+@media (max-width: 340px) {
+  .manual-row {
+    grid-template-columns: 1fr;
+  }
 }
 
 .bound-users-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   margin-bottom: 8px;
   font-size: 12px;
   font-weight: 600;
@@ -522,19 +641,31 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 240px;
+  max-height: 280px;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .bound-user-item {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
+  gap: 10px;
+  min-height: 48px;
+  padding: 10px 12px;
   border-radius: 10px;
   border: 1px solid #eef2f9;
   background: #ffffff;
   cursor: pointer;
+  box-sizing: border-box;
+}
+
+.bound-user-item:active {
+  background: #f8fbff;
+}
+
+.bound-user-item .el-checkbox {
+  flex-shrink: 0;
+  height: 44px;
 }
 
 .bound-user-info {
@@ -542,23 +673,38 @@ onMounted(() => {
   flex-direction: column;
   gap: 1px;
   min-width: 0;
+  flex: 1;
 }
 
 .bound-user-name {
   font-size: 13px;
   font-weight: 600;
   color: #0f172a;
+  overflow-wrap: anywhere;
 }
 
 .bound-user-meta {
   font-size: 11px;
   color: #94a3b8;
   word-break: break-all;
+  line-height: 1.45;
 }
 
 .book-submit {
   height: 48px;
+  min-height: 48px;
   font-size: 15px;
   font-weight: 700;
+  margin-left: 0;
+}
+
+@media (max-width: 360px) {
+  .attendee-chip-name {
+    max-width: 106px;
+  }
+
+  .attendee-chip-id {
+    max-width: 72px;
+  }
 }
 </style>

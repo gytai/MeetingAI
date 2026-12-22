@@ -6,25 +6,18 @@
 - update_action_card：用 response_code 原地更新卡片为处理中/已完成；
 - send_overdue_reminder_to_user：逾期待办私发催办卡片。
 
-mock 模式返回稳定 msgId / response_code，零密钥本地可演示；real 模式走 httpx 调 message/send。
+仅支持真实企微接口调用（已移除 mock 模式），未配置自建应用凭证时报错提示。
 """
 
 from __future__ import annotations
 
-import hashlib
-import time
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module_wecom.client import WeComClient
-from module_wecom.config import KEY_AGENT_ID, get_wecom_config, is_real_mode
+from module_wecom.config import KEY_AGENT_ID, get_wecom_config, is_app_configured
 from utils.time_util import TimezoneUtil
-
-
-def _stable_id(prefix: str, *parts: Any) -> str:
-    digest = hashlib.md5('|'.join(str(p) for p in parts).encode('utf-8')).hexdigest()[:16]
-    return f'{prefix}_{digest}'
 
 
 class WeComMessageService:
@@ -39,14 +32,13 @@ class WeComMessageService:
         payload: dict[str, Any],
         redis: Any | None = None,
     ) -> dict[str, Any]:
-        """统一发送入口：mock 返回稳定回执；real 调 message/send。"""
+        """统一发送入口：校验凭证后调企微 message/send。"""
         config = await get_wecom_config(db)
         targets = [u for u in (userids or []) if str(u).strip()]
         if not targets:
-            return {'ok': True, 'mode': 'mock' if not is_real_mode(config) else 'real', 'sent': 0, 'msgId': ''}
-        if not is_real_mode(config):
-            msg_id = _stable_id('wecom_msg', ','.join(sorted(targets)), repr(sorted(payload.items())))
-            return {'ok': True, 'mode': 'mock', 'sent': len(targets), 'msgId': msg_id}
+            return {'ok': True, 'mode': 'real', 'sent': 0, 'msgId': ''}
+        if not is_app_configured(config):
+            raise RuntimeError('请先配置企业微信自建应用 CorpID、AgentID 和应用 Secret')
 
         client = WeComClient(config, redis=redis)
         token = await client.get_access_token()
@@ -152,7 +144,6 @@ class WeComMessageService:
         payload = {'msgtype': 'template_card', 'template_card': card}
         res = await cls._send(db, userids=[userid], payload=payload, redis=redis)
         res['task_id'] = task_id
-        res['response_code'] = _stable_id('wecom_resp', task_id)
         return res
 
     @classmethod
@@ -168,13 +159,8 @@ class WeComMessageService:
         """用回调 response_code 把卡片原地更新为「处理中」或「已完成」。"""
         text = '✅ 已完成' if status == '2' else '🔄 处理中'
         config = await get_wecom_config(db)
-        if not is_real_mode(config):
-            return {
-                'ok': True,
-                'mode': 'mock',
-                'response_code': response_code,
-                'status': status,
-            }
+        if not is_app_configured(config):
+            raise RuntimeError('请先配置企业微信自建应用 CorpID、AgentID 和应用 Secret')
         client = WeComClient(config, redis=redis)
         token = await client.get_access_token()
         payload = {

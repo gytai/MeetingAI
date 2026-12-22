@@ -114,7 +114,6 @@
             <el-radio-group
               class="mobile-action-status"
               :model-value="item.status"
-              size="small"
               :disabled="updatingActionId === item.actionId"
               @change="(val: unknown) => handleActionStatusChange(item, String(val))"
             >
@@ -211,7 +210,8 @@
     <el-dialog
       v-model="speakerDialogOpen"
       title="说话人绑定企微同事"
-      width="92%"
+      width="min(92vw, 440px)"
+      class="speaker-dialog"
       append-to-body
       :close-on-click-modal="false"
     >
@@ -263,15 +263,17 @@
         </div>
       </div>
       <template #footer>
-        <el-button @click="speakerDialogOpen = false">取消</el-button>
-        <el-button
-          type="primary"
-          :loading="savingSpeakers"
-          :disabled="speakerMappings.length === 0"
-          @click="submitSpeakerBindings"
-        >
-          一键绑定
-        </el-button>
+        <div class="speaker-dialog-footer">
+          <el-button @click="speakerDialogOpen = false">取消</el-button>
+          <el-button
+            type="primary"
+            :loading="savingSpeakers"
+            :disabled="speakerMappings.length === 0"
+            @click="submitSpeakerBindings"
+          >
+            一键绑定
+          </el-button>
+        </div>
       </template>
     </el-dialog>
   </div>
@@ -592,11 +594,15 @@ onMounted(() => {
 }
 
 .mobile-back {
-  padding: 0;
+  padding: 0 8px;
+  margin-left: -8px;
+  min-height: 44px;
+  font-size: 13px;
 }
 
 .minutes-hero {
   padding: 2px 2px 0;
+  min-width: 0;
 }
 
 .minutes-hero-meta {
@@ -614,6 +620,15 @@ onMounted(() => {
   line-height: 1.75;
   color: #334155;
   word-break: break-word;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
+
+  :deep(*) {
+    max-width: 100%;
+    box-sizing: border-box;
+  }
 
   :deep(h2),
   :deep(h3),
@@ -622,6 +637,7 @@ onMounted(() => {
     margin: 14px 0 6px;
     line-height: 1.4;
     color: #0f172a;
+    overflow-wrap: anywhere;
   }
 
   :deep(h3) {
@@ -661,6 +677,72 @@ onMounted(() => {
     border-radius: 5px;
     background: #f1f5f9;
     font-size: 12px;
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+
+  :deep(pre) {
+    margin: 8px 0;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: #f1f5f9;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    max-width: 100%;
+    font-size: 12px;
+    line-height: 1.55;
+  }
+
+  :deep(pre code) {
+    display: block;
+    padding: 0;
+    background: transparent;
+    white-space: pre;
+    word-break: normal;
+    min-width: max-content;
+  }
+
+  :deep(table) {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    margin: 8px 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    border-collapse: collapse;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  :deep(th),
+  :deep(td) {
+    padding: 6px 8px;
+    border: 1px solid #e2e8f0;
+    font-size: 12px;
+    line-height: 1.5;
+    text-align: left;
+    vertical-align: top;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+    min-width: 72px;
+  }
+
+  :deep(th) {
+    background: #f8fafc;
+    font-weight: 600;
+    color: #0f172a;
+  }
+
+  :deep(img) {
+    max-width: 100%;
+    height: auto;
+    border-radius: 8px;
+  }
+
+  :deep(a) {
+    color: #2563eb;
+    overflow-wrap: anywhere;
+    word-break: break-all;
   }
 
   :deep(hr) {
@@ -725,7 +807,26 @@ onMounted(() => {
 }
 
 .mobile-action-status {
-  align-self: flex-start;
+  display: flex;
+  width: 100%;
+  align-self: stretch;
+
+  :deep(.el-radio-button) {
+    flex: 1;
+    min-width: 0;
+  }
+
+  :deep(.el-radio-button__inner) {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    min-height: 44px;
+    padding: 0 6px;
+    font-size: 13px;
+    line-height: 1.2;
+    box-sizing: border-box;
+  }
 }
 
 .mobile-receipt {
@@ -774,6 +875,22 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  max-height: 55vh;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding-right: 2px;
+}
+
+.speaker-dialog-footer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+
+  .el-button {
+    flex: 1;
+    min-height: 44px;
+    margin-left: 0;
+  }
 }
 
 .speaker-mapping-tip {

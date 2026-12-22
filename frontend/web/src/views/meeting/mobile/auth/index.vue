@@ -30,46 +30,10 @@
 
     <div class="m-card auth-card">
       <div class="m-card-title">
-        <span>演示模式一键免登</span>
-        <span class="m-tag is-success">本地无企微环境可用</span>
-      </div>
-      <div class="m-muted auth-tip">
-        后端为 mock 模式时可直接模拟一名企微员工进入工作台；real 模式请使用下方企微授权登录。
-      </div>
-      <el-form label-position="top" class="auth-form">
-        <el-form-item label="模拟企微 userid">
-          <el-input
-            v-model="demoUserid"
-            placeholder="demo_user"
-            clearable
-          />
-        </el-form-item>
-        <el-form-item label="模拟员工姓名">
-          <el-input
-            v-model="demoName"
-            placeholder="演示员工"
-            clearable
-          />
-        </el-form-item>
-      </el-form>
-      <el-button
-        type="primary"
-        size="large"
-        round
-        class="m-primary-full"
-        :loading="processing"
-        @click="handleDemoLogin"
-      >
-        演示模式一键企微免登
-      </el-button>
-    </div>
-
-    <div class="m-card auth-card">
-      <div class="m-card-title">
         <span>企业微信授权登录</span>
       </div>
       <div class="m-muted auth-tip">
-        在企微客户端内打开时自动静默授权；若未自动跳转，可点击下方按钮重新发起。
+        在企业微信工作台内打开时会自动静默授权登录；若未自动跳转，可点击下方按钮发起授权。
       </div>
       <el-button
         type="success"
@@ -112,8 +76,6 @@ const router = useRouter()
 const processing = ref(false)
 const oauthLoading = ref(false)
 const errorMsg = ref('')
-const demoUserid = ref('demo_user')
-const demoName = ref('演示员工')
 
 const redirectPath = computed(() => resolveWecomRedirect(route.query.redirect))
 
@@ -125,15 +87,11 @@ function formatError(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback
 }
 
-async function completeLogin(code: string, demo?: { userid: string; name: string }) {
+async function completeLogin(code: string) {
   processing.value = true
   errorMsg.value = ''
   try {
-    const res = await loginByWecomCode({
-      code,
-      mockUserid: demo?.userid,
-      mockName: demo?.name,
-    })
+    const res = await loginByWecomCode({ code })
     const token = res.data?.token || extractWecomToken(res.data)
     if (!token) throw new Error('企微免登未返回有效登录凭证')
     setToken(token)
@@ -150,13 +108,6 @@ async function completeLogin(code: string, demo?: { userid: string; name: string
   } finally {
     processing.value = false
   }
-}
-
-function handleDemoLogin() {
-  void completeLogin('', {
-    userid: demoUserid.value.trim() || 'demo_user',
-    name: demoName.value.trim() || '演示员工',
-  })
 }
 
 async function performOauthRedirect(showError: boolean) {
@@ -253,6 +204,10 @@ onMounted(() => {
   gap: 12px;
 }
 
+.auth-card :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
 .auth-tip {
   margin-top: -4px;
 }
@@ -263,12 +218,15 @@ onMounted(() => {
 
 .auth-login-link {
   margin: 0 !important;
+  min-height: 44px;
 }
 
 .auth-footnote {
   text-align: center;
   font-size: 11px;
+  line-height: 1.55;
   color: #94a3b8;
   word-break: break-all;
+  padding: 0 4px;
 }
 </style>

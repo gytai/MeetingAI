@@ -297,22 +297,36 @@ onMounted(() => {
 
 .home-hero {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
   padding: 2px 2px 0;
 }
 
+.home-hero > div:first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.home-hero .el-button {
+  flex-shrink: 0;
+}
+
 .home-greeting {
   font-size: 20px;
   font-weight: 700;
+  line-height: 1.35;
   color: #0f172a;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .home-sub {
   margin-top: 4px;
   font-size: 12px;
+  line-height: 1.55;
   color: #64748b;
+  overflow-wrap: anywhere;
 }
 
 .quick-chat-card {
@@ -328,17 +342,24 @@ onMounted(() => {
   gap: 10px;
 }
 
+.quick-chat-head > div {
+  min-width: 0;
+}
+
 .quick-chat-title {
   font-size: 15px;
   font-weight: 700;
   color: #0f172a;
   margin-bottom: 4px;
+  line-height: 1.4;
 }
 
 .quick-chat-btn {
   height: 48px;
+  min-height: 48px;
   font-size: 15px;
   font-weight: 700;
+  margin-left: 0;
   box-shadow: 0 14px 24px -16px rgba(37, 99, 235, 0.85);
 }
 
@@ -353,6 +374,7 @@ onMounted(() => {
   flex-direction: column;
   align-items: flex-start;
   gap: 5px;
+  min-height: 92px;
   padding: 12px;
   border-radius: 14px;
   border: 1px solid #e2eaf6;
@@ -361,6 +383,7 @@ onMounted(() => {
   cursor: pointer;
   text-align: left;
   transition: transform 0.15s ease, border-color 0.15s ease;
+  -webkit-tap-highlight-color: transparent;
 
   &:active {
     transform: scale(0.98);
@@ -371,6 +394,7 @@ onMounted(() => {
 .quick-btn-title {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
   font-size: 13px;
   font-weight: 700;
@@ -379,7 +403,9 @@ onMounted(() => {
 
 .quick-btn-sub {
   font-size: 11px;
+  line-height: 1.45;
   color: #94a3b8;
+  overflow-wrap: anywhere;
 }
 
 .quick-badge {
@@ -409,12 +435,17 @@ onMounted(() => {
   background: #ffffff;
   cursor: pointer;
   transition: border-color 0.16s ease, box-shadow 0.16s ease;
+  -webkit-tap-highlight-color: transparent;
 
   &:hover,
   &:focus-visible {
     border-color: #93c5fd;
     box-shadow: 0 8px 20px -16px rgba(37, 99, 235, 0.5);
     outline: none;
+  }
+
+  &:active {
+    background: #f8fbff;
   }
 }
 
@@ -426,11 +457,18 @@ onMounted(() => {
 }
 
 .meeting-item-title {
+  flex: 1;
+  min-width: 0;
   font-size: 14px;
   font-weight: 700;
   line-height: 1.45;
   color: #0f172a;
   word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.meeting-item-top .m-tag {
+  flex-shrink: 0;
 }
 
 .meeting-item-meta {
@@ -445,6 +483,10 @@ onMounted(() => {
     display: inline-flex;
     align-items: center;
     gap: 4px;
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
 }
 
@@ -452,13 +494,26 @@ onMounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
   margin-top: 10px;
 }
 
 .meeting-enter {
+  flex-shrink: 0;
   font-size: 12px;
   font-weight: 600;
   color: #2563eb;
+  white-space: nowrap;
+}
+
+@media (max-width: 340px) {
+  .home-quick-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .home-quick-btn {
+    min-height: 80px;
+  }
 }
 </style>

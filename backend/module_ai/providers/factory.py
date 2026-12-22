@@ -45,6 +45,88 @@ def _parse_int(value: str | None, default: int, *, min_value: int | None = None,
 class AIProviderFactory:
     """根据后台动态配置加载并实例化对应的 LLM / TTS / ASR 供应商。"""
 
+    _LLM_OVERRIDE_FIELDS: tuple[str, ...] = (
+        'mode',
+        'llm_provider',
+        'llm_base_url',
+        'llm_api_key',
+        'llm_fast_model',
+        'llm_strong_model',
+        'llm_fallback_model',
+    )
+    _SPEECH_OVERRIDE_FIELDS: tuple[str, ...] = (
+        'mode',
+        'llm_base_url',
+        'llm_api_key',
+        'asr_provider',
+        'asr_model',
+        'tts_provider',
+        'tts_voice',
+    )
+    _FEISHU_OVERRIDE_FIELDS: tuple[str, ...] = (
+        'feishu_mode',
+        'feishu_app_id',
+        'feishu_app_secret',
+        'feishu_webhook_url',
+        'feishu_webhook_secret',
+    )
+    _SECRET_OVERRIDE_FIELDS: frozenset[str] = frozenset(
+        {'llm_api_key', 'feishu_app_secret', 'feishu_webhook_secret'}
+    )
+
+    @classmethod
+    def _apply_overrides(
+        cls,
+        cfg: AIConfigBundle,
+        overrides: dict[str, Any] | None,
+        fields: tuple[str, ...],
+    ) -> AIConfigBundle:
+        """把表单实时参数合并进配置包。
+
+        - 非敏感字段：非空才覆盖，避免前端只提交部分字段时把已保存配置清空；
+        - 敏感密钥：空串或含 ``******`` 的脱敏占位符自动回退数据库已存密钥。
+        """
+        if not overrides:
+            return cfg
+        for field_name in fields:
+            parts = field_name.split('_')
+            camel_name = parts[0] + ''.join(part[:1].upper() + part[1:] for part in parts[1:])
+            if field_name in overrides:
+                val = overrides.get(field_name)
+            elif camel_name in overrides:
+                val = overrides.get(camel_name)
+            else:
+                continue
+            if val is None:
+                continue
+            text = str(val).strip()
+            if field_name in cls._SECRET_OVERRIDE_FIELDS:
+                if text and '******' not in text:
+                    setattr(cfg, field_name, text)
+            elif text:
+                setattr(cfg, field_name, text)
+        return cfg
+
+    @staticmethod
+    def _recompute_effective_mode(cfg: AIConfigBundle) -> str:
+        """按当前 mode 与 API Key 重新计算生效模式并归一化异常枚举。"""
+        mode_norm = str(cfg.mode or 'auto').strip().lower()
+        if mode_norm not in {'auto', 'mock', 'cloud'}:
+            mode_norm = 'auto'
+        cfg.mode = mode_norm
+        if mode_norm == 'mock':
+            cfg.effective_mode = 'mock'
+        elif mode_norm == 'cloud':
+            cfg.effective_mode = 'cloud'
+        else:
+            cfg.effective_mode = 'cloud' if cfg.llm_api_key else 'mock'
+
+        feishu_mode = str(cfg.feishu_mode or 'mock').strip().lower()
+        if feishu_mode not in {'mock', 'real', 'webhook'}:
+            feishu_mode = 'mock'
+        cfg.feishu_mode = feishu_mode
+        return cfg.effective_mode
+
     @classmethod
     async def load_config(cls, db: AsyncSession) -> AIConfigBundle:
         """
@@ -343,6 +425,223 @@ class AIProviderFactory:
             }
 
     @classmethod
+    async def test_llm_connectivity(
+        cls,
+        db: AsyncSession,
+        overrides: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """仅测试大模型（LLM）配置连通性，绝不探测飞书或企业微信。"""
+        cfg = await cls.load_config(db)
+        cls._apply_overrides(cfg, overrides, cls._LLM_OVERRIDE_FIELDS)
+        cls._recompute_effective_mode(cfg)
+        model = cfg.llm_fast_model
+
+        if cfg.mode == 'cloud' and not cfg.llm_api_key:
+            llm_ok = False
+            llm_latency_ms = 0
+            llm_message = (
+                '当前设置为 cloud 模式，但未配置大模型 API Key'
+                '（meeting.ai.llm.api_key 或 DASHSCOPE_API_KEY）'
+            )
+        elif cfg.effective_mode == 'mock':
+            start = time.perf_counter()
+            await asyncio.sleep(0)
+            llm_ok = True
+            llm_latency_ms = int((time.perf_counter() - start) * 1000)
+            llm_message = '本地演示引擎（mock）运行正常'
+        else:
+            start = time.perf_counter()
+            try:
+                llm = cls.get_llm(cfg, role='fast')
+                probe_result = await llm.chat_json(
+                    '你是一个健康检查探针，仅返回 JSON：{"status":"ok"}',
+                    '请返回 {"status":"ok"}',
+                    temperature=0.0,
+                )
+                llm_latency_ms = int((time.perf_counter() - start) * 1000)
+                llm_ok = isinstance(probe_result, dict)
+                llm_message = f'云端模型（{model}）连通正常'
+            except Exception as exc:
+                llm_latency_ms = int((time.perf_counter() - start) * 1000)
+                logger.warning(f'大模型连通性测试失败: {type(exc).__name__}: {exc}')
+                llm_ok = False
+                llm_message = f'云端模型连通失败（{type(exc).__name__}）：{str(exc)[:160]}'
+
+        return {
+            'ok': llm_ok,
+            'effectiveMode': cfg.effective_mode,
+            'model': model,
+            'latencyMs': llm_latency_ms,
+            'message': llm_message,
+            'llmOk': llm_ok,
+            'llmLatencyMs': llm_latency_ms,
+            'llmMessage': llm_message,
+        }
+
+    @classmethod
+    async def test_asr_connectivity(
+        cls,
+        db: AsyncSession,
+        overrides: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """仅测试语音识别（ASR）配置连通性，支持表单实时参数，绝不探测飞书或企微。"""
+        cfg = await cls.load_config(db)
+        cls._apply_overrides(cfg, overrides, cls._SPEECH_OVERRIDE_FIELDS)
+        cls._recompute_effective_mode(cfg)
+        asr_provider = cfg.asr_provider
+        asr_model = cfg.asr_model
+
+        if cfg.mode == 'cloud' and not cfg.llm_api_key:
+            asr_ok = False
+            asr_latency_ms = 0
+            asr_message = (
+                '当前设置为 cloud 模式，但未配置大模型 API Key'
+                '（meeting.ai.llm.api_key 或 DASHSCOPE_API_KEY）'
+            )
+        elif cfg.effective_mode == 'mock' or asr_provider == 'mock':
+            start = time.perf_counter()
+            await asyncio.sleep(0)
+            asr_ok = True
+            asr_latency_ms = int((time.perf_counter() - start) * 1000)
+            asr_message = '本地演示 ASR（mock）可用'
+        elif not cfg.llm_api_key:
+            asr_ok = False
+            asr_latency_ms = 0
+            asr_message = '未配置云端 API Key，语音识别服务不可达'
+        else:
+            try:
+                asr_ok, asr_latency_ms, asr_message = await probe_realtime_asr(
+                    cfg.llm_base_url,
+                    asr_model,
+                    cfg.llm_api_key,
+                    timeout=4.0,
+                )
+            except Exception as exc:
+                asr_latency_ms = 0
+                asr_ok = False
+                asr_message = f'语音识别服务不可达（{type(exc).__name__}）：{str(exc)[:120]}'
+
+        return {
+            'ok': asr_ok,
+            'effectiveMode': cfg.effective_mode,
+            'asrProvider': asr_provider,
+            'asrModel': asr_model,
+            'asrOk': asr_ok,
+            'asrLatencyMs': asr_latency_ms,
+            'latencyMs': asr_latency_ms,
+            'asrMessage': asr_message,
+            'message': asr_message,
+        }
+
+    @classmethod
+    async def test_speech_connectivity(
+        cls,
+        db: AsyncSession,
+        overrides: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """`test_asr_connectivity` 的语义别名。"""
+        return await cls.test_asr_connectivity(db, overrides=overrides)
+
+    @classmethod
+    async def test_feishu_connectivity(
+        cls,
+        db: AsyncSession,
+        overrides: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """仅测试飞书配置连通性（支持表单实时参数），绝不探测大模型或企业微信。"""
+        cfg = await cls.load_config(db)
+        cls._apply_overrides(cfg, overrides, cls._FEISHU_OVERRIDE_FIELDS)
+        cls._recompute_effective_mode(cfg)
+        feishu_mode = cfg.feishu_mode
+
+        if feishu_mode == 'mock':
+            message = '当前为演示模式（mock）：未配置真实飞书凭证，不发起真实飞书请求'
+            return {
+                'ok': True,
+                'mode': 'mock',
+                'latencyMs': 0,
+                'message': message,
+                'feishuMode': 'mock',
+                'feishuOk': True,
+                'feishuLatencyMs': 0,
+                'feishuMessage': message,
+            }
+
+        if feishu_mode == 'webhook':
+            from module_feishu.feishu_service import FeishuService  # noqa: PLC0415
+
+            webhook_url = (cfg.feishu_webhook_url or '').strip()
+            if not webhook_url:
+                message = '已选择群机器人 Webhook 模式，但尚未填写 Webhook 地址'
+                return {
+                    'ok': False,
+                    'mode': 'webhook',
+                    'latencyMs': 0,
+                    'message': message,
+                    'feishuMode': 'webhook',
+                    'feishuOk': False,
+                    'feishuLatencyMs': 0,
+                    'feishuMessage': message,
+                }
+            if not FeishuService.is_valid_webhook_url(webhook_url):
+                message = (
+                    'Webhook 地址格式不正确，应以 https://open.feishu.cn/open-apis/bot/v2/hook/ '
+                    '或 https://open.larksuite.com/open-apis/bot/v2/hook/ 开头'
+                )
+                return {
+                    'ok': False,
+                    'mode': 'webhook',
+                    'latencyMs': 0,
+                    'message': message,
+                    'feishuMode': 'webhook',
+                    'feishuOk': False,
+                    'feishuLatencyMs': 0,
+                    'feishuMessage': message,
+                }
+            start = time.perf_counter()
+            try:
+                res = await FeishuService.send_webhook_test_card(
+                    webhook_url,
+                    (cfg.feishu_webhook_secret or '').strip(),
+                )
+                elapsed_ms = int((time.perf_counter() - start) * 1000)
+                reported_ms = res.get('latencyMs')
+                latency_ms = (
+                    int(reported_ms)
+                    if isinstance(reported_ms, (int, float)) and reported_ms >= 0
+                    else elapsed_ms
+                )
+                ok = bool(res.get('ok', True))
+                message = str(res.get('message') or ('测试卡片已发送到飞书群' if ok else '测试卡片发送失败'))
+            except Exception as exc:
+                latency_ms = int((time.perf_counter() - start) * 1000)
+                ok = False
+                message = f'飞书 Webhook 连通失败（{type(exc).__name__}）：{str(exc)[:160]}'
+            return {
+                'ok': ok,
+                'mode': 'webhook',
+                'latencyMs': latency_ms,
+                'message': message,
+                'feishuMode': 'webhook',
+                'feishuOk': ok,
+                'feishuLatencyMs': latency_ms,
+                'feishuMessage': message,
+            }
+
+        # real 模式：验证 tenant_access_token 鉴权（含 21001 友好提示）
+        probe = await cls._probe_feishu(cfg)
+        latency_ms = int(probe.get('feishuLatencyMs') or 0)
+        ok = bool(probe.get('feishuOk'))
+        message = str(probe.get('feishuMessage') or '')
+        return {
+            'ok': ok,
+            'mode': 'real',
+            'latencyMs': latency_ms,
+            'message': message,
+            **probe,
+        }
+
+    @classmethod
     async def test_connectivity(
         cls,
         db: AsyncSession,
@@ -356,36 +655,12 @@ class AIProviderFactory:
         :return: 包含 llmOk / llmMessage / feishuOk / feishuMessage 等字段的诊断字典
         """
         cfg = await cls.load_config(db)
-        if overrides:
-            for field_name in (
-                'mode',
-                'llm_provider',
-                'llm_base_url',
-                'llm_api_key',
-                'llm_fast_model',
-                'llm_strong_model',
-                'llm_fallback_model',
-                'feishu_mode',
-                'feishu_app_id',
-                'feishu_app_secret',
-                'feishu_webhook_url',
-                'feishu_webhook_secret',
-            ):
-                if field_name not in overrides:
-                    continue
-                val = overrides.get(field_name)
-                if field_name in {'llm_api_key', 'feishu_app_secret', 'feishu_webhook_secret'}:
-                    if val is not None and str(val).strip() != '':
-                        setattr(cfg, field_name, str(val).strip())
-                elif val is not None:
-                    setattr(cfg, field_name, str(val).strip())
-            mode_norm = (cfg.mode or 'auto').strip().lower()
-            if mode_norm == 'mock':
-                cfg.effective_mode = 'mock'
-            elif mode_norm == 'cloud':
-                cfg.effective_mode = 'cloud'
-            else:
-                cfg.effective_mode = 'cloud' if cfg.llm_api_key else 'mock'
+        cls._apply_overrides(
+            cfg,
+            overrides,
+            cls._LLM_OVERRIDE_FIELDS + cls._FEISHU_OVERRIDE_FIELDS,
+        )
+        cls._recompute_effective_mode(cfg)
 
         feishu_res = await cls._probe_feishu(cfg)
         start = time.perf_counter()

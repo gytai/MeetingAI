@@ -658,9 +658,13 @@ onBeforeUnmount(() => {
 <style scoped>
 .room-page {
   min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
   flex-direction: column;
   background: #f4f6fb;
+  overflow-x: hidden;
+  /* 抵消 MobileLayout 顶部安全区留白，由吸顶唤醒横幅自行承载安全区 */
+  margin-top: calc(-1 * env(safe-area-inset-top));
 }
 
 .wake-banner {
@@ -668,20 +672,23 @@ onBeforeUnmount(() => {
   top: 0;
   z-index: 20;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
   padding: 10px 14px;
+  padding-top: calc(10px + env(safe-area-inset-top));
   background: linear-gradient(90deg, #fff7ed 0%, #fffbeb 100%);
   border-bottom: 1px solid #fed7aa;
   color: #9a3412;
   font-size: 12px;
   font-weight: 600;
   line-height: 1.45;
+  box-sizing: border-box;
 }
 
 .wake-dot {
   width: 8px;
   height: 8px;
+  margin-top: 4px;
   border-radius: 50%;
   background: #f97316;
   flex-shrink: 0;
@@ -691,9 +698,13 @@ onBeforeUnmount(() => {
 
 .wake-text {
   flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .wake-status {
+  flex-shrink: 0;
   font-size: 10px;
   font-weight: 600;
   padding: 2px 7px;
@@ -701,6 +712,28 @@ onBeforeUnmount(() => {
   background: rgba(234, 88, 12, 0.12);
   color: #c2410c;
   white-space: nowrap;
+  max-width: 46vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 400px) {
+  .wake-banner {
+    flex-wrap: wrap;
+    gap: 6px 8px;
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+
+  .wake-text {
+    flex: 1 1 calc(100% - 24px);
+    font-size: 11.5px;
+  }
+
+  .wake-status {
+    margin-left: 16px;
+    max-width: calc(100% - 16px);
+  }
 }
 
 @keyframes wake-pulse {
@@ -716,27 +749,33 @@ onBeforeUnmount(() => {
 }
 
 .room-body {
-  padding: 12px 14px 28px;
+  padding: 12px 14px 24px;
+  padding-bottom: calc(24px + env(safe-area-inset-bottom));
   display: flex;
   flex-direction: column;
   gap: 12px;
+  min-width: 0;
 }
 
 .room-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 10px;
   padding: 2px 2px 0;
+  min-width: 0;
 }
 
 .room-head-left {
+  flex: 1;
   min-width: 0;
 }
 
 .room-back {
-  padding: 0;
+  padding: 0 8px;
+  margin-left: -8px;
   margin-bottom: 2px;
+  min-height: 44px;
   font-size: 12px;
 }
 
@@ -745,13 +784,21 @@ onBeforeUnmount(() => {
   font-weight: 700;
   color: #0f172a;
   line-height: 1.35;
+  overflow-wrap: anywhere;
   word-break: break-word;
+}
+
+.room-head .m-tag {
+  flex-shrink: 0;
+  margin-top: 8px;
+  white-space: nowrap;
 }
 
 .room-stats {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
+  min-width: 0;
 }
 
 .room-stat {
@@ -762,17 +809,43 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 3px;
+  min-width: 0;
+  box-sizing: border-box;
 }
 
 .room-stat-label {
   font-size: 11px;
   color: #94a3b8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .room-stat b {
   font-size: 16px;
   color: #0f172a;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 375px) {
+  .room-stats {
+    gap: 6px;
+  }
+
+  .room-stat {
+    padding: 8px;
+  }
+
+  .room-stat-label {
+    font-size: 10px;
+  }
+
+  .room-stat b {
+    font-size: 14px;
+  }
 }
 
 .room-mic-btn {
@@ -785,6 +858,7 @@ onBeforeUnmount(() => {
   margin-top: 8px;
   font-size: 12px;
   color: #dc2626;
+  overflow-wrap: anywhere;
 }
 
 .room-mic-note {
@@ -801,15 +875,21 @@ onBeforeUnmount(() => {
 .room-transcript-card {
   display: flex;
   flex-direction: column;
+  min-width: 0;
 }
 
 .transcript-scroll {
-  max-height: 44vh;
+  min-height: 150px;
+  max-height: min(44vh, 360px);
   overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 9px;
   padding-right: 2px;
+  min-width: 0;
 }
 
 .transcript-line {
@@ -821,6 +901,9 @@ onBeforeUnmount(() => {
   background: #f8fafc;
   font-size: 13px;
   line-height: 1.55;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .transcript-line.is-interim {
@@ -850,14 +933,33 @@ onBeforeUnmount(() => {
 
 .transcript-text {
   flex: 1;
+  min-width: 0;
   word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .room-end-btn {
-  height: 48px;
+  height: 50px;
+  min-height: 50px;
   font-size: 15px;
   font-weight: 700;
   margin-top: 2px;
   box-shadow: 0 14px 24px -16px rgba(37, 99, 235, 0.85);
+}
+
+@media (max-width: 360px) {
+  .room-body {
+    padding-left: 12px;
+    padding-right: 12px;
+    gap: 10px;
+  }
+
+  .room-title {
+    font-size: 16px;
+  }
+
+  .speaker-badge {
+    max-width: 76px;
+  }
 }
 </style>

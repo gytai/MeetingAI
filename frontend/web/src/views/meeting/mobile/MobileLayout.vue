@@ -55,18 +55,22 @@ function isActive(target: string): boolean {
 <style scoped>
 .m-shell {
   min-height: 100vh;
+  min-height: 100dvh;
   width: 100%;
   max-width: 480px;
   margin: 0 auto;
   background: #f4f6fb;
   box-sizing: border-box;
   position: relative;
+  overflow-x: hidden;
+  z-index: 1;
   box-shadow: 0 0 40px rgba(15, 23, 42, 0.06);
+  padding-top: env(safe-area-inset-top);
   padding-bottom: 24px;
 }
 
 .m-shell.has-tabbar {
-  padding-bottom: calc(78px + env(safe-area-inset-bottom));
+  padding-bottom: calc(76px + env(safe-area-inset-bottom));
 }
 
 .m-tabbar {
@@ -81,6 +85,7 @@ function isActive(target: string): boolean {
   background: rgba(255, 255, 255, 0.96);
   border-top: 1px solid #e6ecf7;
   backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   padding-bottom: env(safe-area-inset-bottom);
   z-index: 30;
 }
@@ -92,11 +97,18 @@ function isActive(target: string): boolean {
   justify-content: center;
   gap: 2px;
   height: 60px;
+  min-height: 52px;
   font-size: 11px;
   font-weight: 500;
   color: #94a3b8;
   text-decoration: none;
-  transition: color 0.18s ease;
+  transition: color 0.18s ease, transform 0.12s ease, opacity 0.12s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.m-tab-item:active {
+  opacity: 0.72;
+  transform: scale(0.96);
 }
 
 .m-tab-item.is-active {
@@ -106,12 +118,40 @@ function isActive(target: string): boolean {
 .m-tab-item.is-active .el-icon {
   transform: translateY(-1px);
 }
+
+@media (max-width: 540px) {
+  .m-shell {
+    max-width: none;
+    width: 100%;
+    margin: 0;
+    box-shadow: none;
+  }
+
+  .m-tabbar {
+    max-width: none;
+    left: 0;
+    transform: none;
+  }
+}
 </style>
 
 <style>
-html,
-body {
+html.is-mobile-route,
+html.is-mobile-route body {
   background: #eef2f9;
+  overflow-x: hidden;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+html.is-mobile-route body {
+  overscroll-behavior-x: none;
+}
+
+html.is-mobile-route #app {
+  overflow-x: hidden;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .m-page {
@@ -120,6 +160,8 @@ body {
   flex-direction: column;
   gap: 14px;
   box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .m-page-head {
@@ -135,6 +177,9 @@ body {
   font-weight: 700;
   letter-spacing: -0.01em;
   color: #0f172a;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .m-page-sub {
@@ -142,6 +187,7 @@ body {
   font-size: 12px;
   line-height: 1.55;
   color: #64748b;
+  overflow-wrap: anywhere;
 }
 
 .m-card {
@@ -151,23 +197,28 @@ body {
   padding: 15px;
   box-shadow: 0 10px 26px -22px rgba(15, 23, 42, 0.55);
   box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .m-card-title {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px 10px;
   margin: 0 0 12px;
   font-size: 14px;
   font-weight: 700;
   color: #0f172a;
+  line-height: 1.4;
 }
 
 .m-muted {
   font-size: 12px;
   line-height: 1.55;
   color: #64748b;
+  overflow-wrap: anywhere;
 }
 
 .m-tag {
@@ -182,6 +233,8 @@ body {
   background: #eff6ff;
   color: #2563eb;
   white-space: nowrap;
+  flex-shrink: 0;
+  max-width: 100%;
 }
 
 .m-tag.is-success {
@@ -208,6 +261,7 @@ body {
   padding: 26px 12px;
   text-align: center;
   font-size: 13px;
+  line-height: 1.55;
   color: #94a3b8;
 }
 
@@ -242,5 +296,128 @@ body {
 .m-card .el-form-item__label {
   font-size: 12px;
   color: #475569;
+}
+
+/* ==================== 手机端 Element Plus 修复（仅 /m 路由生效） ==================== */
+
+html.is-mobile-route .m-primary-full,
+html.is-mobile-route .m-primary-full.el-button {
+  margin-left: 0 !important;
+  width: 100%;
+  min-height: 44px;
+}
+
+html.is-mobile-route .m-card .el-button + .el-button,
+html.is-mobile-route .m-stack .el-button + .el-button,
+html.is-mobile-route .m-page > .el-button + .el-button {
+  margin-left: 0;
+}
+
+/* 防止 iOS Safari 聚焦输入框强制放大页面 */
+html.is-mobile-route input:not([type='checkbox']):not([type='radio']):not([type='file']),
+html.is-mobile-route textarea,
+html.is-mobile-route select,
+html.is-mobile-route .el-input__inner,
+html.is-mobile-route .el-textarea__inner,
+html.is-mobile-route .el-select__input,
+html.is-mobile-route .el-select__wrapper {
+  font-size: 16px !important;
+}
+
+html.is-mobile-route .el-input__wrapper,
+html.is-mobile-route .el-select__wrapper {
+  min-height: 44px;
+  box-sizing: border-box;
+}
+
+html.is-mobile-route .el-input__inner {
+  min-height: 30px;
+}
+
+html.is-mobile-route .el-button {
+  min-height: 40px;
+}
+
+html.is-mobile-route .el-button.is-circle {
+  width: 44px;
+  height: 44px;
+  min-height: 44px;
+  padding: 0;
+}
+
+/* 弹层严格限制宽度，绝不横向溢出手机屏幕 */
+html.is-mobile-route .el-message-box,
+html.is-mobile-route .el-dialog,
+html.is-mobile-route .el-message,
+html.is-mobile-route .el-select-dropdown,
+html.is-mobile-route .el-picker__popper {
+  max-width: calc(100vw - 24px) !important;
+  box-sizing: border-box;
+}
+
+html.is-mobile-route .el-message-box {
+  width: auto;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+html.is-mobile-route .el-dialog {
+  margin-left: auto !important;
+  margin-right: auto !important;
+  border-radius: 16px;
+  overflow-x: hidden;
+}
+
+html.is-mobile-route .el-message {
+  padding: 10px 14px;
+  min-width: 0;
+}
+
+html.is-mobile-route .el-message__content {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+html.is-mobile-route .el-select-dropdown,
+html.is-mobile-route .el-picker__popper {
+  overflow-x: hidden;
+}
+
+html.is-mobile-route .el-message-box__message {
+  overflow-wrap: anywhere;
+}
+
+html.is-mobile-route .el-message-box__btns .el-button + .el-button {
+  margin-left: 10px;
+}
+
+/* 说话人绑定弹窗 */
+html.is-mobile-route .speaker-dialog {
+  width: min(92vw, 440px) !important;
+  max-width: min(92vw, 440px) !important;
+}
+
+html.is-mobile-route .speaker-dialog .el-dialog__body {
+  padding: 12px 16px;
+}
+
+html.is-mobile-route .speaker-dialog .el-dialog__footer {
+  padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+}
+
+@media (max-width: 360px) {
+  .m-page {
+    padding: 12px 12px 16px;
+    gap: 12px;
+  }
+
+  .m-card {
+    padding: 13px;
+    border-radius: 14px;
+  }
+
+  .m-page-title {
+    font-size: 19px;
+  }
 }
 </style>

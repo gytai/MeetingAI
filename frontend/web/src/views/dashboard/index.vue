@@ -662,14 +662,10 @@
               class="engine-test-banner"
               :class="testResultOk ? 'is-ok' : 'is-warn'"
             >
-              <span v-if="testResult.llmMessage">
-                大模型：{{ testResult.llmMessage }} ({{ testResult.llmLatencyMs ?? testResult.latencyMs ?? 0 }}ms)
-              </span>
-              <span v-if="testResult.feishuMessage">
-                飞书：{{ testResult.feishuMessage }} ({{ testResult.feishuLatencyMs ?? 0 }}ms)
-              </span>
-              <span v-if="!testResult.llmMessage && testResult.message">
-                {{ testResult.message }}
+              <span>
+                大模型：{{ testResult.llmMessage || testResult.message }} ({{
+                  testResult.llmLatencyMs ?? testResult.latencyMs ?? 0
+                }}ms)
               </span>
             </div>
 
@@ -862,14 +858,14 @@ import {
   listMeetingActions,
   listMeetings,
   syncActionToFeishu,
-  testMeetingAIConfig,
+  testMeetingLlmConfig,
   unwrapListResponse,
   updateMeetingAction,
-  type AIConfigTestResult,
   type ActionItem,
   type ActionPriority,
   type FeishuChatItem,
   type InterjectMode,
+  type LlmConfigTestResult,
   type MeetingAIConfig,
   type MeetingForm,
   type MeetingItem,
@@ -891,7 +887,7 @@ const totalActionsCount = ref(0)
 const aiConfig = ref<MeetingAIConfig | null>(null)
 const aiConfigDenied = ref(false)
 const testingEngine = ref(false)
-const testResult = ref<AIConfigTestResult | null>(null)
+const testResult = ref<LlmConfigTestResult | null>(null)
 
 const meetingFilter = ref<MeetingTabKey>('all')
 const actionFilter = ref<ActionTabKey>('open')
@@ -1044,9 +1040,7 @@ const effectiveModeTagType = computed<'success' | 'warning' | 'info'>(() => {
 
 const testResultOk = computed(() => {
   if (!testResult.value) return false
-  const llmOk = testResult.value.llmOk !== false
-  const feishuOk = testResult.value.feishuOk !== false
-  return llmOk && feishuOk
+  return testResult.value.ok !== false && testResult.value.llmOk !== false
 })
 
 /* ==================== 数据加载 ==================== */
@@ -1153,13 +1147,20 @@ async function handleSyncActionFeishu(act: ActionItem) {
 async function handleTestEngine() {
   testingEngine.value = true
   try {
-    const res = await testMeetingAIConfig()
+    const res = await testMeetingLlmConfig()
     testResult.value = res.data || null
     if (testResultOk.value) {
-      modal.msgSuccess('AI 引擎连通性检测通过')
+      modal.msgSuccess('AI 大模型引擎连通性检测通过')
     } else {
-      modal.msgWarning('连通性检测存在异常，请查看详情')
+      modal.msgWarning('AI 大模型引擎连通性检测存在异常，请查看详情')
     }
+  } catch (err) {
+    testResult.value = {
+      ok: false,
+      latencyMs: 0,
+      message: err instanceof Error && err.message ? err.message : 'AI 大模型引擎连通性检测失败',
+    }
+    modal.msgWarning('AI 大模型引擎连通性检测失败')
   } finally {
     testingEngine.value = false
   }

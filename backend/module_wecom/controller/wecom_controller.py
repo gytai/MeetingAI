@@ -7,6 +7,7 @@
 （`*/controller/[!_]*.py`）扫描到。
 """
 
+import time
 from typing import Annotated, Any
 
 from fastapi import Body, Query, Request, Response
@@ -24,8 +25,11 @@ from module_meeting.entity.do.meeting_do import MtActionItem
 from module_wecom.auth_service import WeComAuthService
 from module_wecom.client import WeComClient
 from module_wecom.config import (
+    KEY_AGENT_ID,
     KEY_CALLBACK_AES_KEY,
     KEY_CALLBACK_TOKEN,
+    KEY_CORP_ID,
+    KEY_SECRET,
     get_wecom_config,
 )
 from module_wecom.crypto import (
@@ -73,7 +77,7 @@ async def get_wecom_oauth_url(
 @wecom_public_controller.post(
     '/auth/login',
     summary='企微 OAuth 免登登录',
-    description='用 OAuth code 换取企微 userid，自动建账号/绑定并签发项目兼容的 JWT Token；mock 模式零密钥可用',
+    description='用企业微信 OAuth code 换取企微 userid，自动建账号/绑定并签发项目兼容的 JWT Token',
 )
 async def wecom_login(
     request: Request,
@@ -81,11 +85,9 @@ async def wecom_login(
     payload: dict[str, Any] = Body(default_factory=dict),
 ) -> Response:
     code = str(payload.get('code') or '').strip()
-    mock_userid = payload.get('mock_userid') or payload.get('mockUserId')
-    mock_name = payload.get('mock_name') or payload.get('mockName')
     try:
         result = await WeComAuthService.login_by_code(
-            query_db, request, code=code, mock_userid=mock_userid, mock_name=mock_name
+            query_db, request, code=code
         )
     except Exception as exc:
         logger.warning(f'企微免登失败: {exc}')
@@ -298,27 +300,89 @@ async def bind_wecom_user(
 @wecom_controller.post(
     '/test',
     summary='企微自建应用连通测试',
-    description='mock 模式返回稳定成功回执；real 模式调用 gettoken 验证凭证',
+    description='调用企业微信 gettoken 与 ticket/get 验证自建应用凭证连通性；支持传入表单未保存的实时 corpId/agentId/secret',
     response_model=DataResponseModel[dict[str, Any]],
     dependencies=[UserInterfaceAuthDependency('meeting:config:edit')],
 )
 async def test_wecom_app(
     request: Request,
     query_db: Annotated[AsyncSession, DBSessionDependency()],
+    payload: dict[str, Any] | None = Body(default=None),
 ) -> Response:
     config = await get_wecom_config(query_db)
-    redis = getattr(getattr(request, 'app', None), 'state', None) and getattr(request.app.state, 'redis', None)
-    client = WeComClient(config, redis=redis)
+    body = payload if isinstance(payload, dict) else {}
+
+    def _pick_text(*keys: str) -> str:
+        for key in keys:
+            if key in body and body.get(key) is not None:
+                text = str(body.get(key)).strip()
+                if text:
+                    return text
+        return ''
+
+    corp_override = _pick_text('corpId', 'corp_id')
+    agent_override = _pick_text('agentId', 'agent_id')
+    raw_secret = body.get('secret') if 'secret' in body else None
+    secret_text = '' if raw_secret is None else str(raw_secret).strip()
+    secret_override = secret_text if (secret_text and '******' not in secret_text) else ''
+
+    merged_config = dict(config)
+    if corp_override:
+        merged_config[KEY_CORP_ID] = corp_override
+    if agent_override:
+        merged_config[KEY_AGENT_ID] = agent_override
+    if secret_override:
+        merged_config[KEY_SECRET] = secret_override
+
+    if not str(merged_config.get(KEY_CORP_ID) or '').strip() or not str(merged_config.get(KEY_SECRET) or '').strip():
+        message = '请先配置企业微信自建应用的 CorpID 和应用 Secret'
+        return ResponseUtil.failure(
+            msg=message,
+            data={'ok': False, 'mode': 'real', 'latencyMs': 0, 'message': message},
+        )
+
+    # 传入实时表单参数时完全绕过缓存（redis 置空 + 清理内存缓存键），用合并后的凭证实测连通性
+    bypass_cache = bool(body)
+    redis = None if bypass_cache else (
+        getattr(getattr(request, 'app', None), 'state', None) and getattr(request.app.state, 'redis', None)
+    )
+    client = WeComClient(merged_config, redis=redis)
+    if bypass_cache:
+        try:
+            from module_wecom.client import (  # noqa: PLC0415
+                _ACCESS_TOKEN_CACHE_KEY,
+                _JSAPI_TICKET_CACHE_KEY,
+                _MEM_CACHE,
+            )
+
+            _MEM_CACHE.pop(client._cache_key(_ACCESS_TOKEN_CACHE_KEY), None)
+            _MEM_CACHE.pop(client._cache_key(_JSAPI_TICKET_CACHE_KEY), None)
+        except Exception as exc:
+            logger.info(f'企微连通测试清理本地令牌缓存跳过: {exc}')
+    start = time.perf_counter()
     try:
         token = await client.get_access_token()
         ticket = await client.get_jsapi_ticket()
     except Exception as exc:
+        latency_ms = int((time.perf_counter() - start) * 1000)
+        message = str(exc) or '企微连通测试失败'
         logger.warning(f'企微自建应用连通测试失败: {exc}')
-        return ResponseUtil.failure(msg=str(exc) or '企微连通测试失败')
+        return ResponseUtil.failure(
+            msg=message,
+            data={
+                'ok': False,
+                'mode': 'real',
+                'latencyMs': latency_ms,
+                'message': message,
+            },
+        )
+    latency_ms = int((time.perf_counter() - start) * 1000)
     return ResponseUtil.success(
         data={
             'ok': True,
-            'mode': 'real' if client.real else 'mock',
+            'mode': 'real',
+            'latencyMs': latency_ms,
+            'message': '企微自建应用凭证连通正常（access_token 与 jsapi_ticket 获取成功）',
             'token': token[:16] + '...' if token else '',
             'jsapiTicket': ticket[:16] + '...' if ticket else '',
         }

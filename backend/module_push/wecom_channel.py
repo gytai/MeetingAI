@@ -2,7 +2,7 @@
 
 企微群机器人当前仅支持单向推送（文本/markdown/卡片），Webhook 读不回任务状态，
 因此 `update_task_status` 视为不支持（调用方据此记录缺口，不静默降级）。
-未配置 Webhook 或开关关闭时走 mock 模式，返回按内容哈希的稳定假回执，便于本地演示与测试。
+未配置 Webhook 地址时直接报错提示，不走 mock 假回执。
 """
 
 import base64
@@ -29,10 +29,6 @@ class WeComChannel(PushChannel):
         self.webhook_url = (webhook_url or '').strip()
         self.secret = (secret or '').strip()
 
-    @property
-    def is_mock(self) -> bool:
-        return not self.webhook_url
-
     @staticmethod
     def build_signature(secret: str, timestamp: int | None = None) -> tuple[str, str]:
         """企微机器人签名：HMAC-SHA256(key=secret, msg=f'{timestamp}\\n{secret}') 后 base64 再 urlencode。"""
@@ -48,15 +44,9 @@ class WeComChannel(PushChannel):
             url = f'{url}{sep}timestamp={ts}&sign={sign}'
         return url
 
-    @staticmethod
-    def _mock_receipt(payload: dict[str, Any]) -> dict[str, Any]:
-        """按内容哈希生成稳定假回执：同样内容重复推送得到相同 msgId。"""
-        digest = hashlib.sha256(repr(sorted(payload.items())).encode('utf-8')).hexdigest()[:16]
-        return {'ok': True, 'mode': 'mock', 'msgId': f'wecom_mock_{digest}', 'channel': 'wecom'}
-
     async def _send(self, payload: dict[str, Any]) -> dict[str, Any]:
-        if self.is_mock:
-            return self._mock_receipt(payload)
+        if not self.webhook_url:
+            raise RuntimeError('请先配置企业微信群机器人 Webhook 地址')
         import httpx  # noqa: PLC0415
 
         async with httpx.AsyncClient(timeout=15.0) as client:
@@ -112,7 +102,7 @@ class WeComChannel(PushChannel):
 
     async def update_task_status(self, db: AsyncSession, task_guid: str, status: str) -> dict[str, Any]:
         # 缺口：企微 Webhook 读不回/写不了任务状态，显式返回不支持，由调用方记录而非静默降级
-        return {'ok': False, 'supported': False, 'mode': 'real' if not self.is_mock else 'mock', 'channel': self.name}
+        return {'ok': False, 'supported': False, 'mode': 'real', 'channel': self.name}
 
     async def test_connection(self, db: AsyncSession) -> dict[str, Any]:
         now_str = TimezoneUtil.utc_now().strftime('%Y-%m-%d %H:%M UTC')
@@ -122,7 +112,7 @@ class WeComChannel(PushChannel):
                 'markdown': {'content': f'✅ 小美同学智能会议助手 · 企微通道连通测试成功\n> {now_str}'},
             }
         )
-        res['message'] = '企微连通测试消息已发送' if not self.is_mock else '企微通道处于 mock 模式，返回稳定假回执'
+        res['message'] = '企微群机器人测试消息已发送'
         return res
 
     # --------------------- 自建应用私信（方案 1 全闭环） ---------------------
@@ -136,11 +126,7 @@ class WeComChannel(PushChannel):
         markdown: str,
         url: str = '',
     ) -> dict[str, Any]:
-        """通过企微自建应用给指定 userid 私发消息。
-
-        委托 module_wecom.message_service（mock/real 双模式），不改变本类既有
-        Webhook 群推接口与行为。未配置自建应用时 message_service 以 mock 模式工作。
-        """
+        """通过企微自建应用给指定 userid 私发消息（委托 module_wecom.message_service）。"""
         from module_wecom.message_service import WeComMessageService  # noqa: PLC0415
 
         content = f'**{title}**\n{markdown}'

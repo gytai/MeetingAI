@@ -1,7 +1,7 @@
 <template>
   <a-config-provider :locale="componentLocale.ant">
     <el-config-provider :locale="componentLocale.element">
-      <LiquidGlassBackdrop v-if="settingsStore.liquidGlass" />
+      <LiquidGlassBackdrop v-if="settingsStore.liquidGlass && !isMobileRoute" />
       <router-view />
     </el-config-provider>
   </a-config-provider>
@@ -20,15 +20,26 @@ import { refreshDeviceTimezone } from '@/utils/time'
 const componentLocale = computed(() => getComponentLocales(localeState.locale))
 const route = useRoute()
 const settingsStore = useSettingsStore()
+const isMobileRoute = computed(() => {
+  const path = route.path || ''
+  return path === '/m' || path.startsWith('/m/')
+})
 watch(
   [() => resolveRouteTitle(route), () => settingsStore.dynamicTitle],
   ([title]) => settingsStore.setTitle(title),
   { immediate: true }
 )
 watch(
-  () => settingsStore.liquidGlass,
-  (enabled) => {
-    document.documentElement.classList.toggle('liquid-glass', enabled)
+  [() => settingsStore.liquidGlass, isMobileRoute],
+  ([enabled, mobile]) => {
+    document.documentElement.classList.toggle('liquid-glass', enabled && !mobile)
+  },
+  { immediate: true }
+)
+watch(
+  isMobileRoute,
+  (mobile) => {
+    document.documentElement.classList.toggle('is-mobile-route', mobile)
   },
   { immediate: true }
 )
@@ -51,5 +62,6 @@ onMounted(() => {
 onUnmounted(() => {
   window.removeEventListener('focus', refreshDeviceTimezone)
   document.removeEventListener('visibilitychange', refreshTimezoneOnVisible)
+  document.documentElement.classList.remove('is-mobile-route')
 })
 </script>

@@ -64,7 +64,7 @@ async def get_push_channels(
             'wecomWebhookConfigured': bool(settings.get('wecom_webhook_url')),
             'wecomDeliveryMode': normalize_delivery_mode(settings.get('wecom_delivery_mode')),
             'wecomAppConfigured': is_app_configured(wecom_config),
-            'wecomMode': str(wecom_config.get(KEY_MODE) or 'mock').strip() or 'mock',
+            'wecomMode': 'real',
             'remindUpcomingEnabled': enabled(settings.get('remind_upcoming_enabled', '1')),
             'remindUpcomingLeadMinutes': lead_minutes,
             'remindOverdueEnabled': enabled(settings.get('remind_overdue_enabled', '1')),
@@ -120,7 +120,7 @@ async def update_meeting_ai_config(
 @config_controller.post(
     '/ai/test',
     summary='测试会议AI与飞书配置连通性',
-    description='测试当前大模型与飞书配置连通性，返回响应延迟与生效模式（cloud/mock）',
+    description='测试当前大模型与飞书配置连通性，支持 scope=all|llm|feishu 按需只测某一条链路',
     response_model=DataResponseModel[dict[str, Any]],
     dependencies=[UserInterfaceAuthDependency('meeting:config:edit')],
 )
@@ -128,9 +128,67 @@ async def test_meeting_ai_config(
     request: Request,
     query_db: Annotated[AsyncSession, DBSessionDependency()],
     config_model: MeetingAIConfigModel | None = Body(default=None),
+    scope: str = Query(default='all', description='测试范围：all=大模型+飞书 / llm=仅大模型 / feishu=仅飞书'),
 ) -> Response:
-    test_result = await MeetingConfigService.test_ai_config_services(query_db, override_model=config_model)
-    logger.info('完成会议AI配置连通性测试')
+    normalized_scope = (scope or 'all').strip().lower()
+    if normalized_scope == 'llm':
+        test_result = await MeetingConfigService.test_llm_config_services(query_db, override_model=config_model)
+    elif normalized_scope == 'feishu':
+        test_result = await MeetingConfigService.test_feishu_config_services(query_db, override_model=config_model)
+    else:
+        test_result = await MeetingConfigService.test_ai_config_services(query_db, override_model=config_model)
+    logger.info(f'完成会议AI配置连通性测试（scope={normalized_scope}）')
+    return ResponseUtil.success(msg='测试完成', data=test_result)
+
+
+@config_controller.post(
+    '/llm/test',
+    summary='仅测试大模型配置连通性',
+    description='支持表单实时参数，脱敏/空密钥自动回退数据库已存密钥；绝不探测飞书或企业微信',
+    response_model=DataResponseModel[dict[str, Any]],
+    dependencies=[UserInterfaceAuthDependency('meeting:config:edit')],
+)
+async def test_meeting_llm_config(
+    request: Request,
+    query_db: Annotated[AsyncSession, DBSessionDependency()],
+    config_model: MeetingAIConfigModel | None = Body(default=None),
+) -> Response:
+    test_result = await MeetingConfigService.test_llm_config_services(query_db, override_model=config_model)
+    logger.info('完成大模型配置独立连通性测试')
+    return ResponseUtil.success(msg='测试完成', data=test_result)
+
+
+@config_controller.post(
+    '/speech/test',
+    summary='仅测试语音识别（ASR）配置连通性',
+    description='支持表单实时参数（llmBaseUrl/llmApiKey/asrProvider/asrModel），空/脱敏密钥回退数据库；绝不探测飞书或企业微信',
+    response_model=DataResponseModel[dict[str, Any]],
+    dependencies=[UserInterfaceAuthDependency('meeting:config:edit')],
+)
+async def test_meeting_speech_config(
+    request: Request,
+    query_db: Annotated[AsyncSession, DBSessionDependency()],
+    config_model: MeetingAIConfigModel | None = Body(default=None),
+) -> Response:
+    test_result = await MeetingConfigService.test_speech_config_services(query_db, override_model=config_model)
+    logger.info('完成语音识别配置独立连通性测试')
+    return ResponseUtil.success(msg='测试完成', data=test_result)
+
+
+@config_controller.post(
+    '/feishu/test',
+    summary='仅测试飞书配置连通性',
+    description='webhook 模式发送真实测试卡片；real 模式验证 tenant_access_token 鉴权；mock 模式返回演示提示；绝不探测大模型或企微',
+    response_model=DataResponseModel[dict[str, Any]],
+    dependencies=[UserInterfaceAuthDependency('meeting:config:edit')],
+)
+async def test_meeting_feishu_config(
+    request: Request,
+    query_db: Annotated[AsyncSession, DBSessionDependency()],
+    config_model: MeetingAIConfigModel | None = Body(default=None),
+) -> Response:
+    test_result = await MeetingConfigService.test_feishu_config_services(query_db, override_model=config_model)
+    logger.info('完成飞书配置独立连通性测试')
     return ResponseUtil.success(msg='测试完成', data=test_result)
 
 
@@ -281,7 +339,7 @@ async def test_feishu_webhook(
 @config_controller.post(
     '/wecom/webhook/test',
     summary='测试企微群机器人 Webhook 发消息',
-    description='向指定或已保存的企微群机器人 Webhook 地址真实发送一条连通性测试消息；未配置时返回 mock 稳定回执',
+    description='向指定或已保存的企微群机器人 Webhook 地址真实发送一条连通性测试消息',
     response_model=DataResponseModel[dict[str, Any]],
     dependencies=[UserInterfaceAuthDependency('meeting:config:edit')],
 )
@@ -299,4 +357,7 @@ async def test_wecom_webhook(
     except Exception as exc:
         logger.warning(f'企微 Webhook 测试消息发送失败: {exc}')
         return ResponseUtil.failure(msg=str(exc) or '发送测试消息失败')
+    if res.get('ok') is False:
+        msg_text = str(res.get('message') or '发送测试消息失败')
+        return ResponseUtil.failure(msg=msg_text, data=res)
     return ResponseUtil.success(msg=res.get('message') or '测试消息发送成功', data=res)

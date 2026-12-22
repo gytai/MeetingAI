@@ -6,9 +6,9 @@
     <!-- 顶部状态概览与快捷操作 -->
     <div class="config-header">
       <div>
-        <h2 class="page-title">小美同学 · AI 引擎与飞书联动配置</h2>
+        <h2 class="page-title">小美同学 · AI 引擎与推送联动配置</h2>
         <p class="page-desc">
-          动态读写系统参数并实时刷新 Provider 工厂，支持阿里云百炼 / DeepSeek / 火山方舟等 OpenAI 兼容模型与飞书开放平台无缝切换。
+          动态读写系统参数并实时刷新 Provider 工厂，统一管理大模型双脑、飞书与企业微信推送通道以及会前/逾期自动提醒。
         </p>
       </div>
       <div class="header-actions">
@@ -20,13 +20,6 @@
           当前生效：{{ effectiveModeLabel }}
         </el-tag>
         <el-button
-          icon="Connection"
-          :loading="testing"
-          @click="handleTest"
-        >
-          测试连通性
-        </el-button>
-        <el-button
           v-hasPermi="['meeting:config:edit']"
           type="primary"
           icon="Check"
@@ -37,26 +30,6 @@
         </el-button>
       </div>
     </div>
-
-    <!-- 连通性测试反馈横幅 -->
-    <el-alert
-      v-if="testResult"
-      :title="testSummaryTitle"
-      :type="testAlertType"
-      show-icon
-      closable
-      class="test-result-alert"
-      @close="testResult = null"
-    >
-      <template #default>
-        <div class="test-metrics">
-          <span>生效模式：<b>{{ testResult.effectiveMode || testResult.mode || form.mode }}</b></span>
-          <span v-if="testResult.llmMessage">大模型：{{ testResult.llmMessage }} ({{ testResult.llmLatencyMs ?? testResult.latencyMs ?? 0 }}ms)</span>
-          <span v-if="testResult.feishuMessage">飞书：{{ testResult.feishuMessage }} ({{ testResult.feishuLatencyMs ?? 0 }}ms)</span>
-          <span v-if="!testResult.llmMessage && testResult.message">{{ testResult.message }}</span>
-        </div>
-      </template>
-    </el-alert>
 
     <el-form
       ref="formRef"
@@ -70,40 +43,73 @@
         class="config-card"
       >
         <template #header>
-          <div class="card-head">
+          <div class="card-head card-head-wrap">
             <span class="card-title">1. 大模型双脑配置（OpenAI 兼容协议）</span>
-            <div class="preset-btns">
-              <span class="preset-label">快速预设：</span>
+            <div class="card-head-actions">
+              <div class="preset-btns">
+                <span class="preset-label">快速预设：</span>
+                <el-button
+                  link
+                  type="primary"
+                  size="small"
+                  @click="applyLlmPreset('dashscope')"
+                >
+                  阿里云百炼
+                </el-button>
+                <el-button
+                  link
+                  type="primary"
+                  size="small"
+                  @click="applyLlmPreset('deepseek')"
+                >
+                  DeepSeek
+                </el-button>
+                <el-button
+                  link
+                  type="primary"
+                  size="small"
+                  @click="applyLlmPreset('ark')"
+                >
+                  火山方舟
+                </el-button>
+              </div>
               <el-button
-                link
+                v-hasPermi="['meeting:config:edit']"
                 type="primary"
+                plain
                 size="small"
-                @click="applyLlmPreset('dashscope')"
+                icon="Connection"
+                :loading="testingLlm"
+                @click="handleTestLlm"
               >
-                阿里云百炼
-              </el-button>
-              <el-button
-                link
-                type="primary"
-                size="small"
-                @click="applyLlmPreset('deepseek')"
-              >
-                DeepSeek
-              </el-button>
-              <el-button
-                link
-                type="primary"
-                size="small"
-                @click="applyLlmPreset('ark')"
-              >
-                火山方舟
+                测试大模型连通
               </el-button>
             </div>
           </div>
         </template>
 
+        <el-alert
+          v-if="llmTestResult"
+          :title="llmTestResult.ok ? '大模型连通测试通过' : '大模型连通测试失败'"
+          :type="llmTestResult.ok ? 'success' : 'error'"
+          show-icon
+          closable
+          class="inline-test-alert"
+          @close="llmTestResult = null"
+        >
+          <div class="inline-test-detail">
+            <span>生效模式：<b>{{ llmTestResult.effectiveMode || form.effectiveMode || form.mode }}</b></span>
+            <span>模型：<b>{{ llmTestResult.model || form.llmFastModel }}</b></span>
+            <span>耗时：<b>{{ llmTestResult.latencyMs ?? llmTestResult.llmLatencyMs ?? 0 }} ms</b></span>
+            <span>{{ llmTestResult.message || llmTestResult.llmMessage }}</span>
+          </div>
+        </el-alert>
+
         <el-row :gutter="20">
-          <el-col :span="12">
+          <el-col
+            :xs="24"
+            :sm="12"
+          >
             <el-form-item label="大模型供应商">
               <el-select
                 v-model="form.llmProvider"
@@ -116,7 +122,10 @@
               </el-select>
             </el-form-item>
           </el-col>
-          <el-col :span="12">
+          <el-col
+            :xs="24"
+            :sm="12"
+          >
             <el-form-item label="API Base URL">
               <el-input
                 v-model="form.llmBaseUrl"
@@ -148,7 +157,10 @@
         </el-form-item>
 
         <el-row :gutter="20">
-          <el-col :span="8">
+          <el-col
+            :xs="24"
+            :sm="8"
+          >
             <el-form-item label="快对话模型">
               <el-input
                 v-model="form.llmFastModel"
@@ -156,7 +168,10 @@
               />
             </el-form-item>
           </el-col>
-          <el-col :span="8">
+          <el-col
+            :xs="24"
+            :sm="8"
+          >
             <el-form-item label="慢思考与纪要模型">
               <el-input
                 v-model="form.llmStrongModel"
@@ -164,7 +179,10 @@
               />
             </el-form-item>
           </el-col>
-          <el-col :span="8">
+          <el-col
+            :xs="24"
+            :sm="8"
+          >
             <el-form-item label="备用兜底模型">
               <el-input
                 v-model="form.llmFallbackModel"
@@ -181,13 +199,47 @@
         class="config-card"
       >
         <template #header>
-          <div class="card-head">
-            <span class="card-title">2. 语音识别（ASR）与语音合成（TTS）</span>
-            <span class="card-sub">实时采集 16kHz 麦克风音频推送云端流式识别，支持云端或浏览器语音播报</span>
+          <div class="card-head card-head-wrap">
+            <div class="card-head-title-group">
+              <span class="card-title">2. 语音识别（ASR）与语音合成（TTS）</span>
+              <span class="card-sub">实时采集 16kHz 麦克风音频推送云端流式识别，支持云端或浏览器语音播报</span>
+            </div>
+            <el-button
+              v-hasPermi="['meeting:config:edit']"
+              type="primary"
+              plain
+              size="small"
+              icon="Connection"
+              :loading="testingSpeech"
+              @click="handleTestSpeech"
+            >
+              测试语音识别连通
+            </el-button>
           </div>
         </template>
+
+        <el-alert
+          v-if="speechTestResult"
+          :title="speechTestResult.ok ? '语音识别（ASR）连通测试通过' : '语音识别（ASR）连通测试失败'"
+          :type="speechTestResult.ok ? 'success' : 'error'"
+          show-icon
+          closable
+          class="inline-test-alert"
+          @close="speechTestResult = null"
+        >
+          <div class="inline-test-detail">
+            <span>ASR 供应商：<b>{{ speechTestResult.asrProvider || form.asrProvider }}</b></span>
+            <span>模型：<b>{{ speechTestResult.asrModel || form.asrModel }}</b></span>
+            <span>耗时：<b>{{ speechTestResult.latencyMs ?? speechTestResult.asrLatencyMs ?? 0 }} ms</b></span>
+            <span>{{ speechTestResult.message || speechTestResult.asrMessage }}</span>
+          </div>
+        </el-alert>
+
         <el-row :gutter="20">
-          <el-col :span="12">
+          <el-col
+            :xs="24"
+            :sm="12"
+          >
             <el-form-item label="ASR 识别供应商">
               <el-select
                 v-model="form.asrProvider"
@@ -200,7 +252,10 @@
               </el-select>
             </el-form-item>
           </el-col>
-          <el-col :span="12">
+          <el-col
+            :xs="24"
+            :sm="12"
+          >
             <el-form-item label="ASR 模型名称">
               <el-input
                 v-model="form.asrModel"
@@ -210,7 +265,10 @@
           </el-col>
         </el-row>
         <el-row :gutter="20">
-          <el-col :span="12">
+          <el-col
+            :xs="24"
+            :sm="12"
+          >
             <el-form-item label="TTS 合成供应商">
               <el-select
                 v-model="form.ttsProvider"
@@ -227,7 +285,10 @@
               </el-select>
             </el-form-item>
           </el-col>
-          <el-col :span="12">
+          <el-col
+            :xs="24"
+            :sm="12"
+          >
             <el-form-item label="TTS 模型与音色">
               <el-input
                 v-model="form.ttsVoice"
@@ -250,7 +311,10 @@
           </div>
         </template>
         <el-row :gutter="20">
-          <el-col :span="12">
+          <el-col
+            :xs="24"
+            :sm="12"
+          >
             <el-form-item label="慢思考巡检间隔(秒)">
               <el-input-number
                 :model-value="form.slowBrainInterval"
@@ -262,7 +326,10 @@
               />
             </el-form-item>
           </el-col>
-          <el-col :span="12">
+          <el-col
+            :xs="24"
+            :sm="12"
+          >
             <el-form-item label="主动插话冷却(秒)">
               <el-input-number
                 :model-value="form.slowBrainCooldown"
@@ -276,7 +343,10 @@
           </el-col>
         </el-row>
         <el-row :gutter="20">
-          <el-col :span="12">
+          <el-col
+            :xs="24"
+            :sm="12"
+          >
             <el-form-item label="默认严重度门槛">
               <div class="slider-wrap">
                 <el-slider
@@ -291,7 +361,10 @@
               </div>
             </el-form-item>
           </el-col>
-          <el-col :span="12">
+          <el-col
+            :xs="24"
+            :sm="12"
+          >
             <el-form-item label="追问免唤醒窗口(秒)">
               <el-input-number
                 :model-value="form.followupWindow"
@@ -306,7 +379,7 @@
         </el-row>
       </el-card>
 
-      <!-- 卡片 4：飞书联动配置（双模式：群机器人 Webhook 个人号秒连 / 飞书应用扫码三件套） -->
+      <!-- 卡片 4：推送通道与自动提醒（飞书 / 企业微信统一闭环配置） -->
       <el-card
         shadow="never"
         class="config-card"
@@ -314,298 +387,7 @@
         <template #header>
           <div class="card-head">
             <div class="card-title-group">
-              <span class="card-title">4. 飞书开放平台闭环联动</span>
-              <el-tag
-                :type="feishuStatusTagType"
-                size="small"
-                effect="light"
-              >
-                {{ feishuStatusTagLabel }}
-              </el-tag>
-            </div>
-            <el-button
-              v-if="feishuConnectTab === 'real'"
-              link
-              type="primary"
-              icon="Refresh"
-              :loading="loadingChats"
-              @click="loadChats(true)"
-            >
-              刷新群列表
-            </el-button>
-          </div>
-        </template>
-
-        <!-- 双模式选择器 -->
-        <div class="feishu-mode-switcher">
-          <div
-            class="mode-option-card"
-            :class="{ 'is-active': feishuConnectTab === 'webhook' }"
-            @click="selectFeishuTab('webhook')"
-          >
-            <div class="mode-option-head">
-              <span class="mode-option-title">群机器人 Webhook</span>
-              <el-tag
-                type="success"
-                size="small"
-                effect="plain"
-              >
-                推荐个人号 · 30秒秒连
-              </el-tag>
-            </div>
-            <div class="mode-option-desc">
-              粘贴 1 条群机器人链接即可推送「纪要结论 + 行动待办」交互卡片，无需开放平台审批，永不报 21001。
-            </div>
-          </div>
-          <div
-            class="mode-option-card"
-            :class="{ 'is-active': feishuConnectTab === 'real' }"
-            @click="selectFeishuTab('real')"
-          >
-            <div class="mode-option-head">
-              <span class="mode-option-title">飞书应用扫码绑定</span>
-              <el-tag
-                type="primary"
-                size="small"
-                effect="plain"
-              >
-                企业 / 团队组织 · 三件套
-              </el-tag>
-            </div>
-            <div class="mode-option-desc">
-              扫码自动创建并绑定应用，支持自动创建飞书云文档 + 群卡片 + 飞书原生任务（个人号请先建免费团队组织）。
-            </div>
-          </div>
-        </div>
-
-        <!-- 模式一：群机器人 Webhook（个人号 / 零门槛） -->
-        <div
-          v-if="feishuConnectTab === 'webhook'"
-          class="feishu-webhook-panel"
-        >
-          <div class="webhook-guide-bar">
-            <span class="guide-badge">怎么拿链接？</span>
-            <span>
-              打开飞书任意群 → 右上角 <b>群设置</b> → <b>群机器人</b> → <b>添加自定义机器人</b> → 复制 Webhook 地址粘贴到下方即可。
-            </span>
-          </div>
-
-          <el-form-item label="Webhook 地址">
-            <div class="webhook-url-row">
-              <el-input
-                v-model="form.feishuWebhookUrl"
-                placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
-                clearable
-              />
-              <el-button
-                v-hasPermi="['meeting:config:edit']"
-                type="success"
-                plain
-                icon="Promotion"
-                :loading="testingWebhook"
-                @click="handleTestWebhook"
-              >
-                发送测试卡片
-              </el-button>
-            </div>
-          </el-form-item>
-
-          <el-form-item label="签名校验密钥">
-            <el-input
-              v-model="form.feishuWebhookSecret"
-              type="password"
-              show-password
-              placeholder="可选：仅当你在飞书自定义机器人里勾选了「签名校验」时才需要填写；留空保持不变"
-            >
-              <template
-                v-if="form.feishuWebhookSecretConfigured"
-                #append
-              >
-                <el-tag
-                  type="success"
-                  size="small"
-                >
-                  已配置
-                </el-tag>
-              </template>
-            </el-input>
-          </el-form-item>
-        </div>
-
-        <!-- 模式二：飞书应用扫码绑定（企业/团队组织） -->
-        <template v-else>
-          <!-- 飞书扫码一键绑定状态横幅 -->
-          <div
-            class="feishu-bind-banner"
-            :class="{ 'is-bound': feishuBound }"
-          >
-            <div class="feishu-bind-info">
-              <div class="feishu-bind-icon">
-                <img
-                  v-if="feishuBound && form.feishuBotAvatar"
-                  :src="form.feishuBotAvatar"
-                  :alt="form.feishuBotName || '飞书机器人'"
-                  class="feishu-bot-avatar"
-                >
-                <el-icon
-                  v-else
-                  :size="22"
-                >
-                  <CircleCheckFilled v-if="feishuBound" />
-                  <Iphone v-else />
-                </el-icon>
-              </div>
-              <div class="feishu-bind-text">
-                <div class="feishu-bind-title">
-                  <template v-if="feishuBound">
-                    <span>已绑定飞书机器人</span>
-                    <span
-                      v-if="form.feishuBotName"
-                      class="bot-name-pill"
-                    >
-                      {{ form.feishuBotName }}
-                    </span>
-                    <code
-                      class="app-id-pill is-clickable"
-                      title="点击复制应用 ID"
-                      @click="copyFeishuAppId"
-                    >
-                      ID: {{ form.feishuAppId }}
-                    </code>
-                  </template>
-                  <template v-else>
-                    手机飞书扫一扫，免填 ID 一键完成绑定
-                  </template>
-                </div>
-                <div class="feishu-bind-desc">
-                  <template v-if="feishuBound">
-                    <template v-if="form.feishuBotName">
-                      凭证已安全保存并启用真实联动；在飞书群里搜索并添加「<b>{{ form.feishuBotName }}</b>」后，点右上角刷新即可下拉选群。
-                    </template>
-                    <template v-else>
-                      凭证已安全保存并启用真实联动；若遇到个人号 21001 策略限制，建议切回左侧「群机器人 Webhook」模式。
-                    </template>
-                  </template>
-                  <template v-else>
-                    无需登录飞书开发者后台抄写 App ID 和 App Secret，扫码确认后系统自动创建并绑定专属会议机器人。
-                  </template>
-                </div>
-              </div>
-            </div>
-
-            <div class="feishu-bind-actions">
-              <el-button
-                v-hasPermi="['meeting:config:edit']"
-                type="primary"
-                icon="Iphone"
-                @click="openQrBindDialog"
-              >
-                {{ feishuBound ? '重新扫码换绑' : '飞书扫码一键绑定' }}
-              </el-button>
-              <el-button
-                v-if="feishuBound"
-                v-hasPermi="['meeting:config:edit']"
-                type="danger"
-                plain
-                :loading="unbinding"
-                @click="handleUnbindFeishu"
-              >
-                解除绑定
-              </el-button>
-            </div>
-          </div>
-
-          <el-form-item
-            label="默认纪要接收群"
-            class="feishu-chat-item"
-          >
-            <el-select
-              v-model="form.feishuDefaultChatId"
-              placeholder="选择默认接收飞书群（支持搜索或手动输入群 ID）"
-              filterable
-              allow-create
-              clearable
-              style="width: 100%"
-            >
-              <el-option
-                v-for="chat in feishuChats"
-                :key="chat.chatId"
-                :label="chat.memberCount ? `${chat.name}（${chat.memberCount}人）` : chat.name"
-                :value="chat.chatId"
-              >
-                <div class="chat-option-row">
-                  <span class="chat-option-name">{{ chat.name }}</span>
-                  <span class="chat-option-meta">
-                    {{ chat.memberCount ? `${chat.memberCount}人 · ` : '' }}{{ chat.chatId }}
-                  </span>
-                </div>
-              </el-option>
-            </el-select>
-            <div
-              v-if="feishuBound && feishuChats.length === 0"
-              class="chat-empty-hint"
-            >
-              暂未检测到机器人所在的飞书群：请在飞书里打开目标群 → 群设置 → 群机器人 → 添加刚绑定的应用，然后点击右上角「刷新群列表」。
-            </div>
-          </el-form-item>
-
-          <!-- 高级兜底：手动填写 App ID / App Secret（默认折叠） -->
-          <el-collapse
-            v-model="feishuManualPanels"
-            class="feishu-manual-collapse"
-          >
-            <el-collapse-item name="manual">
-              <template #title>
-                <span class="manual-collapse-title">
-                  高级选项：手动填写 App ID / App Secret（企业限制扫码建应用时兜底使用）
-                </span>
-              </template>
-              <el-row :gutter="20">
-                <el-col :span="12">
-                  <el-form-item label="Feishu App ID">
-                    <el-input
-                      v-model="form.feishuAppId"
-                      placeholder="cli_xxxxxxxxxxxxx"
-                    />
-                  </el-form-item>
-                </el-col>
-                <el-col :span="12">
-                  <el-form-item label="Feishu App Secret">
-                    <el-input
-                      v-model="form.feishuAppSecret"
-                      type="password"
-                      show-password
-                      placeholder="留空保持不变"
-                    >
-                      <template
-                        v-if="form.feishuAppSecretConfigured"
-                        #append
-                      >
-                        <el-tag
-                          type="success"
-                          size="small"
-                        >
-                          已配置
-                        </el-tag>
-                      </template>
-                    </el-input>
-                  </el-form-item>
-                </el-col>
-              </el-row>
-            </el-collapse-item>
-          </el-collapse>
-        </template>
-      </el-card>
-
-      <!-- 卡片 5：推送通道与自动提醒（飞书 / 企业微信统一闭环配置） -->
-      <el-card
-        shadow="never"
-        class="config-card"
-      >
-        <template #header>
-          <div class="card-head">
-            <div class="card-title-group">
-              <span class="card-title">5. 推送通道与自动提醒（纪要推送 / 待办催办）</span>
+              <span class="card-title">4. 推送通道与自动提醒（纪要推送 / 待办催办）</span>
               <el-tag
                 :type="pushChannelStatusTagType"
                 size="small"
@@ -614,7 +396,7 @@
                 {{ pushChannelStatusLabel }}
               </el-tag>
             </div>
-            <span class="card-sub">飞书群机器人 / 企微自建应用精准私信 / 会前会后提醒统一收口</span>
+            <span class="card-sub">飞书联动 / 企微群机器人与自建应用精准私信 / 会前会后提醒统一收口</span>
           </div>
         </template>
 
@@ -624,20 +406,345 @@
               :model-value="form.pushFeishuEnabled === '1'"
               @change="(val: unknown) => { form.pushFeishuEnabled = val ? '1' : '0' }"
             />
-            <span class="form-tip push-inline-tip">关闭后纪要推送与催办不再走飞书（飞书联动配置仍保留）</span>
+            <span class="form-tip push-inline-tip">开启后在下方配置飞书群机器人 Webhook 或飞书应用扫码绑定；关闭后不再走飞书推送与催办</span>
           </el-form-item>
-          <el-form-item label="企业微信通道">
+
+          <div
+            v-if="form.pushFeishuEnabled === '1'"
+            class="channel-config-panel feishu-config-panel"
+          >
+            <div class="channel-panel-head">
+              <div class="channel-panel-title-group">
+                <span class="channel-panel-title">飞书开放平台闭环联动</span>
+                <el-tag
+                  :type="feishuStatusTagType"
+                  size="small"
+                  effect="light"
+                >
+                  {{ feishuStatusTagLabel }}
+                </el-tag>
+              </div>
+              <el-button
+                v-if="feishuConnectTab === 'real'"
+                link
+                type="primary"
+                icon="Refresh"
+                :loading="loadingChats"
+                @click="loadChats(true)"
+              >
+                刷新群列表
+              </el-button>
+            </div>
+
+            <!-- 飞书独立连通测试结果（Webhook 发卡 / 应用凭证鉴权互不干扰） -->
+            <el-alert
+              v-if="feishuTestResult"
+              :title="feishuTestResult.ok ? '飞书连通测试通过' : '飞书连通测试失败'"
+              :type="feishuTestResult.ok ? 'success' : 'error'"
+              show-icon
+              closable
+              class="inline-test-alert"
+              @close="feishuTestResult = null"
+            >
+              <div class="inline-test-detail">
+                <span>当前模式：<b>{{ feishuTestModeLabel }}</b></span>
+                <span>耗时：<b>{{ feishuTestResult.latencyMs ?? feishuTestResult.feishuLatencyMs ?? 0 }} ms</b></span>
+                <span>{{ feishuTestResult.message || feishuTestResult.feishuMessage }}</span>
+              </div>
+            </el-alert>
+
+            <!-- 双模式选择器 -->
+            <div class="feishu-mode-switcher">
+              <div
+                class="mode-option-card"
+                :class="{ 'is-active': feishuConnectTab === 'webhook' }"
+                @click="selectFeishuTab('webhook')"
+              >
+                <div class="mode-option-head">
+                  <span class="mode-option-title">群机器人 Webhook</span>
+                  <el-tag
+                    type="success"
+                    size="small"
+                    effect="plain"
+                  >
+                    推荐个人号 · 30秒秒连
+                  </el-tag>
+                </div>
+                <div class="mode-option-desc">
+                  粘贴 1 条群机器人链接即可推送「纪要结论 + 行动待办」交互卡片，无需开放平台审批，永不报 21001。
+                </div>
+              </div>
+              <div
+                class="mode-option-card"
+                :class="{ 'is-active': feishuConnectTab === 'real' }"
+                @click="selectFeishuTab('real')"
+              >
+                <div class="mode-option-head">
+                  <span class="mode-option-title">飞书应用扫码绑定</span>
+                  <el-tag
+                    type="primary"
+                    size="small"
+                    effect="plain"
+                  >
+                    企业 / 团队组织 · 三件套
+                  </el-tag>
+                </div>
+                <div class="mode-option-desc">
+                  扫码自动创建并绑定应用，支持自动创建飞书云文档 + 群卡片 + 飞书原生任务（个人号请先建免费团队组织）。
+                </div>
+              </div>
+            </div>
+
+            <!-- 模式一：群机器人 Webhook（个人号 / 零门槛） -->
+            <div
+              v-if="feishuConnectTab === 'webhook'"
+              class="feishu-webhook-panel"
+            >
+              <div class="webhook-guide-bar">
+                <span class="guide-badge">怎么拿链接？</span>
+                <span>
+                  打开飞书任意群 → 右上角 <b>群设置</b> → <b>群机器人</b> → <b>添加自定义机器人</b> → 复制 Webhook 地址粘贴到下方即可。
+                </span>
+              </div>
+
+              <el-form-item label="Webhook 地址">
+                <div class="webhook-url-row">
+                  <el-input
+                    v-model="form.feishuWebhookUrl"
+                    placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+                    clearable
+                  />
+                  <el-button
+                    v-hasPermi="['meeting:config:edit']"
+                    type="success"
+                    plain
+                    icon="Promotion"
+                    :loading="testingWebhook"
+                    @click="handleTestWebhook"
+                  >
+                    测试飞书 Webhook 连通
+                  </el-button>
+                </div>
+              </el-form-item>
+
+              <el-form-item label="签名校验密钥">
+                <el-input
+                  v-model="form.feishuWebhookSecret"
+                  type="password"
+                  show-password
+                  placeholder="可选：仅当你在飞书自定义机器人里勾选了「签名校验」时才需要填写；留空保持不变"
+                >
+                  <template
+                    v-if="form.feishuWebhookSecretConfigured"
+                    #append
+                  >
+                    <el-tag
+                      type="success"
+                      size="small"
+                    >
+                      已配置
+                    </el-tag>
+                  </template>
+                </el-input>
+              </el-form-item>
+            </div>
+
+            <!-- 模式二：飞书应用扫码绑定（企业/团队组织） -->
+            <template v-else>
+              <!-- 飞书扫码一键绑定状态横幅 -->
+              <div
+                class="feishu-bind-banner"
+                :class="{ 'is-bound': feishuBound }"
+              >
+                <div class="feishu-bind-info">
+                  <div class="feishu-bind-icon">
+                    <img
+                      v-if="feishuBound && form.feishuBotAvatar"
+                      :src="form.feishuBotAvatar"
+                      :alt="form.feishuBotName || '飞书机器人'"
+                      class="feishu-bot-avatar"
+                    >
+                    <el-icon
+                      v-else
+                      :size="22"
+                    >
+                      <CircleCheckFilled v-if="feishuBound" />
+                      <Iphone v-else />
+                    </el-icon>
+                  </div>
+                  <div class="feishu-bind-text">
+                    <div class="feishu-bind-title">
+                      <template v-if="feishuBound">
+                        <span>已绑定飞书机器人</span>
+                        <span
+                          v-if="form.feishuBotName"
+                          class="bot-name-pill"
+                        >
+                          {{ form.feishuBotName }}
+                        </span>
+                        <code
+                          class="app-id-pill is-clickable"
+                          title="点击复制应用 ID"
+                          @click="copyFeishuAppId"
+                        >
+                          ID: {{ form.feishuAppId }}
+                        </code>
+                      </template>
+                      <template v-else>
+                        手机飞书扫一扫，免填 ID 一键完成绑定
+                      </template>
+                    </div>
+                    <div class="feishu-bind-desc">
+                      <template v-if="feishuBound">
+                        <template v-if="form.feishuBotName">
+                          凭证已安全保存并启用真实联动；在飞书群里搜索并添加「<b>{{ form.feishuBotName }}</b>」后，点右上角刷新即可下拉选群。
+                        </template>
+                        <template v-else>
+                          凭证已安全保存并启用真实联动；若遇到个人号 21001 策略限制，建议切回左侧「群机器人 Webhook」模式。
+                        </template>
+                      </template>
+                      <template v-else>
+                        无需登录飞书开发者后台抄写 App ID 和 App Secret，扫码确认后系统自动创建并绑定专属会议机器人。
+                      </template>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="feishu-bind-actions">
+                  <el-button
+                    v-hasPermi="['meeting:config:edit']"
+                    type="primary"
+                    icon="Iphone"
+                    @click="openQrBindDialog"
+                  >
+                    {{ feishuBound ? '重新扫码换绑' : '飞书扫码一键绑定' }}
+                  </el-button>
+                  <el-button
+                    v-hasPermi="['meeting:config:edit']"
+                    type="success"
+                    plain
+                    icon="Connection"
+                    :loading="testingFeishuApp"
+                    @click="handleTestFeishuApp"
+                  >
+                    测试飞书应用连通
+                  </el-button>
+                  <el-button
+                    v-if="feishuBound"
+                    v-hasPermi="['meeting:config:edit']"
+                    type="danger"
+                    plain
+                    :loading="unbinding"
+                    @click="handleUnbindFeishu"
+                  >
+                    解除绑定
+                  </el-button>
+                </div>
+              </div>
+
+              <el-form-item
+                label="默认纪要接收群"
+                class="feishu-chat-item"
+              >
+                <el-select
+                  v-model="form.feishuDefaultChatId"
+                  placeholder="选择默认接收飞书群（支持搜索或手动输入群 ID）"
+                  filterable
+                  allow-create
+                  clearable
+                  style="width: 100%"
+                >
+                  <el-option
+                    v-for="chat in feishuChats"
+                    :key="chat.chatId"
+                    :label="chat.memberCount ? `${chat.name}（${chat.memberCount}人）` : chat.name"
+                    :value="chat.chatId"
+                  >
+                    <div class="chat-option-row">
+                      <span class="chat-option-name">{{ chat.name }}</span>
+                      <span class="chat-option-meta">
+                        {{ chat.memberCount ? `${chat.memberCount}人 · ` : '' }}{{ chat.chatId }}
+                      </span>
+                    </div>
+                  </el-option>
+                </el-select>
+                <div
+                  v-if="feishuBound && feishuChats.length === 0"
+                  class="chat-empty-hint"
+                >
+                  暂未检测到机器人所在的飞书群：请在飞书里打开目标群 → 群设置 → 群机器人 → 添加刚绑定的应用，然后点击右上角「刷新群列表」。
+                </div>
+              </el-form-item>
+
+              <!-- 高级兜底：手动填写 App ID / App Secret（默认折叠） -->
+              <el-collapse
+                v-model="feishuManualPanels"
+                class="feishu-manual-collapse"
+              >
+                <el-collapse-item name="manual">
+                  <template #title>
+                    <span class="manual-collapse-title">
+                      高级选项：手动填写 App ID / App Secret（企业限制扫码建应用时兜底使用）
+                    </span>
+                  </template>
+                  <el-row :gutter="20">
+                    <el-col
+                      :xs="24"
+                      :sm="12"
+                    >
+                      <el-form-item label="Feishu App ID">
+                        <el-input
+                          v-model="form.feishuAppId"
+                          placeholder="cli_xxxxxxxxxxxxx"
+                        />
+                      </el-form-item>
+                    </el-col>
+                    <el-col
+                      :xs="24"
+                      :sm="12"
+                    >
+                      <el-form-item label="Feishu App Secret">
+                        <el-input
+                          v-model="form.feishuAppSecret"
+                          type="password"
+                          show-password
+                          placeholder="留空保持不变"
+                        >
+                          <template
+                            v-if="form.feishuAppSecretConfigured"
+                            #append
+                          >
+                            <el-tag
+                              type="success"
+                              size="small"
+                            >
+                              已配置
+                            </el-tag>
+                          </template>
+                        </el-input>
+                      </el-form-item>
+                    </el-col>
+                  </el-row>
+                </el-collapse-item>
+              </el-collapse>
+            </template>
+          </div>
+
+          <el-form-item
+            label="企业微信通道"
+            class="wecom-switch-item"
+          >
             <el-switch
               :model-value="form.pushWecomEnabled === '1'"
               @change="(val: unknown) => { form.pushWecomEnabled = val ? '1' : '0' }"
             />
-            <span class="form-tip push-inline-tip">开启后可选择群机器人 / 自建应用精准私信 / 双路合并；未配置时走 mock 稳定回执</span>
+            <span class="form-tip push-inline-tip">开启后在下方配置企微群机器人 Webhook 或自建应用精准私信（需填写实际企微凭证）</span>
           </el-form-item>
         </div>
 
         <div
           v-if="form.pushWecomEnabled === '1'"
-          class="wecom-config-panel"
+          class="channel-config-panel wecom-config-panel"
         >
           <el-form-item label="企微投递模式">
             <div class="delivery-mode-wrap">
@@ -680,7 +787,7 @@
                   :loading="testingWecom"
                   @click="handleTestWecom"
                 >
-                  测试群机器人连通
+                  测试企微群机器人连通
                 </el-button>
               </div>
             </el-form-item>
@@ -704,6 +811,20 @@
                 </template>
               </el-input>
             </el-form-item>
+            <el-alert
+              v-if="wecomWebhookTestResult"
+              :title="wecomWebhookTestResult.ok ? '企微群机器人连通测试通过' : '企微群机器人连通测试失败'"
+              :type="wecomWebhookTestResult.ok ? 'success' : 'error'"
+              show-icon
+              closable
+              class="inline-test-alert"
+              @close="wecomWebhookTestResult = null"
+            >
+              <div class="inline-test-detail">
+                <span>耗时：<b>{{ wecomWebhookTestResult.latencyMs ?? 0 }} ms</b></span>
+                <span>{{ wecomWebhookTestResult.message }}</span>
+              </div>
+            </el-alert>
           </div>
 
           <!-- 自建应用精准私信模式 -->
@@ -714,26 +835,18 @@
             <div class="sub-group-title">
               <span>企微自建应用（精准私信 / 日程 / 回调销项）</span>
               <el-tag
-                :type="form.wecomMode === 'real' ? 'success' : 'info'"
+                :type="wecomAppReady ? 'success' : 'info'"
                 size="small"
                 effect="plain"
               >
-                {{ form.wecomMode === 'real' ? '真实模式' : 'mock 演示' }}
+                {{ wecomAppReady ? '应用凭证已就绪' : '凭证待填写' }}
               </el-tag>
             </div>
             <el-row :gutter="16">
-              <el-col :span="12">
-                <el-form-item label="运行模式">
-                  <el-radio-group
-                    :model-value="form.wecomMode"
-                    @update:model-value="handleWecomModeChange"
-                  >
-                    <el-radio-button value="mock">mock 演示</el-radio-button>
-                    <el-radio-button value="real">real 真实</el-radio-button>
-                  </el-radio-group>
-                </el-form-item>
-              </el-col>
-              <el-col :span="12">
+              <el-col
+                :xs="24"
+                :sm="12"
+              >
                 <el-form-item label="CorpID">
                   <el-input
                     v-model="form.wecomCorpId"
@@ -741,9 +854,10 @@
                   />
                 </el-form-item>
               </el-col>
-            </el-row>
-            <el-row :gutter="16">
-              <el-col :span="12">
+              <el-col
+                :xs="24"
+                :sm="12"
+              >
                 <el-form-item label="AgentID">
                   <el-input
                     v-model="form.wecomAgentId"
@@ -751,31 +865,32 @@
                   />
                 </el-form-item>
               </el-col>
-              <el-col :span="12">
-                <el-form-item label="应用 Secret">
-                  <el-input
-                    v-model="form.wecomSecret"
-                    type="password"
-                    show-password
-                    placeholder="留空保持不变"
-                  >
-                    <template
-                      v-if="form.wecomSecretConfigured"
-                      #append
-                    >
-                      <el-tag
-                        type="success"
-                        size="small"
-                      >
-                        已配置
-                      </el-tag>
-                    </template>
-                  </el-input>
-                </el-form-item>
-              </el-col>
             </el-row>
+            <el-form-item label="应用 Secret">
+              <el-input
+                v-model="form.wecomSecret"
+                type="password"
+                show-password
+                placeholder="填写企微自建应用 Secret；留空保持不变"
+              >
+                <template
+                  v-if="form.wecomSecretConfigured"
+                  #append
+                >
+                  <el-tag
+                    type="success"
+                    size="small"
+                  >
+                    已配置
+                  </el-tag>
+                </template>
+              </el-input>
+            </el-form-item>
             <el-row :gutter="16">
-              <el-col :span="12">
+              <el-col
+                :xs="24"
+                :sm="12"
+              >
                 <el-form-item label="回调 Token">
                   <el-input
                     v-model="form.wecomCallbackToken"
@@ -797,7 +912,10 @@
                   </el-input>
                 </el-form-item>
               </el-col>
-              <el-col :span="12">
+              <el-col
+                :xs="24"
+                :sm="12"
+              >
                 <el-form-item label="回调 AESKey">
                   <el-input
                     v-model="form.wecomCallbackAesKey"
@@ -843,6 +961,20 @@
                 测试企微自建应用连通
               </el-button>
             </el-form-item>
+            <el-alert
+              v-if="wecomAppTestResult"
+              :title="wecomAppTestResult.ok ? '企微自建应用连通测试通过' : '企微自建应用连通测试失败'"
+              :type="wecomAppTestResult.ok ? 'success' : 'error'"
+              show-icon
+              closable
+              class="inline-test-alert"
+              @close="wecomAppTestResult = null"
+            >
+              <div class="inline-test-detail">
+                <span>耗时：<b>{{ wecomAppTestResult.latencyMs ?? 0 }} ms</b></span>
+                <span>{{ wecomAppTestResult.message }}</span>
+              </div>
+            </el-alert>
           </div>
         </div>
 
@@ -859,7 +991,10 @@
             </el-tag>
           </div>
           <el-row :gutter="16">
-            <el-col :span="8">
+            <el-col
+              :xs="24"
+              :sm="8"
+            >
               <el-form-item label="会前提醒">
                 <el-switch
                   :model-value="form.remindUpcomingEnabled === '1'"
@@ -867,7 +1002,10 @@
                 />
               </el-form-item>
             </el-col>
-            <el-col :span="8">
+            <el-col
+              :xs="24"
+              :sm="8"
+            >
               <el-form-item label="提前分钟数">
                 <el-input-number
                   v-model="form.remindUpcomingLeadMinutes"
@@ -878,7 +1016,10 @@
                 />
               </el-form-item>
             </el-col>
-            <el-col :span="8">
+            <el-col
+              :xs="24"
+              :sm="8"
+            >
               <el-form-item label="逾期待办催办">
                 <el-switch
                   :model-value="form.remindOverdueEnabled === '1'"
@@ -1019,13 +1160,6 @@
     <!-- 底部操作 bar -->
     <div class="config-footer">
       <el-button
-        icon="Connection"
-        :loading="testing"
-        @click="handleTest"
-      >
-        测试连通性
-      </el-button>
-      <el-button
         v-hasPermi="['meeting:config:edit']"
         type="primary"
         icon="Check"
@@ -1049,29 +1183,46 @@ import {
   listFeishuChats,
   pollFeishuQrBind,
   startFeishuQrBind,
+  testFeishuConfig,
   testFeishuWebhook,
+  testMeetingLlmConfig,
+  testMeetingSpeechConfig,
   testWecomApp,
   testWecomWebhook,
-  testMeetingAIConfig,
   unbindFeishuConfig,
   unwrapListResponse,
   updateMeetingAIConfig,
-  type AIConfigTestResult,
   type FeishuBrand,
   type FeishuChatItem,
+  type FeishuConfigTestResult,
+  type LlmConfigTestResult,
   type MeetingAIConfig,
+  type SpeechConfigTestResult,
+  type WecomAppTestResult,
 } from '@/api/meeting'
 import { normalizeWecomDeliveryMode } from '@/utils/wecomMobile'
 
+interface SimpleTestResult {
+  ok: boolean
+  latencyMs?: number
+  message?: string
+}
+
 const loading = ref(false)
 const saving = ref(false)
-const testing = ref(false)
+const testingLlm = ref(false)
+const testingSpeech = ref(false)
 const testingWebhook = ref(false)
+const testingFeishuApp = ref(false)
 const testingWecom = ref(false)
 const testingWecomApp = ref(false)
 const loadingChats = ref(false)
 const unbinding = ref(false)
-const testResult = ref<AIConfigTestResult | null>(null)
+const llmTestResult = ref<LlmConfigTestResult | null>(null)
+const speechTestResult = ref<SpeechConfigTestResult | null>(null)
+const feishuTestResult = ref<FeishuConfigTestResult | null>(null)
+const wecomWebhookTestResult = ref<SimpleTestResult | null>(null)
+const wecomAppTestResult = ref<WecomAppTestResult | null>(null)
 const feishuChats = ref<FeishuChatItem[]>([])
 const feishuManualPanels = ref<CollapseModelValue>([])
 const feishuConnectTab = ref<'webhook' | 'real'>('webhook')
@@ -1129,7 +1280,7 @@ const form = reactive<MeetingAIConfig>({
   remindUpcomingEnabled: '1',
   remindUpcomingLeadMinutes: 10,
   remindOverdueEnabled: '1',
-  wecomMode: 'mock',
+  wecomMode: 'real',
   wecomCorpId: '',
   wecomAgentId: '',
   wecomSecret: '',
@@ -1169,14 +1320,32 @@ const pushChannelStatusTagType = computed<'success' | 'warning' | 'info'>(() => 
   return 'info'
 })
 
+const hasLlmKey = computed(() => Boolean(form.llmApiKeyConfigured || (form.llmApiKey || '').trim()))
+
 const effectiveModeLabel = computed(() => {
-  if (form.llmApiKeyConfigured || testResult.value?.llmOk) return '云端大模型 (Cloud)'
+  if (hasLlmKey.value) return '云端大模型 (Cloud)'
   return '待配置云端密钥'
 })
 
 const effectiveModeTagType = computed<'success' | 'warning' | 'info'>(() => {
-  if (form.llmApiKeyConfigured || testResult.value?.llmOk) return 'success'
+  if (hasLlmKey.value) return 'success'
   return 'warning'
+})
+
+const feishuTestModeLabel = computed(() => {
+  const mode = feishuTestResult.value?.mode || feishuTestResult.value?.feishuMode || feishuConnectTab.value
+  if (mode === 'webhook') return '群机器人 Webhook'
+  if (mode === 'real') return '飞书应用（Real）'
+  if (mode === 'mock') return 'Mock 演示模式'
+  return mode || '-'
+})
+
+const wecomAppReady = computed(() => {
+  return Boolean(
+    (form.wecomCorpId || '').trim() &&
+      (form.wecomAgentId || '').trim() &&
+      (form.wecomSecretConfigured || (form.wecomSecret || '').trim())
+  )
 })
 
 const feishuBound = computed(() => {
@@ -1213,44 +1382,17 @@ const qrCodeWidgetStatus = computed<'active' | 'expired' | 'loading'>(() => {
   return 'active'
 })
 
-const testAlertType = computed<'success' | 'warning' | 'error'>(() => {
-  if (!testResult.value) return 'success'
-  if (testResult.value.llmOk === false && testResult.value.feishuOk === false) {
-    return 'error'
-  }
-  if (testResult.value.llmOk === false || testResult.value.feishuOk === false) {
-    return 'warning'
-  }
-  return 'success'
-})
-
-const testSummaryTitle = computed(() => {
-  if (!testResult.value) return ''
-  if (testResult.value.llmOk === false && testResult.value.feishuOk === false) {
-    return '连通性检查失败：大模型与飞书链路均未通过'
-  }
-  if (testResult.value.llmOk === false) {
-    return '部分通过：大模型未连通，请检查 API 配置'
-  }
-  if (testResult.value.feishuOk === false) {
-    return '部分通过：大模型已连通，但飞书 Real 模式未配置或鉴权失败'
-  }
-  if (testResult.value.feishuMode === 'mock') {
-    return '大模型连通正常（飞书当前为 Mock 演示模式）'
-  }
-  return '连通性检查全部通过，大模型与飞书真实链路均正常'
-})
+function resolveErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) return err.message
+  if (typeof err === 'string' && err) return err
+  return fallback
+}
 
 function handleDeliveryModeChange(val: string | number | boolean | undefined) {
   const text = String(val ?? '')
   if (text === 'webhook' || text === 'app' || text === 'both') {
     form.pushWecomDeliveryMode = text
   }
-}
-
-function handleWecomModeChange(val: string | number | boolean | undefined) {
-  const text = String(val ?? '')
-  form.wecomMode = text === 'real' ? 'real' : 'mock'
 }
 
 function applyLlmPreset(preset: 'dashscope' | 'deepseek' | 'ark') {
@@ -1320,7 +1462,7 @@ async function loadConfig() {
         ? Math.min(120, Math.max(1, Math.round(leadMinutes)))
         : 10
       form.remindOverdueEnabled = String(d.remindOverdueEnabled ?? '1') === '0' ? '0' : '1'
-      form.wecomMode = d.wecomMode === 'real' ? 'real' : 'mock'
+      form.wecomMode = 'real'
       form.wecomCorpId = typeof d.wecomCorpId === 'string' ? d.wecomCorpId : ''
       form.wecomAgentId = typeof d.wecomAgentId === 'string' ? d.wecomAgentId : ''
       form.wecomSecret = typeof d.wecomSecret === 'string' ? d.wecomSecret : ''
@@ -1540,10 +1682,105 @@ function selectFeishuTab(tab: 'webhook' | 'real') {
   form.feishuMode = tab
 }
 
+async function handleTestLlm() {
+  testingLlm.value = true
+  try {
+    const res = await testMeetingLlmConfig({
+      llmProvider: form.llmProvider,
+      llmBaseUrl: form.llmBaseUrl,
+      llmApiKey: form.llmApiKey,
+      llmFastModel: form.llmFastModel,
+      llmStrongModel: form.llmStrongModel,
+      llmFallbackModel: form.llmFallbackModel,
+    })
+    const data = res.data
+    if (!data) throw new Error(res.msg || '大模型连通测试失败')
+    llmTestResult.value = data
+    if (data.effectiveMode) {
+      form.effectiveMode = data.effectiveMode
+    }
+    const latency = data.latencyMs ?? data.llmLatencyMs ?? 0
+    if (data.ok || data.llmOk) {
+      modal.msgSuccess(`大模型连通正常（${latency}ms）`)
+    } else {
+      modal.msgWarning(data.message || data.llmMessage || '大模型连通测试失败')
+    }
+  } catch (err) {
+    llmTestResult.value = {
+      ok: false,
+      latencyMs: 0,
+      message: resolveErrorMessage(err, '大模型连通测试失败'),
+    }
+  } finally {
+    testingLlm.value = false
+  }
+}
+
+async function handleTestSpeech() {
+  testingSpeech.value = true
+  try {
+    const res = await testMeetingSpeechConfig({
+      llmBaseUrl: form.llmBaseUrl,
+      llmApiKey: form.llmApiKey,
+      asrProvider: form.asrProvider,
+      asrModel: form.asrModel,
+      ttsProvider: form.ttsProvider,
+      ttsVoice: form.ttsVoice,
+    })
+    const data = res.data
+    if (!data) throw new Error(res.msg || '语音识别连通测试失败')
+    speechTestResult.value = data
+    const latency = data.latencyMs ?? data.asrLatencyMs ?? 0
+    if (data.ok || data.asrOk) {
+      modal.msgSuccess(`语音识别（ASR）连通正常（${latency}ms）`)
+    } else {
+      modal.msgWarning(data.message || data.asrMessage || '语音识别连通测试失败')
+    }
+  } catch (err) {
+    speechTestResult.value = {
+      ok: false,
+      latencyMs: 0,
+      message: resolveErrorMessage(err, '语音识别连通测试失败'),
+    }
+  } finally {
+    testingSpeech.value = false
+  }
+}
+
+async function handleTestFeishuApp() {
+  testingFeishuApp.value = true
+  try {
+    const res = await testFeishuConfig({
+      feishuMode: 'real',
+      feishuAppId: form.feishuAppId,
+      feishuAppSecret: form.feishuAppSecret,
+    })
+    const data = res.data
+    if (!data) throw new Error(res.msg || '飞书应用连通测试失败')
+    feishuTestResult.value = data
+    if (data.ok) {
+      modal.msgSuccess(`飞书应用连通正常（${data.latencyMs ?? 0}ms）`)
+    } else {
+      modal.msgWarning(data.message || '飞书应用连通测试失败')
+    }
+  } catch (err) {
+    feishuTestResult.value = {
+      ok: false,
+      mode: 'real',
+      latencyMs: 0,
+      message: resolveErrorMessage(err, '飞书应用连通测试失败'),
+    }
+  } finally {
+    testingFeishuApp.value = false
+  }
+}
+
 async function handleTestWebhook() {
   const url = (form.feishuWebhookUrl || '').trim()
   if (!url) {
-    modal.msgWarning('请先粘贴飞书群自定义机器人的 Webhook 地址')
+    const message = '请先粘贴飞书群自定义机器人的 Webhook 地址'
+    feishuTestResult.value = { ok: false, mode: 'webhook', latencyMs: 0, message }
+    modal.msgWarning(message)
     return
   }
   testingWebhook.value = true
@@ -1552,21 +1789,54 @@ async function handleTestWebhook() {
       webhookUrl: url,
       webhookSecret: form.feishuWebhookSecret || undefined,
     })
-    const latency = res.data?.latencyMs ?? 0
-    modal.msgSuccess(`${res.data?.message || '测试卡片已发送'}（${latency}ms）`)
+    const data = res.data
+    const latency = data?.latencyMs ?? 0
+    const message = data?.message || res.msg || '测试卡片已发送'
+    const ok = Boolean(data?.ok ?? true)
+    feishuTestResult.value = { ok, mode: 'webhook', latencyMs: latency, message }
+    if (ok) {
+      modal.msgSuccess(`${message}（${latency}ms）`)
+    } else {
+      modal.msgWarning(message)
+    }
+  } catch (err) {
+    const message = resolveErrorMessage(err, '飞书 Webhook 连通测试失败')
+    feishuTestResult.value = { ok: false, mode: 'webhook', latencyMs: 0, message }
   } finally {
     testingWebhook.value = false
   }
 }
 
 async function handleTestWecom() {
+  const url = (form.pushWecomWebhookUrl || '').trim()
+  if (!url) {
+    const message = '请先填写企业微信群机器人 Webhook 地址'
+    wecomWebhookTestResult.value = { ok: false, latencyMs: 0, message }
+    modal.msgWarning(message)
+    return
+  }
   testingWecom.value = true
   try {
     const res = await testWecomWebhook({
-      webhookUrl: (form.pushWecomWebhookUrl || '').trim() || undefined,
+      webhookUrl: url,
       webhookSecret: form.pushWecomSecret || undefined,
     })
-    modal.msgSuccess(res.data?.message || '企微测试消息已发送')
+    const data = res.data
+    const latency = data?.latencyMs ?? 0
+    const message = data?.message || res.msg || '企微群机器人测试消息已发送'
+    const ok = Boolean(data?.ok ?? true)
+    wecomWebhookTestResult.value = { ok, latencyMs: latency, message }
+    if (ok) {
+      modal.msgSuccess(`${message}（${latency}ms）`)
+    } else {
+      modal.msgWarning(message)
+    }
+  } catch (err) {
+    wecomWebhookTestResult.value = {
+      ok: false,
+      latencyMs: 0,
+      message: resolveErrorMessage(err, '企微群机器人连通测试失败'),
+    }
   } finally {
     testingWecom.value = false
   }
@@ -1575,10 +1845,35 @@ async function handleTestWecom() {
 async function handleTestWecomApp() {
   testingWecomApp.value = true
   try {
-    const res = await testWecomApp()
+    const res = await testWecomApp({
+      corpId: form.wecomCorpId,
+      agentId: form.wecomAgentId,
+      secret: form.wecomSecret,
+    })
     const data = res.data
-    const modeLabel = data?.mode === 'real' ? '真实模式' : 'mock 演示模式'
-    modal.msgSuccess(`企微自建应用连通正常（${modeLabel}）`)
+    if (!data) throw new Error(res.msg || '企微自建应用连通测试失败')
+    const message = data.message || res.msg || '企微自建应用连通正常'
+    const ok = Boolean(data.ok ?? true)
+    wecomAppTestResult.value = {
+      ok,
+      mode: data.mode || 'real',
+      latencyMs: data.latencyMs ?? 0,
+      message,
+      token: data.token,
+      jsapiTicket: data.jsapiTicket,
+    }
+    if (ok) {
+      modal.msgSuccess(`${message}（${data.latencyMs ?? 0}ms）`)
+    } else {
+      modal.msgWarning(message)
+    }
+  } catch (err) {
+    wecomAppTestResult.value = {
+      ok: false,
+      mode: 'real',
+      latencyMs: 0,
+      message: resolveErrorMessage(err, '企微自建应用连通测试失败'),
+    }
   } finally {
     testingWecomApp.value = false
   }
@@ -1599,38 +1894,14 @@ async function handleSave() {
     const payload: MeetingAIConfig = {
       ...form,
       feishuMode: resolvedFeishuMode,
+      wecomMode: 'real',
     }
     await updateMeetingAIConfig(payload)
-    modal.msgSuccess('AI 引擎与飞书配置已保存并刷新生效')
+    modal.msgSuccess('AI 引擎与推送通道配置已保存并刷新生效')
     await loadConfig()
     await loadChats()
   } finally {
     saving.value = false
-  }
-}
-
-async function handleTest() {
-  testing.value = true
-  try {
-    const testPayload: MeetingAIConfig = {
-      ...form,
-      feishuMode: feishuConnectTab.value,
-    }
-    const res = await testMeetingAIConfig(testPayload)
-    testResult.value = res.data ?? {
-      effectiveMode: form.effectiveMode || form.mode,
-      message: res.msg || '测试完成',
-    }
-    if (testResult.value.effectiveMode) {
-      form.effectiveMode = testResult.value.effectiveMode
-    }
-    if (testResult.value.llmOk === false || testResult.value.feishuOk === false) {
-      modal.msgWarning('连通性检测完成，存在未通过项，请查看页面顶部详情')
-    } else {
-      modal.msgSuccess('连通性检测通过')
-    }
-  } finally {
-    testing.value = false
   }
 }
 
@@ -1686,16 +1957,19 @@ onBeforeUnmount(() => {
   }
 }
 
-.test-result-alert {
+.inline-test-alert {
+  margin-bottom: 14px;
   border-radius: 10px;
 }
 
-.test-metrics {
+.inline-test-detail {
   display: flex;
   flex-wrap: wrap;
-  gap: 16px;
+  align-items: center;
+  gap: 8px 16px;
   margin-top: 4px;
   font-size: 13px;
+  line-height: 1.5;
 }
 
 .config-form {
@@ -1713,6 +1987,25 @@ onBeforeUnmount(() => {
     align-items: center;
     justify-content: space-between;
     gap: 12px;
+  }
+
+  .card-head-wrap {
+    flex-wrap: wrap;
+  }
+
+  .card-head-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .card-head-title-group {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    min-width: 0;
   }
 
   .card-title {
@@ -2180,12 +2473,44 @@ onBeforeUnmount(() => {
   margin-left: 12px;
 }
 
-.wecom-config-panel {
+.channel-config-panel {
   margin-top: 6px;
-  padding: 4px 14px 2px;
+  padding: 14px 16px 4px;
   border-radius: 12px;
   background: #f8fafc;
   border: 1px solid #e2e8f0;
+}
+
+.feishu-config-panel {
+  margin-bottom: 14px;
+}
+
+.channel-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.channel-panel-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.channel-panel-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.wecom-switch-item {
+  margin-top: 4px;
+}
+
+.wecom-config-panel {
+  padding-top: 12px;
 }
 
 .delivery-mode-wrap {
@@ -2228,5 +2553,82 @@ onBeforeUnmount(() => {
   margin-top: -4px;
   padding-bottom: 12px;
   line-height: 1.55;
+}
+
+@media (max-width: 768px) {
+  .config-header {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 14px 16px;
+  }
+
+  .config-header .header-actions {
+    flex-wrap: wrap;
+  }
+
+  .config-card .card-head {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .config-card .preset-btns {
+    flex-wrap: wrap;
+  }
+
+  .feishu-mode-switcher {
+    grid-template-columns: 1fr;
+  }
+
+  .feishu-bind-banner {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .feishu-bind-actions {
+    flex-wrap: wrap;
+  }
+
+  .webhook-url-row {
+    flex-wrap: wrap;
+  }
+
+  .webhook-url-row .el-button {
+    margin-left: 0;
+  }
+
+  .channel-panel-head {
+    flex-wrap: wrap;
+  }
+
+  .push-inline-tip {
+    display: block;
+    margin-left: 0;
+    margin-top: 4px;
+  }
+
+  .config-footer {
+    flex-wrap: wrap;
+    justify-content: stretch;
+  }
+
+  .config-footer .el-button {
+    flex: 1;
+    margin-left: 0;
+  }
+
+  :deep(.config-form .el-form-item) {
+    display: block;
+  }
+
+  :deep(.config-form .el-form-item__label) {
+    width: auto !important;
+    justify-content: flex-start;
+    margin-bottom: 6px;
+    line-height: 1.4;
+  }
+
+  :deep(.config-form .el-form-item__content) {
+    margin-left: 0 !important;
+  }
 }
 </style>

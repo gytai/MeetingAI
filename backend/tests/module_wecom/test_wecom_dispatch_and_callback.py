@@ -51,24 +51,75 @@ async def _seed_minutes_with_attendees_and_actions(session):
 
 
 @pytest.mark.asyncio
-async def test_message_service_mock_receipts(data_session):
-    res = await WeComMessageService.send_minutes_card_to_users(
-        data_session, userids=['zhangsan', 'lisi'], meeting_title='周会', minutes_url='https://x/minutes/1'
-    )
-    assert res['ok'] is True and res['mode'] == 'mock' and res['sent'] == 2
+async def test_message_service_requires_creds_and_sends_real(data_session):
+    from unittest.mock import AsyncMock, MagicMock, patch
 
-    card = await WeComMessageService.send_action_interactive_card(
-        data_session, userid='zhangsan', task_title='完成方案', task_id='action_1'
+    from module_admin.entity.do.config_do import SysConfig
+    from module_wecom.client import _MEM_CACHE
+
+    _MEM_CACHE.clear()
+    with pytest.raises(RuntimeError, match='CorpID'):
+        await WeComMessageService.send_minutes_card_to_users(
+            data_session, userids=['zhangsan'], meeting_title='周会', minutes_url='https://x/m/minutes/1'
+        )
+
+    data_session.add_all(
+        [
+            SysConfig(config_name='cid', config_key='meeting.wecom.corp_id', config_value='ww_real'),
+            SysConfig(config_name='aid', config_key='meeting.wecom.agent_id', config_value='1000002'),
+            SysConfig(config_name='sec', config_key='meeting.wecom.secret', config_value='sec_real'),
+        ]
     )
-    assert card['task_id'] == 'action_1'
-    assert card['response_code'].startswith('wecom_resp_')
+    await data_session.commit()
+
+    responses = [
+        {'errcode': 0, 'access_token': 'tok_msg_1'},
+        {'errcode': 0, 'msgid': 'real_msg_1'},
+        {'errcode': 0, 'msgid': 'real_msg_2'},
+    ]
+
+    def _next(*_a, **_kw):
+        resp = MagicMock()
+        resp.raise_for_status = MagicMock()
+        resp.json = MagicMock(return_value=responses.pop(0))
+        return resp
+
+    http = MagicMock()
+    http.__aenter__ = AsyncMock(return_value=http)
+    http.__aexit__ = AsyncMock(return_value=None)
+    http.get = AsyncMock(side_effect=_next)
+    http.post = AsyncMock(side_effect=_next)
+
+    with patch('httpx.AsyncClient', return_value=http):
+        res = await WeComMessageService.send_minutes_card_to_users(
+            data_session, userids=['zhangsan', 'lisi'], meeting_title='周会', minutes_url='https://x/m/minutes/1'
+        )
+        assert res['ok'] is True and res['mode'] == 'real' and res['sent'] == 2
+
+        card = await WeComMessageService.send_action_interactive_card(
+            data_session, userid='zhangsan', task_title='完成方案', task_id='action_1'
+        )
+        assert card['ok'] is True and card['mode'] == 'real'
+        assert card['task_id'] == 'action_1'
 
 
 @pytest.mark.asyncio
 async def test_dispatch_wecom_full_receipt(data_session):
+    from unittest.mock import AsyncMock, patch
+
     meeting, minutes, action, unassigned = await _seed_minutes_with_attendees_and_actions(data_session)
-    result = await MinutesService.dispatch_wecom_services(data_session, minutes.minutes_id)
-    assert result['mode'] == 'mock'
+    with (
+        patch(
+            'module_wecom.message_service.WeComMessageService.send_minutes_card_to_users',
+            new=AsyncMock(return_value={'ok': True, 'mode': 'real', 'sent': 2, 'msgId': 'm1'}),
+        ),
+        patch(
+            'module_wecom.message_service.WeComMessageService.send_action_interactive_card',
+            new=AsyncMock(return_value={'ok': True, 'mode': 'real', 'sent': 1, 'task_id': f'action_{action.action_id}'}),
+        ),
+    ):
+        result = await MinutesService.dispatch_wecom_services(data_session, minutes.minutes_id)
+    assert result['mode'] == 'real'
     assert result['attendeeCount'] == 2
     assert result['sentMinutesCount'] == 2
     assert result['sentActionCardCount'] == 1
@@ -100,11 +151,41 @@ async def test_card_callback_updates_action_status(data_session):
 
 
 @pytest.mark.asyncio
-async def test_update_action_card_mock(data_session):
-    res = await WeComMessageService.update_action_card(
-        data_session, response_code='resp_1', status='2', task_title='任务'
+async def test_update_action_card_real(data_session):
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from module_admin.entity.do.config_do import SysConfig
+    from module_wecom.client import _MEM_CACHE
+
+    _MEM_CACHE.clear()
+    data_session.add_all(
+        [
+            SysConfig(config_name='cid', config_key='meeting.wecom.corp_id', config_value='ww_real_u'),
+            SysConfig(config_name='aid', config_key='meeting.wecom.agent_id', config_value='1000002'),
+            SysConfig(config_name='sec', config_key='meeting.wecom.secret', config_value='sec_real_u'),
+        ]
     )
-    assert res['ok'] is True and res['mode'] == 'mock'
+    await data_session.commit()
+
+    responses = [{'errcode': 0, 'access_token': 'tok_upd_1'}, {'errcode': 0}]
+
+    def _next(*_a, **_kw):
+        resp = MagicMock()
+        resp.raise_for_status = MagicMock()
+        resp.json = MagicMock(return_value=responses.pop(0))
+        return resp
+
+    http = MagicMock()
+    http.__aenter__ = AsyncMock(return_value=http)
+    http.__aexit__ = AsyncMock(return_value=None)
+    http.get = AsyncMock(side_effect=_next)
+    http.post = AsyncMock(side_effect=_next)
+
+    with patch('httpx.AsyncClient', return_value=http):
+        res = await WeComMessageService.update_action_card(
+            data_session, response_code='resp_1', status='2', task_title='任务'
+        )
+    assert res['ok'] is True and res['mode'] == 'real'
 
 
 @pytest.mark.asyncio

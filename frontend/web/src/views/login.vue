@@ -44,6 +44,7 @@
       </el-form-item>
       <el-form-item
         prop="code"
+        class="login-code-item"
         v-if="captchaEnabled"
       >
         <el-input
@@ -51,7 +52,7 @@
           size="large"
           autocomplete="off"
           :placeholder="$t('auth:login.code')"
-          style="width: 63%"
+          class="login-code-input"
           @keyup.enter="handleLogin"
         >
           <template #prefix
@@ -71,8 +72,8 @@
       </el-form-item>
       <el-checkbox
         :model-value="loginForm.rememberMe"
+        class="login-remember"
         @update:model-value="loginForm.rememberMe = $event === true"
-        style="margin: 0px 0px 25px 0px"
         >{{ $t('auth:login.remember') }}</el-checkbox
       >
       <el-form-item style="width: 100%">
@@ -237,6 +238,9 @@ getCookie()
   justify-content: center;
   align-items: center;
   height: 100%;
+  min-height: 100vh;
+  min-height: 100dvh;
+  box-sizing: border-box;
   background-image: url('../assets/images/login-background.jpg');
   background-size: cover;
 }
@@ -281,14 +285,31 @@ getCookie()
   text-align: center;
   color: #bfbfbf;
 }
+.login-code-item :deep(.el-form-item__content) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: nowrap;
+}
+.login-code-input {
+  flex: 1;
+  min-width: 0;
+}
 .login-code {
+  flex-shrink: 0;
   width: 33%;
+  max-width: 128px;
   height: 40px;
-  float: right;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
   img {
     cursor: pointer;
     vertical-align: middle;
   }
+}
+.login-remember {
+  margin: 0 0 25px 0;
 }
 .el-login-footer {
   height: 40px;
@@ -304,7 +325,9 @@ getCookie()
 }
 .login-code-img {
   height: 40px;
-  padding-left: 12px;
+  max-width: 100%;
+  display: block;
+  padding-left: 0;
 }
 
 html.dark .login {
@@ -318,5 +341,87 @@ html.dark .login {
 }
 html.dark .auth-heading {
   color: var(--el-text-color-primary);
+}
+
+/* 手机端小屏适配 */
+@media (max-width: 768px) {
+  .login {
+    flex-direction: column;
+    justify-content: center;
+    gap: 14px;
+    height: auto;
+    min-height: 100vh;
+    min-height: 100dvh;
+    padding: calc(16px + env(safe-area-inset-top)) 0
+      calc(12px + env(safe-area-inset-bottom));
+  }
+
+  .login-form {
+    width: calc(100% - 32px);
+    max-width: 400px;
+    padding: 22px 16px 10px 16px;
+    border-radius: 12px;
+    box-sizing: border-box;
+
+    .el-input {
+      height: 44px;
+      input {
+        height: 44px;
+      }
+    }
+
+    .el-input__inner {
+      font-size: 16px !important;
+    }
+
+    .input-icon {
+      height: 43px;
+    }
+  }
+
+  .auth-heading {
+    margin-bottom: 18px;
+  }
+
+  .login-remember {
+    margin: 0 0 16px 0;
+  }
+
+  .login-code-item :deep(.el-form-item__content) {
+    gap: 8px;
+  }
+
+  .login-code {
+    width: 32%;
+    max-width: 112px;
+  }
+
+  .login-code-img {
+    height: 44px;
+    width: 100%;
+    object-fit: cover;
+    border-radius: 4px;
+  }
+
+  .el-login-footer {
+    position: static;
+    width: 100%;
+    height: auto;
+    line-height: 1.5;
+    padding: 0 16px;
+    box-sizing: border-box;
+    text-align: center;
+  }
+}
+
+@media (max-width: 360px) {
+  .login-form {
+    width: calc(100% - 24px);
+    padding: 18px 12px 8px 12px;
+  }
+
+  .login-code {
+    max-width: 96px;
+  }
 }
 </style>

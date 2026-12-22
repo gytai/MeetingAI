@@ -26,7 +26,7 @@ KEY_REMIND_UPCOMING_LEAD_MINUTES = 'meeting.remind.upcoming.lead_minutes'
 KEY_REMIND_OVERDUE_ENABLED = 'meeting.remind.overdue.enabled'
 
 DEFAULTS: dict[str, str] = {
-    KEY_MODE: 'mock',
+    KEY_MODE: 'real',
     KEY_CORP_ID: '',
     KEY_AGENT_ID: '',
     KEY_SECRET: '',
@@ -60,9 +60,9 @@ async def get_wecom_config(db: AsyncSession | None = None) -> dict[str, str]:
 
 
 def is_real_mode(config: dict[str, Any]) -> bool:
-    """是否真实企微模式（mode=real 且具备 corp_id/agent_id/secret）。"""
-    mode = str(config.get(KEY_MODE) or 'mock').strip().lower()
-    return mode == 'real'
+    """企微仅保留真实调用模式（已移除 mock 模式）。"""
+    _ = config
+    return True
 
 
 def is_app_configured(config: dict[str, Any]) -> bool:

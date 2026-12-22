@@ -545,8 +545,10 @@ export interface PushChannelsStatus {
 }
 
 export interface AIConfigTestResult {
+  ok?: boolean
   mode?: string
   effectiveMode?: string
+  model?: string
   llmOk?: boolean
   llmLatencyMs?: number
   llmMessage?: string
@@ -557,6 +559,40 @@ export interface AIConfigTestResult {
   latencyMs?: number
   message?: string
   details?: Record<string, unknown>
+}
+
+export interface LlmConfigTestResult {
+  ok: boolean
+  effectiveMode?: string
+  model?: string
+  latencyMs: number
+  message: string
+  llmOk?: boolean
+  llmLatencyMs?: number
+  llmMessage?: string
+}
+
+export interface SpeechConfigTestResult {
+  ok: boolean
+  effectiveMode?: string
+  asrProvider?: string
+  asrModel?: string
+  asrOk?: boolean
+  asrLatencyMs?: number
+  latencyMs: number
+  asrMessage?: string
+  message: string
+}
+
+export interface FeishuConfigTestResult {
+  ok: boolean
+  mode?: 'mock' | 'real' | 'webhook' | string
+  latencyMs: number
+  message: string
+  feishuMode?: string
+  feishuOk?: boolean
+  feishuLatencyMs?: number
+  feishuMessage?: string
 }
 
 export interface FeishuChatItem {
@@ -984,6 +1020,36 @@ export function testMeetingAIConfig(data?: Partial<MeetingAIConfig>) {
   })
 }
 
+export function testMeetingLlmConfig(data?: Partial<MeetingAIConfig>) {
+  return request<DataResponse<LlmConfigTestResult>>({
+    url: '/meeting/config/llm/test',
+    method: 'post',
+    data,
+    timeout: 25000,
+    headers: { repeatSubmit: false },
+  })
+}
+
+export function testMeetingSpeechConfig(data?: Partial<MeetingAIConfig>) {
+  return request<DataResponse<SpeechConfigTestResult>>({
+    url: '/meeting/config/speech/test',
+    method: 'post',
+    data,
+    timeout: 20000,
+    headers: { repeatSubmit: false },
+  })
+}
+
+export function testFeishuConfig(data?: Partial<MeetingAIConfig>) {
+  return request<DataResponse<FeishuConfigTestResult>>({
+    url: '/meeting/config/feishu/test',
+    method: 'post',
+    data,
+    timeout: 25000,
+    headers: { repeatSubmit: false },
+  })
+}
+
 export function getPushChannels() {
   return request<DataResponse<PushChannelsStatus>>({
     url: '/meeting/config/push/channels',
@@ -1160,7 +1226,7 @@ export function testFeishuWebhook(data?: { webhookUrl?: string; webhookSecret?: 
 }
 
 export function testWecomWebhook(data?: { webhookUrl?: string; webhookSecret?: string }) {
-  return request<DataResponse<{ ok: boolean; mode?: string; msgId?: string; message: string }>>({
+  return request<DataResponse<{ ok: boolean; mode?: string; msgId?: string; latencyMs?: number; message: string }>>({
     url: '/meeting/config/wecom/webhook/test',
     method: 'post',
     data,

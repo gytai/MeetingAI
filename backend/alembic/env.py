@@ -7,6 +7,7 @@ from alembic import context
 from alembic.migration import MigrationContext
 from alembic.operations.ops import MigrationScript
 from alembic.runtime.environment import NameFilterParentNames, NameFilterType
+from sqlalchemy import inspect, text
 from sqlalchemy.engine import Connection
 
 from config.database import Base, DataSourceRegistry, build_async_sqlalchemy_database_url
@@ -50,6 +51,48 @@ ASYNC_SQLALCHEMY_DATABASE_URL = _default_source_url()
 
 # other values from the config, defined by the needs of env.py,
 alembic_config.set_main_option('sqlalchemy.url', ASYNC_SQLALCHEMY_DATABASE_URL)
+
+# Alembic 版本表名与 version_num 长度
+_VERSION_TABLE = 'alembic_version'
+_VERSION_NUM_LENGTH = 64
+
+
+def _ensure_version_table(connection: Connection) -> None:
+    """
+    确保 Alembic 版本表存在且 version_num 长度足够。
+
+    Alembic 默认以 VARCHAR(32) 创建版本表，较长的 revision id（如
+    0006_v02_planned_start_and_wecom_push）写入时会报 Data too long；MySQL 的 DDL
+    又是非事务的，会出现「列已建好但版本号未记录」，重跑迁移即报重复列。
+    这里在迁移前预建或加宽版本表，规避该问题。
+
+    :param connection: 同步数据库连接
+    """
+    inspector = inspect(connection)
+    if _VERSION_TABLE not in inspector.get_table_names():
+        connection.execute(
+            text(
+                f'CREATE TABLE {_VERSION_TABLE} ('
+                f'version_num VARCHAR({_VERSION_NUM_LENGTH}) NOT NULL, '
+                f'PRIMARY KEY (version_num))'
+            )
+        )
+        return
+
+    column = next((item for item in inspector.get_columns(_VERSION_TABLE) if item['name'] == 'version_num'), None)
+    length = getattr(column['type'], 'length', None) if column is not None else None
+    if length is None or length >= _VERSION_NUM_LENGTH:
+        return
+
+    dialect = connection.dialect.name
+    if dialect == 'mysql':
+        statement = f'ALTER TABLE {_VERSION_TABLE} MODIFY version_num VARCHAR({_VERSION_NUM_LENGTH}) NOT NULL'
+    elif dialect == 'postgresql':
+        statement = f'ALTER TABLE {_VERSION_TABLE} ALTER COLUMN version_num TYPE VARCHAR({_VERSION_NUM_LENGTH})'
+    else:
+        # SQLite 等不支持在线改列类型，保留现状交由迁移自行处理
+        return
+    connection.execute(text(statement))
 
 
 def run_migrations_offline() -> None:
@@ -126,6 +169,9 @@ async def run_async_migrations() -> None:
     connectable = DataSourceRegistry.get_async_engine(DataBaseConfig.db_default_source)
 
     async with connectable.connect() as connection:
+        # 先预建/加宽版本表并提交，避免迁移中途因版本号写入失败而出现「结构已改、版本未记」
+        await connection.run_sync(_ensure_version_table)
+        await connection.commit()
         await connection.run_sync(do_run_migrations)
 
     await DataSourceRegistry.dispose_all()

@@ -226,6 +226,15 @@ onMounted(() => {
   padding: 0 2px;
 }
 
+.todos-head > div:first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.todos-head .el-button {
+  flex-shrink: 0;
+}
+
 .todo-tabs {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
@@ -240,7 +249,8 @@ onMounted(() => {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 38px;
+  height: 44px;
+  min-height: 44px;
   border: none;
   border-radius: 11px;
   background: transparent;
@@ -249,11 +259,16 @@ onMounted(() => {
   color: #64748b;
   cursor: pointer;
   transition: background-color 0.16s ease, color 0.16s ease;
+  -webkit-tap-highlight-color: transparent;
 
   &.is-active {
     background: #ffffff;
     color: #2563eb;
     box-shadow: 0 6px 14px -10px rgba(15, 23, 42, 0.5);
+  }
+
+  &:active {
+    opacity: 0.8;
   }
 }
 
@@ -299,17 +314,26 @@ onMounted(() => {
 }
 
 .todo-title {
+  flex: 1;
+  min-width: 0;
   font-size: 14px;
   font-weight: 700;
   line-height: 1.45;
   color: #0f172a;
   word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.todo-item-top .m-tag {
+  flex-shrink: 0;
 }
 
 .todo-from {
   font-size: 12px;
   color: #475569;
   line-height: 1.5;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .todo-meta {
@@ -329,7 +353,14 @@ onMounted(() => {
 .todo-ops {
   display: flex;
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 8px;
   padding-top: 2px;
+
+  :deep(.el-button) {
+    min-height: 44px;
+    margin-left: 0;
+    padding: 0 18px;
+  }
 }
 </style>

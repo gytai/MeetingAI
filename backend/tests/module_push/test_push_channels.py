@@ -40,14 +40,10 @@ async def test_channel_switches_from_sys_config(data_session):
 
 
 @pytest.mark.asyncio
-async def test_wecom_mock_receipt_is_stable_per_content():
-    channel = WeComChannel()  # 未配置 webhook → mock
-    res1 = await channel.push_text(None, '同一内容')  # type: ignore[arg-type]
-    res2 = await channel.push_text(None, '同一内容')  # type: ignore[arg-type]
-    res3 = await channel.push_text(None, '不同内容')  # type: ignore[arg-type]
-    assert res1['ok'] and res1['mode'] == 'mock'
-    assert res1['msgId'] == res2['msgId']
-    assert res1['msgId'] != res3['msgId']
+async def test_wecom_missing_webhook_raises_error():
+    channel = WeComChannel()  # 未配置 webhook 直接报错，不再走 mock 假回执
+    with pytest.raises(RuntimeError, match='Webhook'):
+        await channel.push_text(None, '测试内容')  # type: ignore[arg-type]
 
 
 def test_wecom_signature_deterministic_and_urlencoded():
