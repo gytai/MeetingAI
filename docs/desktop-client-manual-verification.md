@@ -67,7 +67,27 @@
 - Mac 首版仅麦克风，不请求系统声音权限；Windows 系统声音需外部采集助手，未配置时为 Mock。
 - 本地原件上传成功后保留 7 天自动清理；失败、未完成、取消未确认的数据不清理。
 
-## 4. 验证命令（提交前已执行）
+## 4. 安装包安装、首次启动、权限引导与升级替换（M5）
+
+打包配置：`frontend/desktop/electron-builder.yml`；脚本：`npm run build:mac` / `npm run build:win` / `npm run build:dir`。
+内部安装不做公证：macOS 由 `scripts/after-pack.mjs` 做 **ad-hoc 签名**，Windows 不签名。
+
+| # | 步骤 | 预期结果 |
+| --- | --- | --- |
+| 1 | macOS：`npm run build:mac`，产物 `frontend/desktop/release/MeetingAI-<版本>-arm64.dmg` 与 `MeetingAI-<版本>.dmg`（x64） | dmg 生成；`codesign -dv` 显示 ad-hoc（Signature=adhoc） |
+| 2 | Windows（**必须在 Windows 真机执行**，macOS 无 wine 无法产出）：`npm run build:win`，产物 `frontend/desktop/release/MeetingAI Setup <版本>.exe` | NSIS 安装包生成 |
+| 2b | 打包机网络受限时的可行做法 | 设置 `ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/`（本机验证过：默认 GitHub 下载 600s 超时，镜像 11s 完成 115MB） |
+| 3 | macOS 安装：打开 dmg，拖 MeetingAI 到 Applications | 应用出现在启动台 |
+| 4 | macOS 首次启动被 Gatekeeper 拦截 | 系统设置 → 隐私与安全性 → 「仍要打开」；命令行可用 `xattr -dr com.apple.quarantine /Applications/MeetingAI.app` |
+| 5 | Windows 安装：双击 exe，SmartScreen 提示时选「更多信息 → 仍要运行」 | 可选安装目录、默认创建桌面与开始菜单快捷方式 |
+| 6 | 首次启动 | 弹出「首次启动权限引导」：macOS 说明麦克风权限且声明不请求系统声音；Windows 说明麦克风与系统声音采集助手 |
+| 7 | 点「我知道了」后再次启动 | 不再重复弹出引导 |
+| 8 | 关于页 | 版本号与安装包版本一致（`package.json` 的 `version`） |
+| 9 | 升级替换：用新版本安装包覆盖安装 | 旧版本被替换；`userData` 下的设置、登录凭据、本地录音与队列保留 |
+| 10 | 卸载（Windows 控制面板 / macOS 删除应用） | 卸载不删除用户数据（`deleteAppDataOnUninstall: false`），重新安装后可继续同步未完成录音 |
+| 11 | 检查安装包内容 | 只含 `out/` 运行产物与 `package.json`；不含测试、源码、构建中间产物、服务器地址或任何账号/凭据 |
+
+## 5. 验证命令（提交前已执行）
 
 ```sh
 cd frontend/desktop
@@ -75,6 +95,7 @@ npx vitest run                                   # 单测
 npx tsc --noEmit -p tsconfig.node.json           # 主进程/共享模块类型
 npx vue-tsc --noEmit -p tsconfig.web.json        # 渲染进程类型
 npx electron-vite build                          # 构建
+npx electron-builder --dir                       # 本机打包可行性验证（macOS 目录产物）
 
 cd ../../backend
 .venv/bin/python -m pytest tests/module_upload tests/test_meeting_recordings.py -q

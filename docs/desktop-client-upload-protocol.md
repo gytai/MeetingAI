@@ -25,6 +25,8 @@
 
 整文件服务层在 `backend/module_meeting/service/recording_service.py` 中按文件名后缀校验音频，并以 `500 * 1024 * 1024` 字节限制单个文件；分片上传复用同一常量。分片会话、已收分片查询、分片哈希校验、合并完成回执见 `backend/module_meeting/service/upload_service.py`；同一会议累计上限仍未启用。
 
+**归属校验**：整文件接口（`POST /meeting/{meetingId}/recordings/upload`）与分片接口（`initUpload`）均**仅会议创建者或主持人可写**，越权返回 `MEETING_ACCESS_DENIED`；两者共用 `module_meeting/service/meeting_access.py` 的 `assert_meeting_writable`，空账号一律拒绝。`POST /meeting/recordings/import` 自建会议，天然满足该口径。
+
 ### 1.3 五个分片接口的逐项路径表
 
 下表路径已在后端注册。它们统一挂在 `/meeting` 下。客户端最终路径是 `VITE_APP_BASE_API + 相对 url`，开发环境示例均以 `/dev-api` 开头。

@@ -25,6 +25,8 @@ export interface AppSettings {
   lastAccount: string
   /** Windows WASAPI loopback 采集助手配置；未配置时使用 Mock 采集器 */
   systemAudioHelper?: SystemAudioHelperConfig | null
+  /** 首次启动权限引导是否已展示 */
+  permissionGuideShown?: boolean
 }
 
 /** 系统声音采集助手配置（外部进程以 s16le PCM 输出到 stdout）。 */

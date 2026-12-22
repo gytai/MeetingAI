@@ -3,31 +3,13 @@
   "version": "0.2.0",
   "private": true,
   "description": "MeetingAI 桌面客户端（v0.2 前台会议管理）",
-  "main": "./out/main/index.js",
+  "main": "out/main/index.js",
   "engines": {
     "node": "^22.22.2 || ^24.15.0"
-  },
-  "scripts": {
-    "dev": "electron-vite dev",
-    "build": "electron-vite build",
-    "start": "electron-vite preview",
-    "typecheck": "vue-tsc --noEmit -p tsconfig.web.json && tsc --noEmit -p tsconfig.node.json",
-    "test": "vitest run"
   },
   "dependencies": {
     "element-plus": "2.14.7",
     "vue": "3.5.44",
     "vue-router": "4.6.4"
-  },
-  "devDependencies": {
-    "@types/node": "26.6.12",
-    "@vitejs/plugin-vue": "6.0.10",
-    "@vitest/coverage-v8": "5.1.2",
-    "electron": "45.8.2",
-    "electron-vite": "6.0.0",
-    "typescript": "5.9.3",
-    "vite": "8.3.4",
-    "vitest": "5.1.2",
-    "vue-tsc": "3.2.4"
   }
 }

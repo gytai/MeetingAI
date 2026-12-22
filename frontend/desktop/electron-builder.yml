@@ -1,0 +1,74 @@
+appId: com.meetingai.desktop
+productName: MeetingAI
+copyright: MeetingAI 内部使用
+
+directories:
+  output: release
+  buildResources: build
+
+# 只打包运行期必需文件：主进程/预加载/渲染产物与 package.json，
+# 不带测试、源码、构建中间产物与本地用户数据
+files:
+  - out/**/*
+  - package.json
+  - '!**/*.map'
+  - '!**/*.tsbuildinfo'
+  - '!tests/**'
+  - '!src/**'
+  - '!scripts/**'
+
+extraMetadata:
+  main: out/main/index.js
+
+asar: true
+
+# 内部安装：不做公证、不买签名证书；macOS 由 afterPack 做 ad-hoc 签名
+mac:
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+  category: public.app-category.productivity
+  icon: build/icon.png
+  identity: null
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  extendInfo:
+    NSMicrophoneUsageDescription: MeetingAI 需要麦克风权限以录制会议音频；Mac 首版不请求系统声音权限。
+    LSApplicationCategoryType: public.app-category.productivity
+
+dmg:
+  title: MeetingAI 安装包
+  contents:
+    - x: 130
+      y: 220
+    - x: 410
+      y: 220
+      type: link
+      path: /Applications
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icon.ico
+  # 内部安装不签名，安装时 SmartScreen 提示选择「更多信息 → 仍要运行」
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: MeetingAI
+  deleteAppDataOnUninstall: false
+  installerLanguages:
+    - zh_CN
+    - en_US
+
+afterPack: scripts/after-pack.mjs
+
+# 打包前先跑一次 electron-vite build
+beforeBuild: scripts/before-build.mjs

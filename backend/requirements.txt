@@ -20,6 +20,7 @@ PyJWT[crypto]==2.15.1
 PyMySQL==1.2.4
 redis==8.1.0
 ruff==0.17.6
+socksio==1.0.0
 Sphinx==9.0.4
 SQLAlchemy[asyncio]==2.1.9
 sqlglot==30.33.0

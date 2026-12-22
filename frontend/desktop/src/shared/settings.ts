@@ -28,6 +28,7 @@ export function defaultSettings(): AppSettings {
     localRetentionDays: LOCAL_RETENTION_DAYS,
     lastAccount: '',
     systemAudioHelper: null,
+    permissionGuideShown: false,
   }
 }
 
@@ -52,6 +53,7 @@ export function mergeSettings(persisted: unknown): AppSettings {
     localRetentionDays: LOCAL_RETENTION_DAYS,
     lastAccount: typeof raw.lastAccount === 'string' ? raw.lastAccount : '',
     systemAudioHelper: normalizeHelper(raw.systemAudioHelper),
+    permissionGuideShown: raw.permissionGuideShown === true,
   }
 }
 
