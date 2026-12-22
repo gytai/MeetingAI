@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from module_admin.entity.do.config_do import SysConfig
-from module_meeting.entity.do.meeting_do import MtWeComUserBind
+from module_meeting.entity.do.meeting_do import MtUserVoiceprint, MtWeComUserBind
 from module_wecom.auth_service import WeComAuthService
 from module_wecom.client import _MEM_CACHE, WeComClient
 from module_wecom.config import get_wecom_config
@@ -91,11 +91,93 @@ async def test_login_by_code_real_creates_user_and_token(data_session):
     assert len(binds) == 1
     assert binds[0].wecom_userid == 'zhangsan'
 
+    from module_admin.entity.do.user_do import SysUser
+
+    created_user = (
+        await data_session.execute(SysUser.__table__.select().where(SysUser.user_id == result['user_id']))
+    ).first()
+    assert created_user is not None and created_user.pwd_update_date is not None
+
     # 二次登录幂等复用同一系统用户
     http2 = _mock_httpx_client([{'errcode': 0, 'UserId': 'zhangsan'}])
     with patch('httpx.AsyncClient', return_value=http2):
         second = await WeComAuthService.login_by_code(data_session, _fake_request(), code='oauth_code_2')
     assert second['user_id'] == result['user_id']
+
+
+@pytest.mark.asyncio
+async def test_login_by_code_pulls_real_name_and_syncs_wecom_profile(data_session):
+    from module_admin.entity.do.user_do import SysUser
+
+    _MEM_CACHE.clear()
+    await _seed_wecom_creds(data_session)
+    now = datetime.now(UTC)
+    user = SysUser(
+        user_name='wecom_existing01',
+        nick_name='wecom_existing01',
+        status='0',
+        del_flag='0',
+        password='',
+        create_by='wecom:oauth',
+    )
+    data_session.add(user)
+    await data_session.flush()
+    uid = int(user.user_id)
+    data_session.add_all(
+        [
+            MtWeComUserBind(
+                user_id=uid,
+                corp_id='ww_real_corp',
+                wecom_userid='zhangsan',
+                wecom_name='zhangsan',
+                avatar_url='',
+                create_time=now,
+                update_time=now,
+            ),
+            MtUserVoiceprint(
+                user_id=uid,
+                wecom_userid='',
+                display_name='zhangsan',
+                embedding_json=[1.0] + [0.0] * 39,
+                sample_count=1,
+                engine_version='campplus-v1',
+                create_time=now,
+                update_time=now,
+            ),
+        ]
+    )
+    await data_session.commit()
+
+    avatar_url = 'https://wx.qlogo.cn/zhangsan/avatar.png'
+    http = _mock_httpx_client(
+        [
+            {'errcode': 0, 'access_token': 'real_tok_name'},
+            {'errcode': 0, 'UserId': 'zhangsan'},
+            {'errcode': 0, 'name': '张三', 'avatar': avatar_url},
+        ]
+    )
+    with patch('httpx.AsyncClient', return_value=http):
+        result = await WeComAuthService.login_by_code(
+            data_session, _fake_request(), code='oauth_code_name'
+        )
+    assert result['user_id'] == uid
+    assert result['display_name'] == '张三'
+
+    bind_row = (await data_session.execute(MtWeComUserBind.__table__.select())).mappings().first()
+    assert bind_row is not None
+    assert bind_row['wecom_name'] == '张三'
+    assert bind_row['avatar_url'] == avatar_url
+
+    user_row = (
+        await data_session.execute(SysUser.__table__.select().where(SysUser.user_id == uid))
+    ).mappings().first()
+    assert user_row is not None
+    assert user_row['nick_name'] == '张三'
+
+    vp_row = (await data_session.execute(MtUserVoiceprint.__table__.select())).mappings().first()
+    assert vp_row is not None
+    assert vp_row['display_name'] == '张三'
+    assert vp_row['wecom_userid'] == 'zhangsan'
 
 
 @pytest.mark.asyncio

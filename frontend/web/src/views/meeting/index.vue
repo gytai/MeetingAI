@@ -80,6 +80,26 @@
           />
         </el-select>
       </el-form-item>
+      <el-form-item
+        v-if="isAdmin"
+        label="查看范围"
+        prop="scope"
+      >
+        <el-select
+          v-model="queryParams.scope"
+          style="width: 140px"
+          @change="handleQuery"
+        >
+          <el-option
+            label="全部会议"
+            value="all"
+          />
+          <el-option
+            label="仅与我相关"
+            value="mine"
+          />
+        </el-select>
+      </el-form-item>
       <el-form-item>
         <el-button
           type="primary"
@@ -615,11 +635,17 @@ import {
   type MeetingForm,
   type MeetingItem,
   type MeetingQuery,
+  type MeetingScope,
   type MeetingStatus,
 } from '@/api/meeting'
+import useUserStore from '@/store/modules/user'
 import ImportRecordingDialog from './components/ImportRecordingDialog.vue'
 
 const router = useRouter()
+const userStore = useUserStore()
+const isAdmin = computed(
+  () => userStore.roles.includes('admin') || userStore.permissions.includes('*:*:*')
+)
 const queryRef = useTemplateRef<FormInstance>('queryRef')
 const formRef = useTemplateRef<FormInstance>('formRef')
 
@@ -638,11 +664,12 @@ const meetingList = ref<MeetingItem[]>([])
 const selectedIds = ref<number[]>([])
 const multiple = ref(true)
 
-const queryParams = reactive<MeetingQuery & { pageNum: number; pageSize: number }>({
+const queryParams = reactive<MeetingQuery & { pageNum: number; pageSize: number; scope: MeetingScope }>({
   pageNum: 1,
   pageSize: 10,
   title: undefined,
   status: '',
+  scope: 'all',
 })
 
 const createDefaultForm = (): MeetingForm => ({
@@ -768,6 +795,7 @@ async function getList() {
     const res = await listMeetings({
       ...queryParams,
       status: queryParams.status || undefined,
+      scope: isAdmin.value ? queryParams.scope : 'mine',
     })
     meetingList.value = res.rows ?? []
     total.value = res.total ?? 0
@@ -785,6 +813,7 @@ function resetQuery() {
   queryRef.value?.resetFields()
   queryParams.title = undefined
   queryParams.status = ''
+  queryParams.scope = 'all'
   handleQuery()
 }
 

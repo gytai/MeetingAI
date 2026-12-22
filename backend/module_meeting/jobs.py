@@ -305,15 +305,31 @@ async def run_remind_upcoming_meetings(
             secret=str(settings.get('wecom_secret') or ''),
         )
 
+    from module_meeting.service.meeting_access import MeetingActor  # noqa: PLC0415
+
     sent = 0
     for meeting in meetings:
         attendees = await MeetingDao.get_attendees_by_meeting(db, meeting.meeting_id)
         userids = [a.wecom_userid for a in attendees if (a.wecom_userid or '').strip()]
-        pending = (
-            await MeetingDao.get_series_pending_actions(db, meeting.series_key or '', exclude_meeting_id=meeting.meeting_id)
-            if meeting.series_key
-            else []
-        )
+        # 仅在当前会议发起人/主持人可见范围内检索同系列上期待办，避免不同团队同名系列串场泄露
+        owner_uid = int(meeting.host_user_id) if meeting.host_user_id is not None else None
+        owner_name = str(meeting.create_by or '').strip()
+        if meeting.series_key and (owner_uid is not None or owner_name):
+            owner_wecom = ''
+            if owner_uid is not None:
+                bind = await MeetingDao.get_bind_by_user_id(db, owner_uid)
+                owner_wecom = (bind.wecom_userid or '').strip() if bind else ''
+            series_actor = MeetingActor(
+                user_id=owner_uid,
+                user_name=owner_name,
+                is_admin=False,
+                wecom_userid=owner_wecom,
+            )
+            pending = await MeetingDao.get_series_pending_actions(
+                db, meeting.series_key or '', exclude_meeting_id=meeting.meeting_id, actor=series_actor
+            )
+        else:
+            pending = []
         meeting_url = f'{app_base_url}/m/room/{meeting.meeting_id}' if app_base_url else ''
         start_str = meeting.planned_start_time.strftime('%Y-%m-%d %H:%M') if meeting.planned_start_time else ''
         delivered = False

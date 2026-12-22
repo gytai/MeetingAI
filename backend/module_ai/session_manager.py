@@ -187,8 +187,10 @@ class MeetingSessionManager:
             await websocket.close(code=4004, reason='Meeting not found')
             return
 
-        # 若会议处于“未开始(0)”，连接进入会议室后自动流转为“进行中(1)”
-        if str(meta.get('status') or '0') == '0':
+        can_manage = bool(user_info.get('can_manage', True)) if isinstance(user_info, dict) else True
+
+        # 若会议处于“未开始(0)”，仅发起人/主持人/管理员连接进入会议室后自动流转为“进行中(1)”
+        if str(meta.get('status') or '0') == '0' and can_manage:
             await self._mark_meeting_in_progress(meeting_id)
             meta['status'] = '1'
             if not session.started_epoch_ms:
@@ -285,7 +287,7 @@ class MeetingSessionManager:
                 elif event_type == 'INTERRUPT':
                     await self._handle_interrupt(session, payload)
                 elif event_type == 'CONTROL':
-                    await self._handle_control(session, payload)
+                    await self._handle_control(session, payload, websocket=websocket, can_manage=can_manage)
                 else:
                     await self._send_ws(
                         websocket,
@@ -499,9 +501,35 @@ class MeetingSessionManager:
         )
         self._schedule_followup_timer(session, cfg.followup_window)
 
-    async def _handle_control(self, session: MeetingSession, payload: dict[str, Any]) -> None:
+    async def _handle_control(
+        self,
+        session: MeetingSession,
+        payload: dict[str, Any],
+        *,
+        websocket: WebSocket | None = None,
+        can_manage: bool = True,
+    ) -> None:
         action = str(payload.get('action') or '').strip()
         value = payload.get('value')
+        manage_only_actions = {
+            'set_interject_mode',
+            'set_wake_word',
+            'rename_speaker',
+            'start_recording',
+            'stop_recording',
+            'save_recording_segment',
+        }
+        if action in manage_only_actions and not can_manage:
+            if websocket is not None:
+                await self._send_ws(
+                    websocket,
+                    'ERROR',
+                    {
+                        'code': 'MEETING_ACCESS_DENIED',
+                        'message': 'MEETING_ACCESS_DENIED：仅会议发起人、主持人或管理员可执行该管理指令',
+                    },
+                )
+            return
 
         if action == 'set_interject_mode':
             mode_val = str(value if value is not None else '2').strip()
@@ -1108,16 +1136,24 @@ class MeetingSessionManager:
 
     @staticmethod
     async def _load_known_speakers(meeting_id: int) -> list[Any]:
-        """加载本场参会人声纹锚点（听声辨人：命中直接显示真实姓名）。"""
+        """加载听声辨人声纹锚点（优先本场参会人与主持人，并合并全库已建档声纹兜底）。"""
         try:
             import json
 
             import numpy as np  # noqa: PLC0415
             from sqlalchemy import select  # noqa: PLC0415
 
-            from module_ai.speaker_diarizer import KnownSpeakerProfile  # noqa: PLC0415
+            from module_admin.entity.do.user_do import SysUser  # noqa: PLC0415
+            from module_ai.speaker_diarizer import (  # noqa: PLC0415
+                KnownSpeakerProfile,
+                format_known_speaker_label,
+            )
             from module_meeting.dao.meeting_dao import MeetingDao  # noqa: PLC0415
-            from module_meeting.entity.do.meeting_do import MtMeetingAttendee  # noqa: PLC0415
+            from module_meeting.entity.do.meeting_do import (  # noqa: PLC0415
+                MtMeeting,
+                MtMeetingAttendee,
+                MtWeComUserBind,
+            )
 
             async with DataSourceRegistry.session(log_sql=False) as db:
                 attendees = (
@@ -1129,15 +1165,73 @@ class MeetingSessionManager:
                     .scalars()
                     .all()
                 )
-                user_ids = [int(a.user_id) for a in attendees if a.user_id is not None]
-                if not user_ids:
+                meeting = (
+                    (await db.execute(select(MtMeeting).where(MtMeeting.meeting_id == meeting_id)))
+                    .scalars()
+                    .first()
+                )
+                priority_user_ids: list[int] = []
+                attendee_name_by_uid: dict[int, str] = {}
+                attendee_name_by_wecom: dict[str, str] = {}
+                for att in attendees:
+                    if att.user_id is not None:
+                        uid = int(att.user_id)
+                        if uid not in priority_user_ids:
+                            priority_user_ids.append(uid)
+                        if att.display_name:
+                            attendee_name_by_uid[uid] = att.display_name.strip()
+                    if att.wecom_userid and att.display_name:
+                        attendee_name_by_wecom[att.wecom_userid.strip()] = att.display_name.strip()
+
+                if meeting is not None and meeting.host_user_id is not None:
+                    host_uid = int(meeting.host_user_id)
+                    if host_uid not in priority_user_ids:
+                        priority_user_ids.append(host_uid)
+
+                # 先加载本场参会人/主持人声纹，再合并全库已建档声纹（临时面聊/未点名会议室也能直接认人）
+                ordered_vps: list[Any] = []
+                seen_uids: set[int] = set()
+                if priority_user_ids:
+                    for vp in await MeetingDao.get_voiceprints_by_user_ids(db, priority_user_ids):
+                        uid = int(vp.user_id)
+                        if uid not in seen_uids:
+                            seen_uids.add(uid)
+                            ordered_vps.append(vp)
+                for vp in await MeetingDao.list_all_voiceprints(db, limit=200):
+                    uid = int(vp.user_id)
+                    if uid not in seen_uids:
+                        seen_uids.add(uid)
+                        ordered_vps.append(vp)
+
+                if not ordered_vps:
                     return []
-                voiceprints = await MeetingDao.get_voiceprints_by_user_ids(db, user_ids)
-                name_map = {
-                    int(a.user_id): (a.display_name or '') for a in attendees if a.user_id is not None
-                }
+
+                all_uids = [int(vp.user_id) for vp in ordered_vps]
+                user_map: dict[int, tuple[str, str]] = {}
+                for u in (
+                    (await db.execute(select(SysUser).where(SysUser.user_id.in_(all_uids))))
+                    .scalars()
+                    .all()
+                ):
+                    user_map[int(u.user_id)] = ((u.nick_name or '').strip(), (u.user_name or '').strip())
+
+                bind_map: dict[int, tuple[str, str]] = {}
+                try:
+                    for b in (
+                        (
+                            await db.execute(
+                                select(MtWeComUserBind).where(MtWeComUserBind.user_id.in_(all_uids))
+                            )
+                        )
+                        .scalars()
+                        .all()
+                    ):
+                        bind_map[int(b.user_id)] = ((b.wecom_userid or '').strip(), (b.wecom_name or '').strip())
+                except Exception:
+                    bind_map = {}
+
                 profiles: list[Any] = []
-                for vp in voiceprints:
+                for vp in ordered_vps:
                     emb = vp.embedding_json
                     if isinstance(emb, str):
                         try:
@@ -1146,17 +1240,46 @@ class MeetingSessionManager:
                             continue
                     if not isinstance(emb, list) or not emb:
                         continue
+                    uid = int(vp.user_id)
+                    nick_name, user_name = user_map.get(uid, ('', ''))
+                    bind_userid, bind_name = bind_map.get(uid, ('', ''))
+                    wecom_userid = (vp.wecom_userid or bind_userid or '').strip()
+                    # 优先选可读的真实姓名，再拼上企微工号（如“张三 (00123)”）
+                    candidates = [
+                        bind_name,
+                        nick_name,
+                        (vp.display_name or '').strip(),
+                        attendee_name_by_uid.get(uid, ''),
+                        attendee_name_by_wecom.get(wecom_userid, '') if wecom_userid else '',
+                        user_name,
+                    ]
+                    best_name = ''
+                    for cand in candidates:
+                        if cand and cand.lower() != wecom_userid.lower() and not cand.startswith('wecom_'):
+                            best_name = cand
+                            break
+                    if not best_name:
+                        best_name = next((c for c in candidates if c), '')
+                    label = format_known_speaker_label(
+                        display_name=best_name,
+                        wecom_userid=wecom_userid,
+                        fallback_user_id=uid,
+                    )
                     profiles.append(
                         KnownSpeakerProfile(
-                            user_id=int(vp.user_id),
-                            wecom_userid=vp.wecom_userid or '',
-                            display_name=vp.display_name or name_map.get(int(vp.user_id)) or f'用户{vp.user_id}',
+                            user_id=uid,
+                            wecom_userid=wecom_userid,
+                            display_name=label,
                             embedding=np.asarray(emb, dtype=np.float32),
                         )
                     )
+                if profiles:
+                    preview = ', '.join(p.display_name for p in profiles[:10])
+                    suffix = f' 等 {len(profiles)} 人' if len(profiles) > 10 else ''
+                    logger.info(f'会议 {meeting_id} 已加载声纹锚点 ({len(profiles)}): {preview}{suffix}')
                 return profiles
         except Exception as exc:
-            logger.debug(f'会议 {meeting_id} 加载参会人声纹失败（已忽略）: {exc}')
+            logger.warning(f'会议 {meeting_id} 加载声纹锚点失败（已忽略）: {exc}')
             return []
 
     async def _ensure_asr_pipeline(self, session: MeetingSession, sample_rate: int = 16000) -> None:

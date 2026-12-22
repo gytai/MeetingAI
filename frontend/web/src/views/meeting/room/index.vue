@@ -1235,6 +1235,10 @@ function connectWebSocket() {
       ElMessage.error('登录凭证已失效，请重新登录')
       return
     }
+    if (ev.code === 4003) {
+      ElMessage.error('无权访问该会议室')
+      return
+    }
     if (ev.code === 4004) {
       ElMessage.error('会议不存在或已被删除')
       return
@@ -2258,23 +2262,22 @@ async function initRoom() {
       listMeetingQaLogs(meetingId.value).catch(() => null),
     ])
 
-    if (detailRes?.data) {
-      const m = detailRes.data
-      meetingTitle.value = m.title
-      wakeWord.value = m.wakeWord || '小美同学'
-      interjectMode.value = m.interjectMode || '2'
-      rollingSummary.value = m.rollingSummary || ''
+    if (!detailRes?.data) {
+      wsStatus.value = 'disconnected'
+      return
+    }
 
-      if (m.startTime) {
-        const startMs = new Date(m.startTime).getTime()
-        if (!Number.isNaN(startMs)) {
-          const endMs = m.endTime ? new Date(m.endTime).getTime() : Date.now()
-          elapsedSeconds.value = Math.max(0, Math.floor((endMs - startMs) / 1000))
-        }
-      }
+    const m = detailRes.data
+    meetingTitle.value = m.title
+    wakeWord.value = m.wakeWord || '小美同学'
+    interjectMode.value = m.interjectMode || '2'
+    rollingSummary.value = m.rollingSummary || ''
 
-      if (m.status === '0') {
-        void startMeeting(meetingId.value).catch(() => {})
+    if (m.startTime) {
+      const startMs = new Date(m.startTime).getTime()
+      if (!Number.isNaN(startMs)) {
+        const endMs = m.endTime ? new Date(m.endTime).getTime() : Date.now()
+        elapsedSeconds.value = Math.max(0, Math.floor((endMs - startMs) / 1000))
       }
     }
 
@@ -2294,8 +2297,9 @@ async function initRoom() {
 
     scrollTranscriptToBottom()
     scrollQaToBottom()
-  } finally {
     connectWebSocket()
+  } catch {
+    wsStatus.value = 'disconnected'
   }
 }
 

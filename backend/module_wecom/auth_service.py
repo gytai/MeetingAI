@@ -13,13 +13,14 @@ from typing import Any
 from urllib.parse import urlencode
 
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from common.enums import RedisInitKeyConfig
 from config.env import AppConfig, JwtConfig
 from module_admin.entity.do.user_do import SysUser, SysUserRole
 from module_admin.service.login_service import LoginService
-from module_meeting.entity.do.meeting_do import MtWeComUserBind
+from module_meeting.entity.do.meeting_do import MtUserVoiceprint, MtWeComUserBind
 from module_wecom.client import WeComClient
 from module_wecom.config import (
     KEY_AGENT_ID,
@@ -89,11 +90,73 @@ class WeComAuthService:
         userid = str(body.get('UserId') or body.get('userid') or '').strip()
         if not userid:
             raise RuntimeError('企微 OAuth 未返回 userid')
+        resolved_name = (mock_name or '').strip()
+        avatar = ''
+        if not resolved_name:
+            # 尽力调用企微通讯录成员详情获取真实姓名与头像（无权限或未返回时静默回退 userid）
+            try:
+                async with httpx.AsyncClient(timeout=8.0) as http:
+                    detail_resp = await http.get(
+                        'https://qyapi.weixin.qq.com/cgi-bin/user/get',
+                        params={'access_token': token, 'userid': userid},
+                    )
+                    detail_resp.raise_for_status()
+                    detail_body = detail_resp.json()
+                    if detail_body.get('errcode') in (0, None):
+                        candidate = str(detail_body.get('name') or '').strip()
+                        if candidate:
+                            resolved_name = candidate
+                        avatar = str(
+                            detail_body.get('avatar') or detail_body.get('thumb_avatar') or ''
+                        ).strip()
+            except Exception as exc:
+                logger.debug(f'企微拉取成员姓名失败（已回退 userid）: {exc}')
         return {
             'userid': userid,
-            'name': (mock_name or '').strip() or userid,
+            'name': resolved_name or userid,
+            'avatar': avatar,
             'corp_id': str(config.get(KEY_CORP_ID) or ''),
         }
+
+    @staticmethod
+    async def _sync_voiceprint_profile(
+        db: AsyncSession,
+        *,
+        user_id: int,
+        wecom_userid: str,
+        display_name: str,
+    ) -> bool:
+        """把企业微信真实姓名回写到已建档声纹档案（表缺失时优雅忽略）。"""
+        try:
+            async with db.begin_nested():
+                vp = (
+                    (
+                        await db.execute(
+                            select(MtUserVoiceprint).where(MtUserVoiceprint.user_id == user_id)
+                        )
+                    )
+                    .scalars()
+                    .first()
+                )
+                if vp is None:
+                    return False
+                current_name = (vp.display_name or '').strip()
+                need_name_update = (
+                    not current_name
+                    or current_name.lower() == wecom_userid.lower()
+                    or current_name.startswith('wecom_')
+                )
+                need_userid_update = bool(wecom_userid) and not (vp.wecom_userid or '').strip()
+                if not need_name_update and not need_userid_update:
+                    return False
+                if need_name_update:
+                    vp.display_name = display_name[:64]
+                if need_userid_update or need_name_update:
+                    vp.wecom_userid = wecom_userid[:128]
+                vp.update_time = TimezoneUtil.utc_now()
+                return True
+        except (OperationalError, ProgrammingError):
+            return False
 
     @classmethod
     async def _get_or_create_user(
@@ -103,6 +166,7 @@ class WeComAuthService:
         wecom_userid: str,
         display_name: str,
         corp_id: str,
+        avatar_url: str = '',
     ) -> tuple[SysUser, MtWeComUserBind]:
         """按 (corp_id, wecom_userid) 查询绑定；不存在则自动创建系统用户与绑定。"""
         bind = (
@@ -124,6 +188,31 @@ class WeComAuthService:
                 .first()
             )
             if user is not None:
+                dirty = False
+                if user.create_by == 'wecom:oauth' and not user.password and user.pwd_update_date is None:
+                    user.pwd_update_date = TimezoneUtil.utc_now()
+                    dirty = True
+                avatar = (avatar_url or '').strip()
+                if avatar and (bind.avatar_url or '') != avatar:
+                    bind.avatar_url = avatar[:500]
+                    bind.update_time = TimezoneUtil.utc_now()
+                    dirty = True
+                if display_name and display_name != wecom_userid:
+                    if not bind.wecom_name or bind.wecom_name == wecom_userid:
+                        bind.wecom_name = display_name[:64]
+                        bind.update_time = TimezoneUtil.utc_now()
+                        dirty = True
+                    if not user.nick_name or user.nick_name == wecom_userid or user.nick_name.startswith('wecom_'):
+                        user.nick_name = display_name[:30]
+                        dirty = True
+                    await cls._sync_voiceprint_profile(
+                        db,
+                        user_id=int(user.user_id),
+                        wecom_userid=wecom_userid,
+                        display_name=display_name,
+                    )
+                if dirty:
+                    await db.flush()
                 return user, bind
 
         # 自动创建系统账号（账号名用 corp+userid 保证唯一，长度受 sys_user.user_name(30) 限制）
@@ -144,6 +233,7 @@ class WeComAuthService:
                 status='0',
                 del_flag='0',
                 password='',
+                pwd_update_date=TimezoneUtil.utc_now(),
                 create_by='wecom:oauth',
                 remark=f'企微免登自动创建（userid={wecom_userid}）',
             )
@@ -159,6 +249,7 @@ class WeComAuthService:
                 corp_id=corp_id,
                 wecom_userid=wecom_userid,
                 wecom_name=display_name[:64],
+                avatar_url=(avatar_url or '').strip()[:500],
                 create_time=TimezoneUtil.utc_now(),
                 update_time=TimezoneUtil.utc_now(),
             )
@@ -166,7 +257,17 @@ class WeComAuthService:
             await db.flush()
         else:
             bind.wecom_name = display_name[:64]
+            if (avatar_url or '').strip():
+                bind.avatar_url = avatar_url.strip()[:500]
             bind.update_time = TimezoneUtil.utc_now()
+        if display_name and display_name != wecom_userid:
+            await cls._sync_voiceprint_profile(
+                db,
+                user_id=int(user.user_id),
+                wecom_userid=wecom_userid,
+                display_name=display_name,
+            )
+        await db.flush()
         return user, bind
 
     @classmethod
@@ -187,6 +288,7 @@ class WeComAuthService:
             wecom_userid=identity['userid'],
             display_name=identity['name'],
             corp_id=identity['corp_id'],
+            avatar_url=identity.get('avatar', ''),
         )
 
         session_id = str(uuid.uuid4())

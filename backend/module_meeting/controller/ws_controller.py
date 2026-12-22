@@ -10,6 +10,11 @@ from config.env import AppConfig
 from exceptions.exception import AuthException
 from module_admin.entity.do.user_do import SysUser
 from module_meeting.dao.meeting_dao import MeetingDao
+from module_meeting.service.meeting_access import (
+    can_manage_meeting,
+    can_view_meeting,
+    resolve_actor_from_user_id,
+)
 from utils.jwt_util import JwtUtil
 from utils.log_util import logger
 from utils.time_util import TimezoneUtil
@@ -111,15 +116,36 @@ async def meeting_room_websocket(websocket: WebSocket, meeting_id: int) -> None:
             return
 
         db_user = (
-            await db.execute(select(SysUser).where(SysUser.user_id == user_info['user_id']))
+            await db.execute(
+                select(SysUser).where(
+                    SysUser.user_id == user_info['user_id'],
+                    SysUser.del_flag == '0',
+                    SysUser.status == '0',
+                )
+            )
         ).scalars().first()
-        if db_user is not None:
-            user_info['user_name'] = db_user.user_name or user_info['user_name']
-            user_info['nick_name'] = db_user.nick_name or db_user.user_name or user_info['nick_name']
-            user_info['dept_id'] = db_user.dept_id
+        actor = await resolve_actor_from_user_id(db, int(user_info['user_id']))
+        if db_user is None or actor is None:
+            logger.warning(f'WebSocket 连接拒绝，账号不存在或已停用: user_id={user_info["user_id"]}')
+            await websocket.close(code=4001, reason='Unauthorized')
+            return
 
-        # 会议尚未开始时，首次进入实时会议室自动切换为进行中(1)
-        if meeting.status == '0':
+        user_info['user_name'] = db_user.user_name or user_info['user_name']
+        user_info['nick_name'] = db_user.nick_name or db_user.user_name or user_info['nick_name']
+        user_info['dept_id'] = db_user.dept_id
+
+        if not await can_view_meeting(db, meeting, actor):
+            logger.warning(
+                f'WebSocket 连接拒绝，无权进入该会议: meeting_id={meeting_id}, user={actor.user_name}'
+            )
+            await websocket.close(code=4003, reason='Forbidden')
+            return
+
+        can_manage = can_manage_meeting(meeting, actor)
+        user_info['can_manage'] = can_manage
+
+        # 会议尚未开始时，仅发起人/主持人/管理员首次进入实时会议室自动切换为进行中(1)
+        if meeting.status == '0' and can_manage:
             await MeetingDao.update_meeting_status_dao(
                 db,
                 meeting_id,

@@ -108,3 +108,113 @@ async def test_wecom_oauth_url_returns_friendly_failure_when_unconfigured(data_s
     payload = json.loads(resp.body.decode('utf-8'))
     assert payload['code'] == 601
     assert 'CorpID' in payload['msg']
+
+
+def test_format_known_speaker_label_combines_name_and_userid():
+    from module_ai.speaker_diarizer import format_known_speaker_label
+
+    assert format_known_speaker_label('张三', 'E10086') == '张三 (E10086)'
+    assert format_known_speaker_label('E10086', 'E10086') == 'E10086'
+    assert format_known_speaker_label('', 'E10086') == 'E10086'
+    assert format_known_speaker_label('张三', '') == '张三'
+    assert format_known_speaker_label('', '', fallback_user_id=7) == '用户7'
+
+
+@pytest.mark.asyncio
+async def test_list_all_voiceprints_returns_enrolled_profiles(data_session):
+    from module_admin.entity.do.user_do import SysUser
+
+    user = SysUser(user_name='vp_global_u1', nick_name='李四', status='0', del_flag='0')
+    data_session.add(user)
+    await data_session.flush()
+    uid = int(user.user_id)
+
+    await MeetingDao.upsert_voiceprint(
+        data_session,
+        user_id=uid,
+        embedding=[1.0] + [0.0] * 39,
+        wecom_userid='E20001',
+        display_name='李四',
+    )
+    await data_session.commit()
+
+    rows = await MeetingDao.list_all_voiceprints(data_session, limit=50)
+    assert any(int(r.user_id) == uid and r.wecom_userid == 'E20001' for r in rows)
+
+
+@pytest.mark.asyncio
+async def test_load_known_speakers_without_attendees_formats_label(data_session, monkeypatch):
+    from contextlib import asynccontextmanager
+
+    from config.database import DataSourceRegistry
+    from module_admin.entity.do.user_do import SysUser
+    from module_ai.session_manager import MeetingSessionManager
+    from module_meeting.entity.do.meeting_do import MtMeeting
+
+    @asynccontextmanager
+    async def _detached_session(*_args, **_kwargs):
+        yield data_session
+
+    monkeypatch.setattr(DataSourceRegistry, 'session', _detached_session)
+
+    user = SysUser(user_name='vp_temp_chat_u1', nick_name='张三', status='0', del_flag='0')
+    data_session.add(user)
+    await data_session.flush()
+    uid = int(user.user_id)
+    data_session.add(MtMeeting(meeting_id=99, title='临时面聊'))
+    await MeetingDao.upsert_voiceprint(
+        data_session,
+        user_id=uid,
+        embedding=[1.0] + [0.0] * 39,
+        wecom_userid='00123',
+        display_name='',
+    )
+    await data_session.commit()
+
+    profiles = await MeetingSessionManager._load_known_speakers(99)
+    assert len(profiles) == 1
+    assert profiles[0].user_id == uid
+    assert profiles[0].display_name == '张三 (00123)'
+
+
+@pytest.mark.asyncio
+async def test_get_my_voiceprint_returns_wecom_userid_display_name_and_speaker_label(
+    data_session,
+):
+    import json
+    from datetime import UTC, datetime
+
+    from module_admin.entity.do.user_do import SysUser
+    from module_admin.entity.vo.user_vo import CurrentUserModel, UserInfoModel
+    from module_meeting.controller.voiceprint_controller import get_my_voiceprint
+    from module_meeting.entity.do.meeting_do import MtWeComUserBind
+
+    now = datetime.now(UTC)
+    user = SysUser(user_name='vp_me_u1', nick_name='张三', status='0', del_flag='0')
+    data_session.add(user)
+    await data_session.flush()
+    uid = int(user.user_id)
+    data_session.add(
+        MtWeComUserBind(
+            user_id=uid,
+            corp_id='ww_real_corp',
+            wecom_userid='00123',
+            wecom_name='张三',
+            avatar_url='',
+            create_time=now,
+            update_time=now,
+        )
+    )
+    await data_session.commit()
+
+    current_user = CurrentUserModel(
+        permissions=[],
+        roles=[],
+        user=UserInfoModel(user_id=uid, user_name='vp_me_u1', nick_name='张三'),
+    )
+    resp = await get_my_voiceprint(query_db=data_session, current_user=current_user)
+    payload = json.loads(resp.body.decode('utf-8'))
+    data = payload['data']
+    assert data['wecomUserid'] == '00123'
+    assert data['displayName'] == '张三'
+    assert data['speakerLabel'] == '张三 (00123)'

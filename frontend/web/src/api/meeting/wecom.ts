@@ -79,6 +79,7 @@ export interface VoiceprintStatus {
   userId?: number | null
   wecomUserid?: string | null
   displayName?: string | null
+  speakerLabel?: string
   sampleCount: number
   engineVersion: string
   dimension: number
@@ -89,6 +90,7 @@ export interface VoiceprintEnrollResult {
   enrolled: boolean
   sampleCount: number
   dimension: number
+  speakerLabel?: string
 }
 
 export interface BindSpeakerPayload {
@@ -341,13 +343,16 @@ export async function enrollVoiceprint(
     headers: UPLOAD_HEADERS,
   })
   const data = isRecord(res.data) ? res.data : {}
+  const result: VoiceprintEnrollResult = {
+    enrolled: Boolean(data.enrolled ?? true),
+    sampleCount: asNumber(data.sample_count ?? data.sampleCount) ?? 0,
+    dimension: asNumber(data.dimension) ?? 0,
+  }
+  const speakerLabel = asString(data.speaker_label ?? data.speakerLabel)
+  if (speakerLabel) result.speakerLabel = speakerLabel
   return {
     ...res,
-    data: {
-      enrolled: Boolean(data.enrolled ?? true),
-      sampleCount: asNumber(data.sample_count ?? data.sampleCount) ?? 0,
-      dimension: asNumber(data.dimension) ?? 0,
-    },
+    data: result,
   }
 }
 

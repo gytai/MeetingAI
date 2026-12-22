@@ -91,6 +91,9 @@ class MeetingPageQueryModel(DateRangeQueryMixin, CamelModel):
     title: str | None = Field(default=None, description='会议主题')
     status: str | None = Field(default=None, description='会议状态（0未开始 1进行中 2已结束 3纪要已生成）')
     host_user_name: str | None = Field(default=None, description='主持人姓名')
+    scope: Literal['mine', 'all'] | None = Field(
+        default=None, description='查看范围（mine仅与我相关 / all全部，非管理员强制仅与我相关）'
+    )
     begin_time: str | None = Field(default=None, description='开始日期（YYYY-MM-DD）')
     end_time: str | None = Field(default=None, description='结束日期（YYYY-MM-DD）')
     page_num: int = Field(default=1, ge=1, description='当前页码')
@@ -310,6 +313,9 @@ class ActionItemPageQueryModel(CamelModel):
     assignee_name: str | None = Field(default=None, description='负责人姓名')
     priority: str | None = Field(default=None, description='优先级（1高 2中 3低）')
     task_title: str | None = Field(default=None, description='待办标题关键字')
+    scope: Literal['mine', 'all'] | None = Field(
+        default=None, description='查看范围（mine仅指派给我 / all全部可见待办）'
+    )
     page_num: int = Field(default=1, ge=1, description='当前页码')
     page_size: int = Field(default=10, ge=1, le=200, description='每页记录数')
 
@@ -524,6 +530,7 @@ class VoiceprintStatusModel(CamelModel):
     user_id: int | None = Field(default=None, description='系统用户ID')
     wecom_userid: str | None = Field(default=None, description='企微 userid')
     display_name: str | None = Field(default=None, description='显示姓名')
+    speaker_label: str = Field(default='', description='会议中显示的说话人标签（姓名 (工号)）')
     sample_count: int = Field(default=0, description='累计样本数')
     engine_version: str = Field(default='', description='声纹引擎版本')
     dimension: int = Field(default=0, description='声纹向量维度')

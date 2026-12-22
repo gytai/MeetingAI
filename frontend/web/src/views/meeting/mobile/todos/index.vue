@@ -165,7 +165,7 @@ function statusMeta(status: ActionStatus | string): { label: string; cls: string
 async function loadTodos() {
   loading.value = true
   try {
-    const res = await listMeetingActions({ pageNum: 1, pageSize: 100 })
+    const res = await listMeetingActions({ pageNum: 1, pageSize: 100, scope: 'mine' })
     const rows = Array.isArray(res.rows) ? res.rows : []
     allActions.value = rows
     if (

@@ -77,9 +77,12 @@ export interface MeetingItem {
   seriesKey?: string | null
 }
 
+export type MeetingScope = 'mine' | 'all'
+
 export interface MeetingQuery extends PageQuery, DateRangeQuery {
   title?: string
   status?: MeetingStatus | ''
+  scope?: MeetingScope
 }
 
 export interface MeetingForm {
@@ -460,6 +463,7 @@ export interface ActionQuery extends PageQuery {
   assigneeName?: string
   priority?: ActionPriority | ''
   taskTitle?: string
+  scope?: MeetingScope
 }
 
 export interface ActionForm {

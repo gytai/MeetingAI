@@ -286,34 +286,57 @@ class MeetingDao:
 
     @classmethod
     async def get_meeting_list(
-        cls, db: AsyncSession, query_object: MeetingPageQueryModel, is_page: bool = True
+        cls,
+        db: AsyncSession,
+        query_object: MeetingPageQueryModel,
+        is_page: bool = True,
+        *,
+        actor: Any = None,
     ) -> PageModel[dict[str, Any]] | list[dict[str, Any]]:
         """
-        分页查询未删除会议列表。
+        分页查询未删除会议列表（按当前用户数据权限过滤）。
 
         :param db: 异步数据库会话
         :param query_object: 会议分页查询参数
         :param is_page: 是否开启分页
+        :param actor: 当前操作者 MeetingActor（None 时不做用户范围过滤）
         :return: 分页或全量会议列表
         """
+        from module_meeting.service.meeting_access import build_meeting_visibility_clause  # noqa: PLC0415
+
         time_range = TimezoneUtil.local_date_strings_to_utc(
             query_object.begin_time, query_object.end_time, timezone_name=TimezoneUtil.get_request_timezone()
         )
-        query = (
-            select(MtMeeting)
-            .where(
-                MtMeeting.del_flag == '0',
-                MtMeeting.title.like(f'%{query_object.title}%') if query_object.title else true(),
-                MtMeeting.status == query_object.status if query_object.status else true(),
-                MtMeeting.host_user_name.like(f'%{query_object.host_user_name}%')
-                if query_object.host_user_name
-                else true(),
-                MtMeeting.create_time >= time_range[0] if time_range and time_range[0] is not None else true(),
-                MtMeeting.create_time < time_range[1] if time_range and time_range[1] is not None else true(),
+
+        def _build_query(*, include_attendees: bool) -> Any:
+            visibility_clause = build_meeting_visibility_clause(
+                actor, scope=getattr(query_object, 'scope', None), include_attendees=include_attendees
             )
-            .order_by(MtMeeting.meeting_id.desc())
-        )
-        return await PageUtil.paginate(db, query, query_object.page_num, query_object.page_size, is_page)
+            return (
+                select(MtMeeting)
+                .where(
+                    MtMeeting.del_flag == '0',
+                    visibility_clause,
+                    MtMeeting.title.like(f'%{query_object.title}%') if query_object.title else true(),
+                    MtMeeting.status == query_object.status if query_object.status else true(),
+                    MtMeeting.host_user_name.like(f'%{query_object.host_user_name}%')
+                    if query_object.host_user_name
+                    else true(),
+                    MtMeeting.create_time >= time_range[0] if time_range and time_range[0] is not None else true(),
+                    MtMeeting.create_time < time_range[1] if time_range and time_range[1] is not None else true(),
+                )
+                .order_by(MtMeeting.meeting_id.desc())
+            )
+
+        try:
+            async with db.begin_nested():
+                return await PageUtil.paginate(
+                    db, _build_query(include_attendees=True), query_object.page_num, query_object.page_size, is_page
+                )
+        except (OperationalError, ProgrammingError):
+            return await PageUtil.paginate(
+                db, _build_query(include_attendees=False), query_object.page_num, query_object.page_size, is_page
+            )
 
     @classmethod
     async def add_meeting_dao(cls, db: AsyncSession, meeting_data: dict[str, Any]) -> MtMeeting:
@@ -773,52 +796,88 @@ class MeetingDao:
 
     @classmethod
     async def get_action_list(
-        cls, db: AsyncSession, query_object: ActionItemPageQueryModel, is_page: bool = True
+        cls,
+        db: AsyncSession,
+        query_object: ActionItemPageQueryModel,
+        is_page: bool = True,
+        *,
+        actor: Any = None,
     ) -> PageModel[dict[str, Any]] | list[dict[str, Any]]:
         """
-        分页查询会议待办列表（关联会议主题，过滤已逻辑删除的会议）。
+        分页查询会议待办列表（关联会议主题，过滤已逻辑删除的会议及当前用户可见范围）。
 
         :param db: 异步数据库会话
         :param query_object: 待办分页查询参数
         :param is_page: 是否开启分页
+        :param actor: 当前操作者 MeetingActor（None 时不做用户范围过滤）
         :return: 分页或全量待办列表
         """
-        query = (
-            select(
-                MtActionItem.action_id.label('action_id'),
-                MtActionItem.meeting_id.label('meeting_id'),
-                MtMeeting.title.label('meeting_title'),
-                MtActionItem.minutes_id.label('minutes_id'),
-                MtActionItem.task_title.label('task_title'),
-                MtActionItem.task_detail.label('task_detail'),
-                MtActionItem.assignee_name.label('assignee_name'),
-                MtActionItem.assignee_user_id.label('assignee_user_id'),
-                MtActionItem.feishu_open_id.label('feishu_open_id'),
-                MtActionItem.priority.label('priority'),
-                MtActionItem.due_date.label('due_date'),
-                MtActionItem.feishu_task_guid.label('feishu_task_guid'),
-                MtActionItem.status.label('status'),
-                MtActionItem.create_by.label('create_by'),
-                MtActionItem.create_time.label('create_time'),
-                MtActionItem.update_by.label('update_by'),
-                MtActionItem.update_time.label('update_time'),
+        from module_meeting.service.meeting_access import build_action_visibility_clause  # noqa: PLC0415
+
+        def _build_query(*, include_attendees: bool) -> Any:
+            visibility_clause = build_action_visibility_clause(
+                actor, scope=getattr(query_object, 'scope', None), include_attendees=include_attendees
             )
-            .join(MtMeeting, MtMeeting.meeting_id == MtActionItem.meeting_id)
-            .where(
-                MtMeeting.del_flag == '0',
-                MtActionItem.meeting_id == query_object.meeting_id if query_object.meeting_id is not None else true(),
-                MtActionItem.status == query_object.status if query_object.status else true(),
-                MtActionItem.assignee_name.like(f'%{query_object.assignee_name}%')
-                if query_object.assignee_name
-                else true(),
-                MtActionItem.priority == query_object.priority if query_object.priority else true(),
-                MtActionItem.task_title.like(f'%{query_object.task_title}%') if query_object.task_title else true(),
+            return (
+                select(
+                    MtActionItem.action_id.label('action_id'),
+                    MtActionItem.meeting_id.label('meeting_id'),
+                    MtMeeting.title.label('meeting_title'),
+                    MtActionItem.minutes_id.label('minutes_id'),
+                    MtActionItem.task_title.label('task_title'),
+                    MtActionItem.task_detail.label('task_detail'),
+                    MtActionItem.assignee_name.label('assignee_name'),
+                    MtActionItem.assignee_user_id.label('assignee_user_id'),
+                    MtActionItem.feishu_open_id.label('feishu_open_id'),
+                    MtActionItem.wecom_userid.label('wecom_userid'),
+                    MtActionItem.priority.label('priority'),
+                    MtActionItem.due_date.label('due_date'),
+                    MtActionItem.feishu_task_guid.label('feishu_task_guid'),
+                    MtActionItem.completed_time.label('completed_time'),
+                    MtActionItem.status.label('status'),
+                    MtActionItem.create_by.label('create_by'),
+                    MtActionItem.create_time.label('create_time'),
+                    MtActionItem.update_by.label('update_by'),
+                    MtActionItem.update_time.label('update_time'),
+                )
+                .join(MtMeeting, MtMeeting.meeting_id == MtActionItem.meeting_id)
+                .where(
+                    MtMeeting.del_flag == '0',
+                    visibility_clause,
+                    MtActionItem.meeting_id == query_object.meeting_id
+                    if query_object.meeting_id is not None
+                    else true(),
+                    MtActionItem.status == query_object.status if query_object.status else true(),
+                    MtActionItem.assignee_name.like(f'%{query_object.assignee_name}%')
+                    if query_object.assignee_name
+                    else true(),
+                    MtActionItem.priority == query_object.priority if query_object.priority else true(),
+                    MtActionItem.task_title.like(f'%{query_object.task_title}%')
+                    if query_object.task_title
+                    else true(),
+                )
+                .order_by(MtActionItem.action_id.desc())
             )
-            .order_by(MtActionItem.action_id.desc())
-        )
-        return await PageUtil.paginate(
-            db, query, query_object.page_num, query_object.page_size, is_page, as_mappings=True
-        )
+
+        try:
+            async with db.begin_nested():
+                return await PageUtil.paginate(
+                    db,
+                    _build_query(include_attendees=True),
+                    query_object.page_num,
+                    query_object.page_size,
+                    is_page,
+                    as_mappings=True,
+                )
+        except (OperationalError, ProgrammingError):
+            return await PageUtil.paginate(
+                db,
+                _build_query(include_attendees=False),
+                query_object.page_num,
+                query_object.page_size,
+                is_page,
+                as_mappings=True,
+            )
 
     @classmethod
     async def get_actions_by_meeting(
@@ -928,27 +987,44 @@ class MeetingDao:
 
     @classmethod
     async def get_series_pending_actions(
-        cls, db: AsyncSession, series_key: str, exclude_meeting_id: int | None = None
+        cls,
+        db: AsyncSession,
+        series_key: str,
+        exclude_meeting_id: int | None = None,
+        *,
+        actor: Any = None,
     ) -> list[dict[str, Any]]:
         """
-        带出同系列最近一次会议的未完成待办（复盘用）。
+        带出同系列最近一次会议的未完成待办（复盘用，仅在当前用户可见的会议范围内检索）。
 
         :param db: 异步数据库会话
         :param series_key: 系列归属键
         :param exclude_meeting_id: 排除的会议ID（当前新建会议）
+        :param actor: 当前操作者 MeetingActor
         :return: 未完成待办 camelCase 友好字典列表
         """
+        from module_meeting.service.meeting_access import build_meeting_visibility_clause  # noqa: PLC0415
+
         key = (series_key or '').strip()
         if not key:
             return []
-        stmt = (
-            select(MtMeeting)
-            .where(MtMeeting.series_key == key, MtMeeting.del_flag == '0')
-            .order_by(MtMeeting.meeting_id.desc())
-        )
-        if exclude_meeting_id is not None:
-            stmt = stmt.where(MtMeeting.meeting_id != exclude_meeting_id)
-        previous_meeting = (await db.execute(stmt.limit(1))).scalars().first()
+
+        def _build_stmt(*, include_attendees: bool) -> Any:
+            visibility_clause = build_meeting_visibility_clause(actor, include_attendees=include_attendees)
+            stmt = (
+                select(MtMeeting)
+                .where(MtMeeting.series_key == key, MtMeeting.del_flag == '0', visibility_clause)
+                .order_by(MtMeeting.meeting_id.desc())
+            )
+            if exclude_meeting_id is not None:
+                stmt = stmt.where(MtMeeting.meeting_id != exclude_meeting_id)
+            return stmt.limit(1)
+
+        try:
+            async with db.begin_nested():
+                previous_meeting = (await db.execute(_build_stmt(include_attendees=True))).scalars().first()
+        except (OperationalError, ProgrammingError):
+            previous_meeting = (await db.execute(_build_stmt(include_attendees=False))).scalars().first()
         if not previous_meeting:
             return []
         actions = (
@@ -1001,14 +1077,39 @@ class MeetingDao:
         meeting_id: int,
         attendees: list[dict[str, Any]],
     ) -> list[MtMeetingAttendee]:
-        """整场替换参会人名册（先删后插）。"""
+        """整场替换参会人名册（先删后插；未传 user_id 时按企微绑定自动回填）。"""
         await db.execute(delete(MtMeetingAttendee).where(MtMeetingAttendee.meeting_id == meeting_id))
+        wecom_ids = {
+            str(item.get('wecom_userid') or '').strip()
+            for item in attendees
+            if not item.get('user_id') and str(item.get('wecom_userid') or '').strip()
+        }
+        wecom_to_uid: dict[str, int] = {}
+        if wecom_ids:
+            from module_meeting.service.meeting_access import _get_configured_corp_id  # noqa: PLC0415
+
+            corp_id = await _get_configured_corp_id(db)
+            try:
+                async with db.begin_nested():
+                    bind_stmt = select(MtWeComUserBind.wecom_userid, MtWeComUserBind.user_id).where(
+                        MtWeComUserBind.wecom_userid.in_(wecom_ids)
+                    )
+                    if corp_id:
+                        bind_stmt = bind_stmt.where(MtWeComUserBind.corp_id == corp_id)
+                    bind_rows = (await db.execute(bind_stmt)).all()
+                    for wuid, uid in bind_rows:
+                        if wuid and uid is not None:
+                            wecom_to_uid[str(wuid).strip()] = int(uid)
+            except (OperationalError, ProgrammingError):
+                pass
         rows: list[MtMeetingAttendee] = []
         for item in attendees:
+            wecom_uid = str(item.get('wecom_userid') or '').strip()[:128]
+            resolved_uid = item.get('user_id') or wecom_to_uid.get(wecom_uid)
             row = MtMeetingAttendee(
                 meeting_id=meeting_id,
-                user_id=item.get('user_id'),
-                wecom_userid=str(item.get('wecom_userid') or '')[:128],
+                user_id=resolved_uid,
+                wecom_userid=wecom_uid,
                 display_name=str(item.get('display_name') or '')[:64],
                 role=str(item.get('role') or 'attendee')[:16],
                 create_time=TimezoneUtil.utc_now(),
@@ -1155,6 +1256,22 @@ class MeetingDao:
         if not user_ids:
             return []
         query = select(MtUserVoiceprint).where(MtUserVoiceprint.user_id.in_(user_ids))
+        try:
+            async with db.begin_nested():
+                return list((await db.execute(query)).scalars().all())
+        except (OperationalError, ProgrammingError):
+            return []
+
+    @classmethod
+    async def list_all_voiceprints(
+        cls, db: AsyncSession, *, limit: int = 200
+    ) -> list[MtUserVoiceprint]:
+        """查询全库已建档声纹档案（供临时面聊及未显式选参会人的会议室兜底听声辨人）。"""
+        query = (
+            select(MtUserVoiceprint)
+            .order_by(MtUserVoiceprint.update_time.desc(), MtUserVoiceprint.voiceprint_id.desc())
+            .limit(max(1, int(limit)))
+        )
         try:
             async with db.begin_nested():
                 return list((await db.execute(query)).scalars().all())

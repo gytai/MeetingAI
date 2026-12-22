@@ -84,6 +84,25 @@
           />
         </el-select>
       </el-form-item>
+      <el-form-item
+        label="查看范围"
+        prop="scope"
+      >
+        <el-select
+          v-model="queryParams.scope"
+          style="width: 140px"
+          @change="handleQuery"
+        >
+          <el-option
+            label="全部可见"
+            value="all"
+          />
+          <el-option
+            label="仅指派给我"
+            value="mine"
+          />
+        </el-select>
+      </el-form-item>
       <el-form-item>
         <el-button
           type="primary"
@@ -480,6 +499,7 @@ import {
   type ActionQuery,
   type ActionStatus,
   type MeetingItem,
+  type MeetingScope,
 } from '@/api/meeting'
 
 const router = useRouter()
@@ -503,11 +523,12 @@ const FETCH_PAGE_SIZE = 200
 // 分页以「会议」为单位，保证每个会议的待办完整展示
 const GROUPS_PER_PAGE = 10
 
-const queryParams = reactive<ActionQuery>({
+const queryParams = reactive<ActionQuery & { scope: MeetingScope }>({
   taskTitle: undefined,
   assigneeName: undefined,
   priority: '',
   status: '',
+  scope: 'all',
 })
 
 const createDefaultForm = (): ActionForm => ({
@@ -653,6 +674,7 @@ async function getList() {
         pageSize: FETCH_PAGE_SIZE,
         priority: queryParams.priority || undefined,
         status: queryParams.status || undefined,
+        scope: queryParams.scope,
       })
       const pageRows = res.rows ?? []
       rows.push(...pageRows)
@@ -688,6 +710,7 @@ function resetQuery() {
   queryParams.assigneeName = undefined
   queryParams.priority = ''
   queryParams.status = ''
+  queryParams.scope = 'all'
   handleQuery()
 }
 

@@ -15,6 +15,7 @@ from common.router import APIRouterPro
 from common.vo import DataResponseModel
 from module_admin.entity.vo.user_vo import CurrentUserModel
 from module_meeting.entity.vo.meeting_vo import MinutesAnalyzeRequestModel, MinutesUpdateModel, PushFeishuRequestModel
+from module_meeting.service.meeting_access import resolve_meeting_actor
 from module_meeting.service.minutes_service import MinutesService
 from utils.log_util import logger
 from utils.response_util import ResponseUtil
@@ -38,8 +39,10 @@ async def get_meeting_minutes(
     request: Request,
     meeting_id: Annotated[int, Path(description='会议ID')],
     query_db: Annotated[AsyncSession, DBSessionDependency()],
+    current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
 ) -> Response:
-    result = await MinutesService.get_minutes_list_services(query_db, meeting_id)
+    actor = await resolve_meeting_actor(query_db, current_user)
+    result = await MinutesService.get_minutes_list_services(query_db, meeting_id, actor=actor)
     logger.info(f'获取会议 {meeting_id} 纪要列表成功')
     return ResponseUtil.success(data=result)
 
@@ -58,12 +61,14 @@ async def generate_meeting_minutes(
     query_db: Annotated[AsyncSession, DBSessionDependency()],
     current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
 ) -> Response:
+    actor = await resolve_meeting_actor(query_db, current_user)
     result = await MinutesService.generate_minutes_services(
         query_db,
         meeting_id,
         operator_name=current_user.user.user_name,
         background_analysis=True,
         strict_cloud=True,
+        actor=actor,
     )
     logger.info(f'生成会议 {meeting_id} 纪要成功，版本 v{result.get("version")}')
     return ResponseUtil.success(msg='结构化纪要生成成功', data=result)
@@ -79,9 +84,11 @@ async def get_meeting_minutes_analysis(
     request: Request,
     meeting_id: Annotated[int, Path(description='会议ID')],
     query_db: Annotated[AsyncSession, DBSessionDependency()],
+    current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
     minutes_id: Annotated[int | None, Query(alias='minutesId')] = None,
 ) -> Response:
-    report = await MinutesService.get_minutes_analysis_services(query_db, meeting_id, minutes_id)
+    actor = await resolve_meeting_actor(query_db, current_user)
+    report = await MinutesService.get_minutes_analysis_services(query_db, meeting_id, minutes_id, actor=actor)
     return ResponseUtil.success(data=report)
 
 
@@ -99,8 +106,13 @@ async def analyze_meeting_minutes(
     current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
     analyze_request: Annotated[MinutesAnalyzeRequestModel | None, Body()] = None,
 ) -> Response:
+    actor = await resolve_meeting_actor(query_db, current_user)
     report = await MinutesService.analyze_minutes_services(
-        query_db, meeting_id, analyze_request or MinutesAnalyzeRequestModel(), operator_name=current_user.user.user_name
+        query_db,
+        meeting_id,
+        analyze_request or MinutesAnalyzeRequestModel(),
+        operator_name=current_user.user.user_name,
+        actor=actor,
     )
     return ResponseUtil.success(msg='会议纪要分析生成成功', data=report)
 
@@ -125,11 +137,13 @@ async def update_meeting_minutes(
     query_db: Annotated[AsyncSession, DBSessionDependency()],
     current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
 ) -> Response:
+    actor = await resolve_meeting_actor(query_db, current_user)
     result = await MinutesService.update_minutes_services(
         query_db,
         minutes_id,
         update_model,
         operator_name=current_user.user.user_name,
+        actor=actor,
     )
     logger.info(f'更新会议纪要 {minutes_id} 成功')
     return ResponseUtil.success(msg='纪要保存成功', data=result)
@@ -145,8 +159,10 @@ async def export_meeting_minutes(
     request: Request,
     minutes_id: Annotated[int, Path(description='纪要ID')],
     query_db: Annotated[AsyncSession, DBSessionDependency()],
+    current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
 ) -> StreamingResponse:
-    filename, content_bytes = await MinutesService.export_minutes_markdown_services(query_db, minutes_id)
+    actor = await resolve_meeting_actor(query_db, current_user)
+    filename, content_bytes = await MinutesService.export_minutes_markdown_services(query_db, minutes_id, actor=actor)
     encoded_filename = quote(filename)
     headers = {
         'Content-Disposition': f"attachment; filename=\"minutes_{minutes_id}.md\"; filename*=UTF-8''{encoded_filename}",
@@ -174,12 +190,14 @@ async def push_minutes_to_feishu(
     current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
     push_request: Annotated[PushFeishuRequestModel | None, Body()] = None,
 ) -> Response:
+    actor = await resolve_meeting_actor(query_db, current_user)
     payload = push_request or PushFeishuRequestModel()
     result = await MinutesService.push_minutes_to_feishu_services(
         query_db,
         minutes_id,
         payload,
         operator_name=current_user.user.user_name,
+        actor=actor,
     )
     logger.info(f'会议纪要 {minutes_id} 同步飞书成功')
     return ResponseUtil.success(msg='同步飞书成功', data=result)
@@ -199,10 +217,12 @@ async def dispatch_minutes_to_wecom(
     query_db: Annotated[AsyncSession, DBSessionDependency()],
     current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
 ) -> Response:
+    actor = await resolve_meeting_actor(query_db, current_user)
     result = await MinutesService.dispatch_wecom_services(
         query_db,
         minutes_id,
         operator_name=current_user.user.user_name,
+        actor=actor,
     )
     logger.info(f'会议纪要 {minutes_id} 企微分发完成: {result.get("message")}')
     return ResponseUtil.success(msg='企微分发完成', data=result)

@@ -22,6 +22,7 @@ from module_meeting.entity.vo.meeting_vo import (
     QaLogModel,
     TranscriptModel,
 )
+from module_meeting.service.meeting_access import resolve_meeting_actor
 from module_meeting.service.meeting_service import MeetingService
 from utils.log_util import logger
 from utils.response_util import ResponseUtil
@@ -46,8 +47,10 @@ async def get_meeting_list(
     request: Request,
     meeting_page_query: Annotated[MeetingPageQueryModel, Query()],
     query_db: Annotated[AsyncSession, DBSessionDependency()],
+    current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
 ) -> Response:
-    result = await MeetingService.get_meeting_list_services(query_db, meeting_page_query, is_page=True)
+    actor = await resolve_meeting_actor(query_db, current_user)
+    result = await MeetingService.get_meeting_list_services(query_db, meeting_page_query, is_page=True, actor=actor)
     logger.info('获取会议分页列表成功')
     return ResponseUtil.success(model_content=result)
 
@@ -65,8 +68,9 @@ async def get_meeting_by_idempotency_key(
     current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
     key: Annotated[str, Query(description='客户端幂等键（约定传 localMeetingId）')],
 ) -> Response:
+    actor = await resolve_meeting_actor(query_db, current_user)
     found = await MeetingService.get_meeting_by_idempotency_key_services(
-        query_db, idempotency_key=key, operator_name=current_user.user.user_name
+        query_db, idempotency_key=key, operator_name=current_user.user.user_name, actor=actor
     )
     logger.info(f'按幂等键查询会议: key={key}, hit={found is not None}')
     return ResponseUtil.success(data=found)
@@ -85,8 +89,10 @@ async def update_insight_feedback(
     insight_id: Annotated[int, Path(description='观点ID')],
     feedback_model: InsightFeedbackModel,
     query_db: Annotated[AsyncSession, DBSessionDependency()],
+    current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
 ) -> Response:
-    result = await MeetingService.update_insight_feedback_services(query_db, insight_id, feedback_model)
+    actor = await resolve_meeting_actor(query_db, current_user)
+    result = await MeetingService.update_insight_feedback_services(query_db, insight_id, feedback_model, actor=actor)
     logger.info(f'观点 {insight_id} 反馈更新成功: {feedback_model.user_feedback}')
     return ResponseUtil.success(msg=result.message)
 
@@ -136,8 +142,9 @@ async def edit_meeting(
     query_db: Annotated[AsyncSession, DBSessionDependency()],
     current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
 ) -> Response:
+    actor = await resolve_meeting_actor(query_db, current_user)
     edit_meeting_model.update_by = current_user.user.user_name
-    result = await MeetingService.edit_meeting_services(query_db, edit_meeting_model)
+    result = await MeetingService.edit_meeting_services(query_db, edit_meeting_model, actor=actor)
     logger.info(result.message)
     return ResponseUtil.success(msg=result.message)
 
@@ -156,11 +163,13 @@ async def start_meeting(
     query_db: Annotated[AsyncSession, DBSessionDependency()],
     current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
 ) -> Response:
+    actor = await resolve_meeting_actor(query_db, current_user)
     detail = await MeetingService.start_meeting_services(
         query_db,
         meeting_id,
         redis=request.app.state.redis,
         operator_name=current_user.user.user_name,
+        actor=actor,
     )
     logger.info(f'会议 {meeting_id} 已开始')
     return ResponseUtil.success(msg='会议已开始', data=detail.model_dump(by_alias=True))
@@ -181,6 +190,7 @@ async def end_meeting(
     current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
     end_request: Annotated[MeetingEndRequestModel | None, Body()] = None,
 ) -> Response:
+    actor = await resolve_meeting_actor(query_db, current_user)
     payload = end_request or MeetingEndRequestModel()
     msg, result_data = await MeetingService.end_meeting_services(
         query_db,
@@ -188,6 +198,7 @@ async def end_meeting(
         payload,
         redis=request.app.state.redis,
         operator_name=current_user.user.user_name,
+        actor=actor,
     )
     logger.info(f'会议 {meeting_id} 已结束: {msg}')
     return ResponseUtil.success(msg=msg, data=result_data)
@@ -204,14 +215,17 @@ async def get_meeting_transcripts(
     request: Request,
     meeting_id: Annotated[int, Path(description='会议ID')],
     query_db: Annotated[AsyncSession, DBSessionDependency()],
+    current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
     is_final: Annotated[bool | None, Query(alias='isFinal', description='是否最终定稿句')] = None,
     speaker_label: Annotated[str | None, Query(alias='speakerLabel', description='说话人标签')] = None,
 ) -> Response:
+    actor = await resolve_meeting_actor(query_db, current_user)
     rows = await MeetingService.get_transcripts_services(
         query_db,
         meeting_id,
         is_final=is_final,
         speaker_label=speaker_label,
+        actor=actor,
     )
     logger.info(f'获取会议 {meeting_id} 逐字稿成功，共 {len(rows)} 条')
     return ResponseUtil.success(data=rows)
@@ -228,16 +242,19 @@ async def get_meeting_insights(
     request: Request,
     meeting_id: Annotated[int, Path(description='会议ID')],
     query_db: Annotated[AsyncSession, DBSessionDependency()],
+    current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
     category: Annotated[str | None, Query(description='观点分类')] = None,
     min_severity: Annotated[int | None, Query(alias='minSeverity', ge=1, le=10, description='最低严重度')] = None,
     user_feedback: Annotated[str | None, Query(alias='userFeedback', description='反馈状态（0/1/2）')] = None,
 ) -> Response:
+    actor = await resolve_meeting_actor(query_db, current_user)
     rows = await MeetingService.get_insights_services(
         query_db,
         meeting_id,
         category=category,
         min_severity=min_severity,
         user_feedback=user_feedback,
+        actor=actor,
     )
     logger.info(f'获取会议 {meeting_id} 主动观点成功，共 {len(rows)} 条')
     return ResponseUtil.success(data=rows)
@@ -254,8 +271,10 @@ async def get_meeting_qa_logs(
     request: Request,
     meeting_id: Annotated[int, Path(description='会议ID')],
     query_db: Annotated[AsyncSession, DBSessionDependency()],
+    current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
 ) -> Response:
-    rows = await MeetingService.get_qa_logs_services(query_db, meeting_id)
+    actor = await resolve_meeting_actor(query_db, current_user)
+    rows = await MeetingService.get_qa_logs_services(query_db, meeting_id, actor=actor)
     logger.info(f'获取会议 {meeting_id} 问答历史成功，共 {len(rows)} 条')
     return ResponseUtil.success(data=rows)
 
@@ -270,8 +289,10 @@ async def get_meeting_qa_logs(
 async def get_meeting_attendees(
     meeting_id: Annotated[int, Path(description='会议ID')],
     query_db: Annotated[AsyncSession, DBSessionDependency()],
+    current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
 ) -> Response:
-    rows = await MeetingService.get_attendees_services(query_db, meeting_id)
+    actor = await resolve_meeting_actor(query_db, current_user)
+    rows = await MeetingService.get_attendees_services(query_db, meeting_id, actor=actor)
     return ResponseUtil.success(data=rows)
 
 
@@ -287,9 +308,11 @@ async def put_meeting_attendees(
     request: Request,
     meeting_id: Annotated[int, Path(description='会议ID')],
     query_db: Annotated[AsyncSession, DBSessionDependency()],
+    current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
     attendees: Annotated[list[dict[str, Any]], Body(description='参会人名单')],
 ) -> Response:
-    rows = await MeetingService.replace_attendees_services(query_db, meeting_id, attendees)
+    actor = await resolve_meeting_actor(query_db, current_user)
+    rows = await MeetingService.replace_attendees_services(query_db, meeting_id, attendees, actor=actor)
     return ResponseUtil.success(msg='参会人已更新', data=rows)
 
 
@@ -307,10 +330,12 @@ async def delete_meetings(
     query_db: Annotated[AsyncSession, DBSessionDependency()],
     current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
 ) -> Response:
+    actor = await resolve_meeting_actor(query_db, current_user)
     result = await MeetingService.delete_meeting_services(
         query_db,
         meeting_ids,
         update_by=current_user.user.user_name,
+        actor=actor,
     )
     logger.info(result.message)
     return ResponseUtil.success(msg=result.message)
@@ -327,8 +352,10 @@ async def get_meeting_detail(
     request: Request,
     meeting_id: Annotated[int, Path(description='会议ID')],
     query_db: Annotated[AsyncSession, DBSessionDependency()],
+    current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
 ) -> Response:
-    detail = await MeetingService.get_meeting_detail_services(query_db, meeting_id)
+    actor = await resolve_meeting_actor(query_db, current_user)
+    detail = await MeetingService.get_meeting_detail_services(query_db, meeting_id, actor=actor)
     logger.info(f'获取会议 {meeting_id} 详情成功')
     return ResponseUtil.success(data=detail.model_dump(by_alias=True))
 
@@ -343,8 +370,12 @@ async def get_meeting_detail(
 async def get_series_pending_actions(
     request: Request,
     query_db: Annotated[AsyncSession, DBSessionDependency()],
+    current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
     series_key: str = Query(..., alias='seriesKey', description='会议系列归属键'),
     exclude_meeting_id: int | None = Query(default=None, alias='excludeMeetingId', description='排除的会议ID'),
 ) -> Response:
-    data = await MeetingService.get_series_pending_actions_services(query_db, series_key, exclude_meeting_id)
+    actor = await resolve_meeting_actor(query_db, current_user)
+    data = await MeetingService.get_series_pending_actions_services(
+        query_db, series_key, exclude_meeting_id, actor=actor
+    )
     return ResponseUtil.success(data=data)

@@ -136,7 +136,7 @@
             >
               即时会议
             </span>
-            <span class="meeting-enter">{{ enterLabel(item.status) }} →</span>
+            <span class="meeting-enter">{{ enterLabel(item) }} →</span>
           </div>
         </div>
       </div>
@@ -171,6 +171,19 @@ const meetings = ref<MeetingItem[]>([])
 const unfinishedCount = ref(0)
 
 const displayName = computed(() => userStore.nickName || userStore.name || '同事')
+const isAdmin = computed(
+  () => userStore.roles.includes('admin') || userStore.permissions.includes('*:*:*')
+)
+
+function canManageMeetingItem(item: MeetingItem): boolean {
+  if (isAdmin.value) return true
+  const currentName = (userStore.name || '').trim()
+  if (currentName && (item.createBy || '').trim() === currentName) return true
+  if (userStore.id !== '' && item.hostUserId != null && Number(item.hostUserId) === Number(userStore.id)) {
+    return true
+  }
+  return false
+}
 
 function extractRows<T>(res: { rows?: T[] } | null | undefined): T[] {
   return Array.isArray(res?.rows) ? res.rows : []
@@ -194,9 +207,9 @@ function statusMeta(status: MeetingStatus | string): { label: string; cls: strin
   return { label: '未开始', cls: 'is-muted' }
 }
 
-function enterLabel(status: MeetingStatus | string): string {
-  if (status === '1') return '进入录音室'
-  if (status === '0') return '开始会议'
+function enterLabel(item: MeetingItem): string {
+  if (item.status === '1') return '进入录音室'
+  if (item.status === '0') return canManageMeetingItem(item) ? '开始会议' : '进入会议室'
   return '查看纪要'
 }
 
@@ -204,8 +217,8 @@ async function loadHome() {
   loading.value = true
   try {
     const [meetingRes, actionRes] = await Promise.all([
-      listMeetings({ pageNum: 1, pageSize: 30 }).catch(() => null),
-      listMeetingActions({ pageNum: 1, pageSize: 100 }).catch(() => null),
+      listMeetings({ pageNum: 1, pageSize: 30, scope: 'mine' }).catch(() => null),
+      listMeetingActions({ pageNum: 1, pageSize: 100, scope: 'mine' }).catch(() => null),
     ])
     meetings.value = extractRows(meetingRes)
     const actions = extractRows(actionRes)
@@ -258,7 +271,9 @@ async function findLatestMinutesId(meetingId: number): Promise<number | undefine
 async function handleMeetingClick(item: MeetingItem) {
   const meetingId = item.meetingId
   if (item.status === '0') {
-    await startMeeting(meetingId).catch(() => null)
+    if (canManageMeetingItem(item)) {
+      await startMeeting(meetingId).catch(() => null)
+    }
     await router.push(`/m/room/${meetingId}`)
     return
   }

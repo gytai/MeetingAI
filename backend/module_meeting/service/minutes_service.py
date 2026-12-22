@@ -12,6 +12,11 @@ from module_ai.minutes_analyzer import MinutesAnalyzer
 from module_meeting.dao.meeting_dao import MeetingDao
 from module_meeting.entity.do.meeting_do import MtMeeting, MtMinutes
 from module_meeting.entity.vo.meeting_vo import MinutesAnalyzeRequestModel, MinutesUpdateModel, PushFeishuRequestModel
+from module_meeting.service.meeting_access import (
+    MeetingActor,
+    assert_meeting_manageable,
+    assert_meeting_readable,
+)
 from utils.common_util import CamelCaseUtil, SqlalchemyUtil
 from utils.log_util import logger
 from utils.time_util import TimezoneUtil
@@ -75,18 +80,22 @@ class MinutesService:
         return '2'
 
     @classmethod
-    async def get_minutes_list_services(cls, query_db: AsyncSession, meeting_id: int) -> dict[str, Any]:
+    async def get_minutes_list_services(
+        cls, query_db: AsyncSession, meeting_id: int, *, actor: MeetingActor | None = None
+    ) -> dict[str, Any]:
         """
         获取指定会议的全部纪要版本列表与最新正文。
 
         :param query_db: 异步数据库会话
         :param meeting_id: 会议ID
+        :param actor: 当前操作者身份（校验读权限）
         :return: 含最新纪要与版本列表的字典
-        :raises ServiceException: 会议不存在
+        :raises ServiceException: 会议不存在或无权查看
         """
         meeting = await MeetingDao.get_meeting_by_id(query_db, meeting_id)
         if not meeting:
             raise ServiceException(message='会议不存在或已被删除')
+        await assert_meeting_readable(query_db, meeting, actor)
         minutes_list = await MeetingDao.get_minutes_list_by_meeting(query_db, meeting_id)
         versions = [CamelCaseUtil.transform_result(item) for item in minutes_list]
         generating = cls.is_generating(meeting_id)
@@ -118,6 +127,7 @@ class MinutesService:
         *,
         background_analysis: bool = False,
         strict_cloud: bool = False,
+        actor: MeetingActor | None = None,
     ) -> dict[str, Any]:
         """
         在独立后台协程中生成新版本纪要并自动落库行动项。
@@ -128,6 +138,7 @@ class MinutesService:
         existing_meeting = await MeetingDao.get_meeting_by_id(query_db, meeting_id)
         if not existing_meeting:
             raise ServiceException(message='会议不存在或已被删除')
+        assert_meeting_manageable(existing_meeting, actor, action_label='生成会议纪要')
 
         return await cls._generate_in_background(
             meeting_id,
@@ -387,9 +398,15 @@ class MinutesService:
 
     @classmethod
     async def get_minutes_analysis_services(
-        cls, query_db: AsyncSession, meeting_id: int, minutes_id: int | None = None
+        cls,
+        query_db: AsyncSession,
+        meeting_id: int,
+        minutes_id: int | None = None,
+        *,
+        actor: MeetingActor | None = None,
     ) -> dict[str, Any]:
         meeting, minutes = await cls._analysis_target(query_db, meeting_id, minutes_id)
+        await assert_meeting_readable(query_db, meeting, actor)
         sync_map = await MeetingDao.get_meetings_minutes_sync_map(
             query_db, [meeting_id], generating_ids={meeting_id} if cls.is_generating(meeting_id) else set()
         )
@@ -442,8 +459,11 @@ class MinutesService:
         meeting_id: int,
         request_model: MinutesAnalyzeRequestModel,
         operator_name: str = '',
+        *,
+        actor: MeetingActor | None = None,
     ) -> dict[str, Any]:
         meeting, minutes = await cls._analysis_target(query_db, meeting_id, request_model.minutes_id)
+        assert_meeting_manageable(meeting, actor, action_label='分析会议纪要')
         status = cls._analysis_status(meeting, minutes)
         if status['hasAnalysis'] and not request_model.force_regenerate:
             return status
@@ -517,6 +537,8 @@ class MinutesService:
         minutes_id: int,
         update_model: MinutesUpdateModel,
         operator_name: str = '',
+        *,
+        actor: MeetingActor | None = None,
     ) -> dict[str, Any]:
         """
         人工在线编辑会议纪要（支持原地更新或另存为新版本）。
@@ -525,12 +547,17 @@ class MinutesService:
         :param minutes_id: 纪要ID
         :param update_model: 编辑参数模型
         :param operator_name: 操作人用户名
+        :param actor: 当前操作者身份（校验管理写权限）
         :return: 保存后的纪要 camelCase 字典
-        :raises ServiceException: 纪要不存在
+        :raises ServiceException: 纪要不存在或无权编辑
         """
         existing = await MeetingDao.get_minutes_by_id(query_db, minutes_id)
         if not existing:
             raise ServiceException(message='会议纪要不存在')
+        meeting = await MeetingDao.get_meeting_by_id(query_db, existing.meeting_id)
+        if not meeting:
+            raise ServiceException(message='关联会议不存在或已被删除')
+        assert_meeting_manageable(meeting, actor, action_label='编辑会议纪要')
 
         try:
             merged_structured = existing.structured_json
@@ -571,20 +598,26 @@ class MinutesService:
             raise exc
 
     @classmethod
-    async def export_minutes_markdown_services(cls, query_db: AsyncSession, minutes_id: int) -> tuple[str, bytes]:
+    async def export_minutes_markdown_services(
+        cls, query_db: AsyncSession, minutes_id: int, *, actor: MeetingActor | None = None
+    ) -> tuple[str, bytes]:
         """
         导出会议纪要为 Markdown 字节流。
 
         :param query_db: 异步数据库会话
         :param minutes_id: 纪要ID
+        :param actor: 当前操作者身份（校验读权限）
         :return: (下载文件名, UTF-8 编码的 Markdown 字节)
-        :raises ServiceException: 纪要不存在
+        :raises ServiceException: 纪要不存在或无权导出
         """
         minutes = await MeetingDao.get_minutes_by_id(query_db, minutes_id)
         if not minutes:
             raise ServiceException(message='会议纪要不存在')
         meeting = await MeetingDao.get_meeting_by_id(query_db, minutes.meeting_id)
-        title = meeting.title if meeting else f'meeting_{minutes.meeting_id}'
+        if not meeting:
+            raise ServiceException(message='关联会议不存在或已被删除')
+        await assert_meeting_readable(query_db, meeting, actor)
+        title = meeting.title or f'meeting_{minutes.meeting_id}'
         safe_title = re.sub(r'[\\/:*?"<>|\r\n]+', '_', title).strip('_') or f'meeting_{minutes.meeting_id}'
         filename = f'{safe_title}_v{minutes.version}.md'
         content_bytes = (minutes.summary_md or '').encode('utf-8')
@@ -623,6 +656,8 @@ class MinutesService:
         minutes_id: int,
         push_request: PushFeishuRequestModel,
         operator_name: str = '',
+        *,
+        actor: MeetingActor | None = None,
     ) -> dict[str, Any]:
         """
         一键同步飞书云文档、群卡片及关联待办。
@@ -633,8 +668,9 @@ class MinutesService:
         :param minutes_id: 纪要ID
         :param push_request: 推送配置参数
         :param operator_name: 操作人用户名
+        :param actor: 当前操作者身份（校验管理写权限）
         :return: 飞书同步回执字典
-        :raises ServiceException: 纪要或会议不存在
+        :raises ServiceException: 纪要或会议不存在或无权推送
         """
         from module_feishu.feishu_service import FeishuService  # noqa: PLC0415
 
@@ -644,6 +680,7 @@ class MinutesService:
         meeting = await MeetingDao.get_meeting_by_id(query_db, minutes.meeting_id)
         if not meeting:
             raise ServiceException(message='关联会议不存在或已被删除')
+        assert_meeting_manageable(meeting, actor, action_label='同步纪要到飞书')
 
         feishu_chat_id = (push_request.feishu_chat_id or meeting.feishu_chat_id or '').strip()
 
@@ -1002,6 +1039,7 @@ class MinutesService:
         app_base_url: str = '',
         operator_name: str = '',
         delivery_mode: str | None = None,
+        actor: MeetingActor | None = None,
     ) -> dict[str, Any]:
         """企微一键分发：复用统一投递管线并按 delivery_mode 执行。
 
@@ -1021,6 +1059,7 @@ class MinutesService:
         meeting = await MeetingDao.get_meeting_by_id(query_db, minutes.meeting_id)
         if meeting is None:
             raise ServiceException(message='会议不存在或已被删除')
+        assert_meeting_manageable(meeting, actor, action_label='分发会议纪要到企业微信')
 
         config = await get_wecom_config(query_db)
         app_mode = 'real' if str(config.get('meeting.wecom.mode') or 'mock').strip().lower() == 'real' else 'mock'

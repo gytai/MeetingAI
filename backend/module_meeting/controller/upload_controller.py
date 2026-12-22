@@ -24,6 +24,7 @@ from module_meeting.entity.vo.meeting_vo import (
     CompleteUploadRequestModel,
     InitUploadRequestModel,
 )
+from module_meeting.service.meeting_access import is_admin_user
 from module_meeting.service.upload_service import ChunkedUploadService
 from utils.log_util import logger
 from utils.response_util import ResponseUtil
@@ -58,6 +59,7 @@ async def init_meeting_upload(
         payload,
         operator_name=current_user.user.user_name,
         operator_user_id=current_user.user.user_id,
+        is_admin=is_admin_user(current_user),
         idempotency_key=idempotency_key,
     )
     logger.info(f'分片上传会话初始化: meetingId={meeting_id}, uploadId={result["uploadId"]}')

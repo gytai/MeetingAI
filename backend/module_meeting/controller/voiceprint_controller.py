@@ -24,7 +24,6 @@ from common.vo import DataResponseModel
 from module_admin.entity.vo.user_vo import CurrentUserModel
 from module_meeting.dao.meeting_dao import MeetingDao
 from module_meeting.service.meeting_service import MeetingService
-from module_wecom.auth_service import WeComAuthService
 from utils.log_util import logger
 from utils.response_util import ResponseUtil
 
@@ -93,6 +92,40 @@ def _decode_audio_to_pcm16(data: bytes) -> bytes:
         return data
 
 
+async def _resolve_voiceprint_identity(
+    query_db: AsyncSession,
+    current_user: CurrentUserModel,
+    row: Any | None = None,
+) -> tuple[str, str]:
+    """解析当前用户最新的真实姓名与企微 userid（优先绑定信息与声纹档案，再回退系统用户）。"""
+    user_id = int(current_user.user.user_id)
+    bind = await MeetingDao.get_bind_by_user_id(query_db, user_id)
+    wecom_userid = ''
+    real_name = ''
+    if bind is not None:
+        wecom_userid = (bind.wecom_userid or '').strip()
+        candidate = (bind.wecom_name or '').strip()
+        if candidate and candidate.lower() != wecom_userid.lower():
+            real_name = candidate
+    if row is not None:
+        if not wecom_userid:
+            wecom_userid = (row.wecom_userid or '').strip()
+        if not real_name:
+            candidate = (row.display_name or '').strip()
+            if candidate and candidate.lower() != wecom_userid.lower() and not candidate.startswith('wecom_'):
+                real_name = candidate
+    if not real_name:
+        user = current_user.user
+        for candidate in (
+            (getattr(user, 'nick_name', '') or '').strip(),
+            (getattr(user, 'user_name', '') or '').strip(),
+        ):
+            if candidate:
+                real_name = candidate
+                break
+    return real_name, wecom_userid
+
+
 @voiceprint_controller.get(
     '/me',
     summary='查询当前用户声纹状态',
@@ -103,18 +136,31 @@ async def get_my_voiceprint(
     query_db: Annotated[AsyncSession, DBSessionDependency()],
     current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
 ) -> Response:
+    from module_ai.speaker_diarizer import format_known_speaker_label  # noqa: PLC0415
     from module_meeting.entity.vo.meeting_vo import VoiceprintStatusModel  # noqa: PLC0415
 
     user_id = int(current_user.user.user_id)
     row = await MeetingDao.get_voiceprint_by_user(query_db, user_id)
+    display_name, wecom_userid = await _resolve_voiceprint_identity(query_db, current_user, row)
+    speaker_label = format_known_speaker_label(
+        display_name, wecom_userid, fallback_user_id=user_id
+    )
     if row is None:
-        return ResponseUtil.success(data=VoiceprintStatusModel(enrolled=False, user_id=user_id).model_dump(by_alias=True))
+        model = VoiceprintStatusModel(
+            enrolled=False,
+            user_id=user_id,
+            wecom_userid=wecom_userid,
+            display_name=display_name,
+            speaker_label=speaker_label,
+        )
+        return ResponseUtil.success(data=model.model_dump(by_alias=True))
     emb = row.embedding_json if isinstance(row.embedding_json, list) else []
     model = VoiceprintStatusModel(
         enrolled=True,
         user_id=user_id,
-        wecom_userid=row.wecom_userid or '',
-        display_name=row.display_name or '',
+        wecom_userid=wecom_userid or (row.wecom_userid or ''),
+        display_name=display_name or (row.display_name or ''),
+        speaker_label=speaker_label,
         sample_count=int(row.sample_count or 0),
         engine_version=row.engine_version or '',
         dimension=len(emb),
@@ -137,7 +183,7 @@ async def enroll_voiceprint(
     current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
     file: Annotated[UploadFile, File(description='声纹音频文件')],
 ) -> Response:
-    from module_ai.speaker_diarizer import extract_voiceprint_embedding  # noqa: PLC0415
+    from module_ai.speaker_diarizer import extract_voiceprint_embedding, format_known_speaker_label  # noqa: PLC0415
 
     user_id = int(current_user.user.user_id)
     raw = await file.read()
@@ -153,15 +199,8 @@ async def enroll_voiceprint(
     if not vec or all(abs(v) < 1e-8 for v in vec):
         return ResponseUtil.failure(msg='未检测到有效人声，无法建档')
 
-    # 取企微 userid / 姓名（若已绑定）
-    wecom_userid = ''
-    display_name = current_user.user.nick_name or ''
-    binds = await WeComAuthService.list_bound_users(query_db, keyword='')
-    for bind in binds:
-        if int(bind.get('user_id') or 0) == user_id:
-            wecom_userid = bind.get('wecom_userid') or ''
-            display_name = bind.get('wecom_name') or display_name
-            break
+    # 优先采用企微真实姓名，否则回退当前系统用户昵称 / 账号
+    display_name, wecom_userid = await _resolve_voiceprint_identity(query_db, current_user)
 
     row = await MeetingDao.upsert_voiceprint(
         query_db,
@@ -172,9 +211,22 @@ async def enroll_voiceprint(
         engine_version='campplus-v1',
     )
     await query_db.commit()
+    speaker_label = format_known_speaker_label(
+        display_name, wecom_userid, fallback_user_id=user_id
+    )
     return ResponseUtil.success(
         msg='声纹建档成功',
-        data={'enrolled': True, 'sample_count': int(row.sample_count or 1), 'dimension': len(vec)},
+        data={
+            'enrolled': True,
+            'sample_count': int(row.sample_count or 1),
+            'dimension': len(vec),
+            'speaker_label': speaker_label,
+            'speakerLabel': speaker_label,
+            'display_name': display_name,
+            'displayName': display_name,
+            'wecom_userid': wecom_userid,
+            'wecomUserid': wecom_userid,
+        },
     )
 
 
@@ -210,21 +262,19 @@ async def bind_meeting_speaker(
     payload: dict[str, Any] = Body(...),
 ) -> Response:
     from exceptions.exception import ServiceException  # noqa: PLC0415
-    from module_meeting.service.meeting_access import assert_meeting_writable  # noqa: PLC0415
+    from module_meeting.service.meeting_access import (  # noqa: PLC0415
+        assert_meeting_manageable,
+        resolve_meeting_actor,
+    )
 
     meeting = await MeetingDao.get_meeting_by_id(query_db, meeting_id)
     if meeting is None:
         return ResponseUtil.failure(msg='会议不存在或已被删除')
-    is_admin = bool(getattr(current_user.user, 'admin', False)) or '*:*:*' in (current_user.permissions or [])
-    if not is_admin:
-        try:
-            assert_meeting_writable(
-                meeting,
-                operator_name=current_user.user.user_name or '',
-                operator_user_id=int(current_user.user.user_id),
-            )
-        except ServiceException as exc:
-            return ResponseUtil.failure(msg=exc.message)
+    actor = await resolve_meeting_actor(query_db, current_user)
+    try:
+        assert_meeting_manageable(meeting, actor, action_label='绑定说话人')
+    except ServiceException as exc:
+        return ResponseUtil.failure(msg=exc.message)
 
     speaker_label = str(payload.get('speaker_label') or payload.get('speakerLabel') or '').strip()
     display_name = str(payload.get('display_name') or payload.get('displayName') or '').strip()

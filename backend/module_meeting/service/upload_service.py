@@ -273,13 +273,16 @@ class ChunkedUploadService:
         *,
         operator_name: str,
         operator_user_id: int | None = None,
+        is_admin: bool = False,
         idempotency_key: str | None = None,
     ) -> dict[str, Any]:
         """初始化分片上传会话；幂等键或文件身份命中活跃会话时复用同一 uploadId。"""
         meeting = await MeetingDao.get_meeting_by_id(query_db, meeting_id)
         if not meeting:
             raise ServiceException(message='MEETING_NOT_FOUND：会议不存在或已被删除')
-        cls._assert_meeting_writable(meeting, operator_name=operator_name, operator_user_id=operator_user_id)
+        cls._assert_meeting_writable(
+            meeting, operator_name=operator_name, operator_user_id=operator_user_id, is_admin=is_admin
+        )
 
         file_name = Path(payload.file_name).name
         ext = Path(file_name).suffix.lower()
@@ -402,9 +405,11 @@ class ChunkedUploadService:
         raise ServiceException(message='IDEMPOTENCY_KEY_CONFLICT：并发同键初始化未能收敛，请重试')
 
     @staticmethod
-    def _assert_meeting_writable(meeting: Any, *, operator_name: str, operator_user_id: int | None) -> None:
+    def _assert_meeting_writable(
+        meeting: Any, *, operator_name: str, operator_user_id: int | None, is_admin: bool = False
+    ) -> None:
         """
-        校验当前账号是否可向该会议写入录音：仅创建者或主持人可写。
+        校验当前账号是否可向该会议写入录音：仅创建者、主持人或超级管理员可写。
 
         与整文件上传共用 meeting_access.assert_meeting_writable 同一口径；
         init 拒绝越权后，后续 uploadChunk / completeUpload 自然无法把录音落在他人会议下。
@@ -412,9 +417,12 @@ class ChunkedUploadService:
         :param meeting: 会议实体
         :param operator_name: 当前账号
         :param operator_user_id: 当前用户ID（用于主持人判定）
+        :param is_admin: 是否超级管理员
         :raises ServiceException: 无权写入该会议
         """
-        assert_meeting_writable(meeting, operator_name=operator_name, operator_user_id=operator_user_id)
+        assert_meeting_writable(
+            meeting, operator_name=operator_name, operator_user_id=operator_user_id, is_admin=is_admin
+        )
 
     @classmethod
     async def _reuse_idempotent_session(

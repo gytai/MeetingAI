@@ -13,6 +13,7 @@ from common.vo import DataResponseModel, PageResponseModel, ResponseBaseModel
 from module_admin.entity.vo.user_vo import CurrentUserModel
 from module_meeting.entity.vo.meeting_vo import ActionItemModel, ActionItemPageQueryModel
 from module_meeting.service.action_service import ActionService
+from module_meeting.service.meeting_access import resolve_meeting_actor
 from utils.log_util import logger
 from utils.response_util import ResponseUtil
 
@@ -35,8 +36,10 @@ async def get_action_list(
     request: Request,
     action_page_query: Annotated[ActionItemPageQueryModel, Query()],
     query_db: Annotated[AsyncSession, DBSessionDependency()],
+    current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
 ) -> Response:
-    result = await ActionService.get_action_list_services(query_db, action_page_query, is_page=True)
+    actor = await resolve_meeting_actor(query_db, current_user)
+    result = await ActionService.get_action_list_services(query_db, action_page_query, is_page=True, actor=actor)
     logger.info('获取会议待办分页列表成功')
     return ResponseUtil.success(model_content=result)
 
@@ -55,9 +58,10 @@ async def add_action_item(
     query_db: Annotated[AsyncSession, DBSessionDependency()],
     current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
 ) -> Response:
+    actor = await resolve_meeting_actor(query_db, current_user)
     add_action.create_by = current_user.user.user_name
     add_action.update_by = current_user.user.user_name
-    created = await ActionService.add_action_services(query_db, add_action)
+    created = await ActionService.add_action_services(query_db, add_action, actor=actor)
     logger.info(f'新增会议待办成功: actionId={created.get("actionId")}')
     return ResponseUtil.success(msg='新增成功', data=created)
 
@@ -76,8 +80,9 @@ async def edit_action_item(
     query_db: Annotated[AsyncSession, DBSessionDependency()],
     current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
 ) -> Response:
+    actor = await resolve_meeting_actor(query_db, current_user)
     edit_action.update_by = current_user.user.user_name
-    result = await ActionService.edit_action_services(query_db, edit_action)
+    result = await ActionService.edit_action_services(query_db, edit_action, actor=actor)
     logger.info(result.message)
     return ResponseUtil.success(msg=result.message)
 
@@ -94,8 +99,10 @@ async def delete_action_items(
     request: Request,
     action_ids: Annotated[str, Path(description='逗号分隔的待办ID')],
     query_db: Annotated[AsyncSession, DBSessionDependency()],
+    current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
 ) -> Response:
-    result = await ActionService.delete_action_services(query_db, action_ids)
+    actor = await resolve_meeting_actor(query_db, current_user)
+    result = await ActionService.delete_action_services(query_db, action_ids, actor=actor)
     logger.info(result.message)
     return ResponseUtil.success(msg=result.message)
 
@@ -114,10 +121,12 @@ async def sync_action_to_feishu(
     query_db: Annotated[AsyncSession, DBSessionDependency()],
     current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
 ) -> Response:
+    actor = await resolve_meeting_actor(query_db, current_user)
     result = await ActionService.sync_action_to_feishu_services(
         query_db,
         action_id,
         operator_name=current_user.user.user_name,
+        actor=actor,
     )
     logger.info(f'待办 {action_id} 同步飞书成功')
     return ResponseUtil.success(msg='同步飞书任务成功', data=result)
@@ -133,6 +142,7 @@ async def sync_action_to_feishu(
 async def feishu_task_callback(
     request: Request,
     query_db: Annotated[AsyncSession, DBSessionDependency()],
+    current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
     payload: dict[str, Any] = Body(default={}),
 ) -> Response:
     task_guid = str(payload.get('task_guid') or payload.get('taskGuid') or '').strip()
@@ -152,7 +162,10 @@ async def feishu_task_callback(
         return ResponseUtil.success(msg='未匹配到本地待办，忽略', data={'matched': False})
     if action.status == status:
         return ResponseUtil.success(msg='状态未变化，幂等忽略', data={'matched': True, 'changed': False})
+    actor = await resolve_meeting_actor(query_db, current_user)
     await ActionService.edit_action_services(
-        query_db, ActionItemModel(action_id=action.action_id, status=status, update_by='feishu-callback')
+        query_db,
+        ActionItemModel(action_id=action.action_id, status=status, update_by='feishu-callback'),
+        actor=actor,
     )
     return ResponseUtil.success(msg='回调回写成功', data={'matched': True, 'changed': True})

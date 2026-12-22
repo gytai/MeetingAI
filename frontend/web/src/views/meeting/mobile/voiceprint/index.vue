@@ -47,11 +47,25 @@
           <b>{{ status?.updatedAt ? formatDateTime(status.updatedAt) : '尚未录入' }}</b>
         </div>
         <div
+          v-if="status?.speakerLabel"
+          class="voice-stat voice-stat-wide voice-stat-highlight"
+        >
+          <span>会议识别显示名</span>
+          <b>{{ status.speakerLabel }}</b>
+        </div>
+        <div
           v-if="status?.displayName"
           class="voice-stat voice-stat-wide"
         >
           <span>绑定姓名</span>
           <b>{{ status.displayName }}</b>
+        </div>
+        <div
+          v-if="status?.wecomUserid"
+          class="voice-stat voice-stat-wide"
+        >
+          <span>绑定工号 / 企微ID</span>
+          <b>{{ status.wecomUserid }}</b>
         </div>
       </div>
     </div>
@@ -458,6 +472,15 @@ onBeforeUnmount(() => {
 
 .voice-stat-wide {
   grid-column: 1 / -1;
+}
+
+.voice-stat-highlight {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+
+  b {
+    color: #1d4ed8;
+  }
 }
 
 .voice-prompt {

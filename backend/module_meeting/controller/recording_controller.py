@@ -15,11 +15,18 @@ from common.aspect.pre_auth import CurrentUserDependency, PreAuthDependency
 from common.enums import BusinessType
 from common.router import APIRouterPro
 from common.vo import DataResponseModel
+from exceptions.exception import ServiceException
 from module_admin.entity.vo.user_vo import CurrentUserModel
+from module_meeting.dao.meeting_dao import MeetingDao
 from module_meeting.entity.vo.meeting_vo import (
     MeetingRecordingModel,
     RenameTranscriptSpeakerRequestModel,
     ReprocessRecordingsRequestModel,
+)
+from module_meeting.service.meeting_access import (
+    assert_meeting_readable,
+    is_admin_user,
+    resolve_meeting_actor,
 )
 from module_meeting.service.recording_service import RecordingService
 from utils.log_util import logger
@@ -88,8 +95,12 @@ async def stream_meeting_recording(
     request: Request,
     recording_id: Annotated[int, ApiPath(description='录音ID')],
     query_db: Annotated[AsyncSession, DBSessionDependency()],
+    current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
 ) -> StreamingResponse:
-    abs_path, file_name, mime_type = await RecordingService.get_recording_file_services(query_db, recording_id)
+    actor = await resolve_meeting_actor(query_db, current_user)
+    abs_path, file_name, mime_type = await RecordingService.get_recording_file_services(
+        query_db, recording_id, actor=actor
+    )
     file_size = abs_path.stat().st_size
     encoded_name = quote(file_name)
     range_header = request.headers.get('range')
@@ -142,8 +153,9 @@ async def delete_meeting_recording(
     query_db: Annotated[AsyncSession, DBSessionDependency()],
     current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
 ) -> Response:
+    actor = await resolve_meeting_actor(query_db, current_user)
     result = await RecordingService.delete_recording_services(
-        query_db, recording_id, operator_name=current_user.user.user_name
+        query_db, recording_id, operator_name=current_user.user.user_name, actor=actor
     )
     logger.info(f'删除会议录音成功: recordingId={recording_id}')
     return ResponseUtil.success(msg='录音已删除', data=result)
@@ -160,8 +172,10 @@ async def list_meeting_recordings(
     request: Request,
     meeting_id: Annotated[int, ApiPath(description='会议ID')],
     query_db: Annotated[AsyncSession, DBSessionDependency()],
+    current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
 ) -> Response:
-    rows = await RecordingService.list_recordings_services(query_db, meeting_id)
+    actor = await resolve_meeting_actor(query_db, current_user)
+    rows = await RecordingService.list_recordings_services(query_db, meeting_id, actor=actor)
     return ResponseUtil.success(data=rows)
 
 
@@ -186,6 +200,7 @@ async def upload_meeting_recordings(
         files,
         operator_name=current_user.user.user_name,
         operator_user_id=current_user.user.user_id,
+        is_admin=is_admin_user(current_user),
         source_type='offline_import',
     )
     logger.info(f'会议 {meeting_id} 追加导入 {len(created)} 段录音成功')
@@ -207,12 +222,14 @@ async def reprocess_meeting_recordings(
     current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
     payload: Annotated[ReprocessRecordingsRequestModel | None, Body()] = None,
 ) -> Response:
+    actor = await resolve_meeting_actor(query_db, current_user)
     req = payload or ReprocessRecordingsRequestModel()
     status = await RecordingService.reprocess_recordings_services(
         query_db,
         meeting_id,
         req,
         operator_name=current_user.user.user_name,
+        actor=actor,
     )
     return ResponseUtil.success(msg=status.get('message') or '已启动重新转写并汇总', data=status)
 
@@ -226,7 +243,14 @@ async def reprocess_meeting_recordings(
 async def get_meeting_reprocess_status(
     request: Request,
     meeting_id: Annotated[int, ApiPath(description='会议ID')],
+    query_db: Annotated[AsyncSession, DBSessionDependency()],
+    current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
 ) -> Response:
+    meeting = await MeetingDao.get_meeting_by_id(query_db, meeting_id)
+    if not meeting:
+        raise ServiceException(message='会议不存在或已被删除')
+    actor = await resolve_meeting_actor(query_db, current_user)
+    await assert_meeting_readable(query_db, meeting, actor)
     return ResponseUtil.success(data=RecordingService.get_reprocess_status(meeting_id))
 
 
@@ -240,8 +264,12 @@ async def export_meeting_transcripts(
     request: Request,
     meeting_id: Annotated[int, ApiPath(description='会议ID')],
     query_db: Annotated[AsyncSession, DBSessionDependency()],
+    current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
 ) -> StreamingResponse:
-    filename, content_bytes = await RecordingService.export_transcripts_text_services(query_db, meeting_id)
+    actor = await resolve_meeting_actor(query_db, current_user)
+    filename, content_bytes = await RecordingService.export_transcripts_text_services(
+        query_db, meeting_id, actor=actor
+    )
     encoded_name = quote(filename)
     headers = {
         'Content-Disposition': f"attachment; filename=\"transcripts_{meeting_id}.txt\"; filename*=UTF-8''{encoded_name}",
@@ -266,6 +294,8 @@ async def rename_transcript_speaker(
     meeting_id: Annotated[int, ApiPath(description='会议ID')],
     payload: RenameTranscriptSpeakerRequestModel,
     query_db: Annotated[AsyncSession, DBSessionDependency()],
+    current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
 ) -> Response:
-    result = await RecordingService.rename_transcript_speaker_services(query_db, meeting_id, payload)
+    actor = await resolve_meeting_actor(query_db, current_user)
+    result = await RecordingService.rename_transcript_speaker_services(query_db, meeting_id, payload, actor=actor)
     return ResponseUtil.success(msg='说话人名称已更新', data=result)

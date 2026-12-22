@@ -274,18 +274,18 @@ async def list_wecom_users(
     '/users/bind',
     summary='手动绑定企微用户',
     response_model=DataResponseModel[dict[str, Any]],
-    dependencies=[UserInterfaceAuthDependency('meeting:meeting:query')],
+    dependencies=[UserInterfaceAuthDependency('meeting:config:edit')],
 )
 async def bind_wecom_user(
     query_db: Annotated[AsyncSession, DBSessionDependency()],
     current_user: Annotated[CurrentUserModel, CurrentUserDependency()],
     payload: dict[str, Any] = Body(...),
 ) -> Response:
-    target_user_id = int(payload.get('user_id') or payload.get('userId') or current_user.user.user_id or 0)
     is_admin = bool(getattr(current_user.user, 'admin', False)) or '*:*:*' in (current_user.permissions or [])
     can_edit_config = 'meeting:config:edit' in (current_user.permissions or [])
-    if target_user_id != int(current_user.user.user_id) and not (is_admin or can_edit_config):
-        return ResponseUtil.failure(msg='无权为其他账号修改企微绑定')
+    if not (is_admin or can_edit_config):
+        return ResponseUtil.failure(msg='仅管理员可手动绑定企微账号，普通用户请通过企业微信 OAuth 登录自动绑定')
+    target_user_id = int(payload.get('user_id') or payload.get('userId') or current_user.user.user_id or 0)
     try:
         result = await WeComAuthService.bind_user(
             query_db,

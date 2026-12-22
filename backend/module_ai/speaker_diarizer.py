@@ -128,12 +128,35 @@ class _SpeakerProfile:
 
 @dataclass
 class KnownSpeakerProfile:
-    """本场参会人声纹锚点（听声辨人：命中直接返回真实姓名）。"""
+    """本场参会人声纹锚点（听声辨人：命中直接返回真实姓名与工号）。"""
 
     user_id: int | None
     wecom_userid: str | None
     display_name: str
     embedding: np.ndarray
+
+
+def format_known_speaker_label(
+    display_name: str = '',
+    wecom_userid: str = '',
+    fallback_user_id: int | None = None,
+) -> str:
+    """将姓名与工号（企微 userid）格式化为清晰的说话人标签，如“张三 (00123)”。"""
+    name = (display_name or '').strip()
+    code = (wecom_userid or '').strip()
+    if name and code:
+        if name.lower() == code.lower():
+            return name
+        if f'({code})' in name or f'（{code}）' in name:
+            return name
+        return f'{name} ({code})'
+    if name:
+        return name
+    if code:
+        return code
+    if fallback_user_id is not None:
+        return f'用户{fallback_user_id}'
+    return '已知参会人'
 
 
 def extract_voiceprint_embedding(pcm_bytes: bytes, sample_rate: int = 16000) -> np.ndarray:
@@ -185,8 +208,10 @@ class RealtimeSpeakerDiarizer:
 
         if self._is_neural:
             # CAM++ 192 维文本无关中文声纹的推荐在线聚类双门槛：
-            # 同人不同词通常 >= 0.48~0.85；不同人通常 < 0.35
+            # 同人不同词通常 >= 0.48~0.85；不同人通常 < 0.35；
+            # 已知声纹锚点跨设备/短句场景适当放宽到 0.38 提升听声辨人召回率
             self.match_threshold = 0.45 if match_threshold is None else match_threshold
+            self.known_match_threshold = 0.38 if match_threshold is None else match_threshold
             self.new_speaker_threshold = 0.36 if new_speaker_threshold is None else new_speaker_threshold
             self.min_new_speaker_voiced_sec = 0.90 if min_new_speaker_voiced_sec is None else min_new_speaker_voiced_sec
             self._cold_start_min_sec = 1.40
@@ -194,6 +219,7 @@ class RealtimeSpeakerDiarizer:
         else:
             # MFCC 兜底模式使用更保守门槛，防止同一人换词被误拆
             self.match_threshold = 0.68 if match_threshold is None else match_threshold
+            self.known_match_threshold = 0.62 if match_threshold is None else match_threshold
             self.new_speaker_threshold = 0.55 if new_speaker_threshold is None else new_speaker_threshold
             self.min_new_speaker_voiced_sec = 1.20 if min_new_speaker_voiced_sec is None else min_new_speaker_voiced_sec
             self._cold_start_min_sec = 2.00
@@ -427,13 +453,12 @@ class RealtimeSpeakerDiarizer:
         profile.count += 1
         profile.total_voiced_sec += voiced_sec
 
-    def _match_known_speaker(self, emb: np.ndarray) -> KnownSpeakerProfile | None:
-        """与已知参会人声纹锚点比对，超过门槛返回最佳命中。"""
+    def _match_known_speaker_with_score(self, emb: np.ndarray) -> tuple[KnownSpeakerProfile | None, float]:
+        """与已知参会人声纹锚点比对，返回 (最佳候选, 余弦相似度)。"""
         if not self._known_speakers:
-            return None
+            return None, -1.0
         best: KnownSpeakerProfile | None = None
         best_score = -1.0
-        threshold = self.match_threshold
         for known in self._known_speakers:
             if known.embedding.shape != emb.shape:
                 continue
@@ -441,7 +466,12 @@ class RealtimeSpeakerDiarizer:
             if score > best_score:
                 best_score = score
                 best = known
-        return best if best is not None and best_score >= threshold else None
+        return best, best_score
+
+    def _match_known_speaker(self, emb: np.ndarray) -> KnownSpeakerProfile | None:
+        """与已知参会人声纹锚点比对，超过门槛返回最佳命中。"""
+        best, best_score = self._match_known_speaker_with_score(emb)
+        return best if best is not None and best_score >= self.known_match_threshold else None
 
     def peek(self, pcm_bytes: bytes) -> str:
         """非侵入式预测当前说话人（用于实时字幕 delta，不新建或改动说话人档案）。"""
@@ -474,12 +504,17 @@ class RealtimeSpeakerDiarizer:
 
         emb, pitch_med, voiced_sec = extracted
 
-        # 0. 本场参会人声纹锚点优先匹配（听声辨人）：超过门槛直接返回真实姓名
-        known_hit = self._match_known_speaker(emb)
-        if known_hit is not None:
-            self._last_speaker = known_hit.display_name
-            self.last_debug_info = f'{self.engine_name}:known={known_hit.display_name}'
-            return known_hit.display_name
+        # 0. 本场参会人/声纹库锚点优先匹配（听声辨人）：超过门槛直接返回真实姓名与工号
+        known_best, known_score = self._match_known_speaker_with_score(emb)
+        if known_best is not None and known_score >= self.known_match_threshold:
+            self._last_speaker = known_best.display_name
+            self.last_debug_info = f'{self.engine_name}:known={known_best.display_name}({known_score:.3f})'
+            return known_best.display_name
+        known_suffix = (
+            f' best_known={known_best.display_name}({known_score:.3f})'
+            if known_best is not None
+            else ''
+        )
 
         if not self._profiles:
             profile = _SpeakerProfile(
@@ -491,7 +526,7 @@ class RealtimeSpeakerDiarizer:
             )
             self._profiles.append(profile)
             self._last_speaker = profile.label
-            self.last_debug_info = f'{self.engine_name}:init voiced={voiced_sec:.2f}s'
+            self.last_debug_info = f'{self.engine_name}:init voiced={voiced_sec:.2f}s{known_suffix}'
             return profile.label
 
         best_profile = self._profiles[0]
@@ -503,7 +538,7 @@ class RealtimeSpeakerDiarizer:
                 best_profile = profile
 
         self.last_debug_info = (
-            f'{self.engine_name}:best={best_profile.label} score={best_score:.3f} voiced={voiced_sec:.2f}s'
+            f'{self.engine_name}:best={best_profile.label} score={best_score:.3f} voiced={voiced_sec:.2f}s{known_suffix}'
         )
 
         # 1. 明确命中已有说话人

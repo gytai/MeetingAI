@@ -287,13 +287,19 @@ class LoginService:
             raise AuthException(data='', message='用户token已失效，请重新登录', msg_key='auth.tokenExpired')
 
         current_user = await cls._get_current_user_snapshot(redis, query_db, authenticated_user_id)
-        # 密码策略及过期状态在本次鉴权时计算
+        # 密码策略及过期状态在本次鉴权时计算（企微 OAuth 免登会话与无密码免登账号不强制要求改密）
         current_user.app_timezone = AppConfig.app_timezone
         current_user.pwd_chrtype = await cls.get_sys_account_chrtype(request)
-        current_user.is_default_modify_pwd = await cls.__init_password_is_modify(
-            request, current_user.user.pwd_update_date
-        )
-        current_user.is_password_expired = await cls.__password_is_expired(request, current_user.user.pwd_update_date)
+        if payload.get('login_info') == 'wecom-oauth' or current_user.user.create_by == 'wecom:oauth':
+            current_user.is_default_modify_pwd = False
+            current_user.is_password_expired = False
+        else:
+            current_user.is_default_modify_pwd = await cls.__init_password_is_modify(
+                request, current_user.user.pwd_update_date
+            )
+            current_user.is_password_expired = await cls.__password_is_expired(
+                request, current_user.user.pwd_update_date
+            )
         if refresh_session:
             # 原子校验令牌并续期，避免旧请求覆盖并发登录的新令牌或恢复已退出的会话
             session_valid = (

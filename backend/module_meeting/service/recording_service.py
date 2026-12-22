@@ -28,7 +28,12 @@ from module_ai.speaker_diarizer import RealtimeSpeakerDiarizer
 from module_ai.transcript_merger import merge_transcript_chunks
 from module_meeting.dao.meeting_dao import MeetingDao
 from module_meeting.entity.vo.meeting_vo import RenameTranscriptSpeakerRequestModel, ReprocessRecordingsRequestModel
-from module_meeting.service.meeting_access import assert_meeting_writable
+from module_meeting.service.meeting_access import (
+    MeetingActor,
+    assert_meeting_manageable,
+    assert_meeting_readable,
+    assert_meeting_writable,
+)
 from utils.common_util import CamelCaseUtil
 from utils.log_util import logger
 from utils.time_util import TimezoneUtil
@@ -70,10 +75,13 @@ class RecordingService:
         return {**progress, 'running': running}
 
     @classmethod
-    async def list_recordings_services(cls, query_db: AsyncSession, meeting_id: int) -> list[dict[str, Any]]:
+    async def list_recordings_services(
+        cls, query_db: AsyncSession, meeting_id: int, *, actor: MeetingActor | None = None
+    ) -> list[dict[str, Any]]:
         meeting = await MeetingDao.get_meeting_by_id(query_db, meeting_id)
         if not meeting:
             raise ServiceException(message='会议不存在或已被删除')
+        await assert_meeting_readable(query_db, meeting, actor)
         rows = await MeetingDao.get_recordings_by_meeting(query_db, meeting_id)
         return [CamelCaseUtil.transform_result(item) for item in rows]
 
@@ -130,6 +138,7 @@ class RecordingService:
         *,
         operator_name: str = '',
         operator_user_id: int | None = None,
+        is_admin: bool = False,
         source_type: str = 'offline_import',
     ) -> list[dict[str, Any]]:
         """
@@ -140,6 +149,7 @@ class RecordingService:
         :param files: 待上传的音频文件
         :param operator_name: 操作账号
         :param operator_user_id: 操作用户ID（主持人判定用）
+        :param is_admin: 是否超级管理员
         :param source_type: 录音来源
         :return: 新增录音段列表
         :raises ServiceException: 会议不存在、无权写入或未选择文件
@@ -147,8 +157,10 @@ class RecordingService:
         meeting = await MeetingDao.get_meeting_by_id(query_db, meeting_id)
         if not meeting:
             raise ServiceException(message='会议不存在或已被删除')
-        # 与分片上传同一口径：仅创建者或主持人可写
-        assert_meeting_writable(meeting, operator_name=operator_name, operator_user_id=operator_user_id)
+        # 与分片上传同一口径：仅创建者、主持人或超级管理员可写
+        assert_meeting_writable(
+            meeting, operator_name=operator_name, operator_user_id=operator_user_id, is_admin=is_admin
+        )
         if not files:
             raise ServiceException(message='请至少选择一个录音文件')
 
@@ -266,11 +278,15 @@ class RecordingService:
 
     @classmethod
     async def get_recording_file_services(
-        cls, query_db: AsyncSession, recording_id: int
+        cls, query_db: AsyncSession, recording_id: int, *, actor: MeetingActor | None = None
     ) -> tuple[Path, str, str]:
         rec = await MeetingDao.get_recording_by_id(query_db, recording_id)
         if not rec:
             raise ServiceException(message='录音记录不存在或已被删除')
+        meeting = await MeetingDao.get_meeting_by_id(query_db, rec.meeting_id)
+        if not meeting:
+            raise ServiceException(message='关联会议不存在或已被删除')
+        await assert_meeting_readable(query_db, meeting, actor)
         try:
             abs_path = resolve_recording_path(rec.file_path)
         except ValueError as exc:
@@ -282,11 +298,20 @@ class RecordingService:
 
     @classmethod
     async def delete_recording_services(
-        cls, query_db: AsyncSession, recording_id: int, *, operator_name: str = ''
+        cls,
+        query_db: AsyncSession,
+        recording_id: int,
+        *,
+        operator_name: str = '',
+        actor: MeetingActor | None = None,
     ) -> dict[str, Any]:
         rec = await MeetingDao.get_recording_by_id(query_db, recording_id)
         if not rec:
             raise ServiceException(message='录音记录不存在或已被删除')
+        meeting = await MeetingDao.get_meeting_by_id(query_db, rec.meeting_id)
+        if not meeting:
+            raise ServiceException(message='关联会议不存在或已被删除')
+        assert_meeting_manageable(meeting, actor, action_label='删除会议录音')
         file_path_str = rec.file_path
         meeting_id = rec.meeting_id
         try:
@@ -312,6 +337,7 @@ class RecordingService:
         request_model: ReprocessRecordingsRequestModel,
         *,
         operator_name: str = '',
+        actor: MeetingActor | None = None,
     ) -> dict[str, Any]:
         """
         手动触发「重新转写并汇总」：
@@ -322,6 +348,7 @@ class RecordingService:
         meeting = await MeetingDao.get_meeting_by_id(query_db, meeting_id)
         if not meeting:
             raise ServiceException(message='会议不存在或已被删除')
+        assert_meeting_manageable(meeting, actor, action_label='重新转写与汇总录音')
 
         if cls.is_reprocessing(meeting_id):
             return cls.get_reprocess_status(meeting_id)
@@ -418,7 +445,10 @@ class RecordingService:
                 if time_offset_ms > 0:
                     time_offset_ms += 1000
 
-                diarizer = RealtimeSpeakerDiarizer(sample_rate=16000)
+                from module_ai.session_manager import MeetingSessionManager  # noqa: PLC0415
+
+                known_speakers = await MeetingSessionManager._load_known_speakers(meeting_id)
+                diarizer = RealtimeSpeakerDiarizer(sample_rate=16000, known_speakers=known_speakers)
 
                 for rec_id in target_recording_ids:
                     rec = await MeetingDao.get_recording_by_id(db, rec_id)
@@ -542,11 +572,14 @@ class RecordingService:
             return dict(progress)
 
     @classmethod
-    async def export_transcripts_text_services(cls, query_db: AsyncSession, meeting_id: int) -> tuple[str, bytes]:
+    async def export_transcripts_text_services(
+        cls, query_db: AsyncSession, meeting_id: int, *, actor: MeetingActor | None = None
+    ) -> tuple[str, bytes]:
         """导出完整原始对话转写原文（纯文本 .txt）。"""
         meeting = await MeetingDao.get_meeting_by_id(query_db, meeting_id)
         if not meeting:
             raise ServiceException(message='会议不存在或已被删除')
+        await assert_meeting_readable(query_db, meeting, actor)
         transcripts = await MeetingDao.get_transcripts_by_meeting(query_db, meeting_id, is_final=True)
         merged_transcripts = merge_transcript_chunks(
             [
@@ -589,11 +622,14 @@ class RecordingService:
         query_db: AsyncSession,
         meeting_id: int,
         payload: RenameTranscriptSpeakerRequestModel,
+        *,
+        actor: MeetingActor | None = None,
     ) -> dict[str, Any]:
         """在原文详情界面重命名说话人并落库。"""
         meeting = await MeetingDao.get_meeting_by_id(query_db, meeting_id)
         if not meeting:
             raise ServiceException(message='会议不存在或已被删除')
+        assert_meeting_manageable(meeting, actor, action_label='重命名说话人')
         new_name = payload.new_speaker.strip()
         old_name = payload.old_speaker.strip()
         if not new_name:

@@ -78,35 +78,6 @@
         </div>
       </div>
 
-      <div class="m-card room-sim-card">
-        <div class="m-card-title">
-          <span>无麦环境演示</span>
-          <span class="m-tag is-muted">模拟发言</span>
-        </div>
-        <div class="room-sim-row">
-          <el-input
-            v-model="simSpeaker"
-            placeholder="模拟发言人（默认本人）"
-            maxlength="32"
-          />
-          <el-input
-            v-model="simText"
-            placeholder="模拟发言内容，留空使用示例句"
-            maxlength="120"
-          />
-        </div>
-        <el-button
-          type="success"
-          plain
-          round
-          class="m-primary-full"
-          icon="ChatLineRound"
-          @click="sendSimulatedSpeech()"
-        >
-          模拟发言
-        </el-button>
-      </div>
-
       <div class="m-card room-transcript-card">
         <div class="m-card-title">
           <span>实时字幕</span>
@@ -188,7 +159,6 @@ import {
 } from '@/api/meeting'
 import { isRealSpeakerLabel } from '@/utils/wecomMobile'
 import { mergeTranscriptParagraphs } from '@/utils/transcriptParagraphs'
-import useUserStore from '@/store/modules/user'
 
 interface WakeLockSentinelLike {
   release: () => Promise<void>
@@ -197,7 +167,6 @@ interface WakeLockSentinelLike {
 
 const route = useRoute()
 const router = useRouter()
-const userStore = useUserStore()
 
 const meetingId = computed(() => Number(route.params.meetingId || 0))
 const meetingTitle = ref('面聊录音室')
@@ -212,8 +181,6 @@ const pendingRecordingCount = ref(0)
 const micActive = ref(false)
 const micFramesSent = ref(0)
 const micError = ref('')
-const simSpeaker = ref('')
-const simText = ref('')
 const ending = ref(false)
 const elapsedSeconds = ref(0)
 const wakeLockLabel = ref<'idle' | 'active' | 'unsupported'>('idle')
@@ -351,6 +318,10 @@ function connectWebSocket() {
     if (ev.code === 4001) {
       ElMessage.error('登录凭证已失效，请重新进入企微免登')
       void router.replace(`/m/auth?redirect=${encodeURIComponent(route.fullPath)}`)
+      return
+    }
+    if (ev.code === 4003) {
+      ElMessage.error('无权访问该会议室')
       return
     }
     if (ev.code === 4004) {
@@ -566,16 +537,6 @@ function toggleMic() {
   else void startMic()
 }
 
-function sendSimulatedSpeech() {
-  const text =
-    simText.value.trim() || '我们这周先把接口联调完成，周五前给到测试环境验证。'
-  const speaker = simSpeaker.value.trim() || userStore.nickName || '说话人 1'
-  if (sendWsMessage('SIMULATE_SPEECH', { speaker, text, isFinal: true })) {
-    if (!simText.value.trim()) simText.value = ''
-    ElMessage.success(`已模拟发言（${speaker}）`)
-  }
-}
-
 /* ==================== 结束会议并生成纪要 ==================== */
 
 async function resolveMinutesId(meetingIdValue: number, directId?: number | null) {
@@ -627,7 +588,11 @@ async function initRoom() {
     getMeeting(meetingId.value).catch(() => null),
     listMeetingTranscripts(meetingId.value).catch(() => null),
   ])
-  if (detailRes?.data?.title) meetingTitle.value = detailRes.data.title
+  if (!detailRes?.data) {
+    wsStatus.value = 'disconnected'
+    return
+  }
+  if (detailRes.data.title) meetingTitle.value = detailRes.data.title
   transcripts.value = unwrapListResponse(transcriptRes)
   scrollTranscriptToBottom()
   connectWebSocket()
@@ -866,13 +831,6 @@ onBeforeUnmount(() => {
 
 .room-mic-note {
   margin-top: 8px;
-}
-
-.room-sim-row {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-bottom: 10px;
 }
 
 .room-transcript-card {
