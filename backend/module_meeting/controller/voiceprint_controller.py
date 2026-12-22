@@ -146,7 +146,7 @@ async def enroll_voiceprint(
     pcm = await asyncio.to_thread(_decode_audio_to_pcm16, raw)
     if len(pcm) < 1600:
         return ResponseUtil.failure(msg='音频过短，无法提取声纹（至少需要约 0.1 秒有效语音）')
-    embedding = extract_voiceprint_embedding(pcm, sample_rate=16000)
+    embedding = await asyncio.to_thread(extract_voiceprint_embedding, pcm, 16000)
     import numpy as np
 
     vec = [float(v) for v in np.asarray(embedding).tolist()]

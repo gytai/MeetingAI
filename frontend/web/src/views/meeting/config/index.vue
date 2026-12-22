@@ -26,7 +26,7 @@
           :loading="saving"
           @click="handleSave"
         >
-          保存配置
+          保存并即时生效
         </el-button>
       </div>
     </div>
@@ -1209,19 +1209,6 @@
         </div>
       </template>
     </el-dialog>
-
-    <!-- 底部操作 bar -->
-    <div class="config-footer">
-      <el-button
-        v-hasPermi="['meeting:config:edit']"
-        type="primary"
-        icon="Check"
-        :loading="saving"
-        @click="handleSave"
-      >
-        保存并即时生效
-      </el-button>
-    </div>
   </div>
 </template>
 
@@ -2163,14 +2150,20 @@ onBeforeUnmount(() => {
 }
 
 .config-header {
+  position: sticky;
+  top: 12px;
+  z-index: 20;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
   padding: 18px 22px;
   border-radius: 12px;
-  background: #ffffff;
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   border: 1px solid #e2e8f0;
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.06);
 
   .page-title {
     margin: 0 0 6px;
@@ -2715,16 +2708,6 @@ onBeforeUnmount(() => {
   }
 }
 
-.config-footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: 12px;
-  padding: 14px 20px;
-  border-radius: 12px;
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
-}
-
 .push-channel-grid {
   display: flex;
   flex-direction: column;
@@ -2866,16 +2849,6 @@ onBeforeUnmount(() => {
     display: block;
     margin-left: 0;
     margin-top: 4px;
-  }
-
-  .config-footer {
-    flex-wrap: wrap;
-    justify-content: stretch;
-  }
-
-  .config-footer .el-button {
-    flex: 1;
-    margin-left: 0;
   }
 
   :deep(.config-form .el-form-item) {

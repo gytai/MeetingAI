@@ -260,38 +260,40 @@
       </el-table-column>
       <el-table-column
         label="操作"
-        width="190"
+        width="240"
         align="center"
       >
         <template #default="{ row }">
-          <el-button
-            v-if="row.status !== '2'"
-            v-hasPermi="['meeting:action:edit']"
-            link
-            type="success"
-            icon="Check"
-            @click="markDone(row as ActionItem)"
-          >
-            完成
-          </el-button>
-          <el-button
-            v-hasPermi="['meeting:action:edit']"
-            link
-            type="primary"
-            icon="Edit"
-            @click="handleUpdate(row as ActionItem)"
-          >
-            编辑
-          </el-button>
-          <el-button
-            v-hasPermi="['meeting:action:remove']"
-            link
-            type="danger"
-            icon="Delete"
-            @click="handleDelete(row as ActionItem)"
-          >
-            删除
-          </el-button>
+          <div class="op-cell">
+            <el-button
+              v-if="row.status !== '2'"
+              v-hasPermi="['meeting:action:edit']"
+              link
+              type="success"
+              icon="Check"
+              @click="markDone(row as ActionItem)"
+            >
+              完成
+            </el-button>
+            <el-button
+              v-hasPermi="['meeting:action:edit']"
+              link
+              type="primary"
+              icon="Edit"
+              @click="handleUpdate(row as ActionItem)"
+            >
+              编辑
+            </el-button>
+            <el-button
+              v-hasPermi="['meeting:action:remove']"
+              link
+              type="danger"
+              icon="Delete"
+              @click="handleDelete(row as ActionItem)"
+            >
+              删除
+            </el-button>
+          </div>
         </template>
       </el-table-column>
     </el-table>
@@ -819,6 +821,18 @@ onMounted(() => {
   &__summary {
     font-size: 13px;
     color: #64748b;
+  }
+}
+
+.op-cell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  white-space: nowrap;
+
+  :deep(.el-button + .el-button) {
+    margin-left: 0;
   }
 }
 

@@ -3,7 +3,7 @@
     <div class="voice-head">
       <div>
         <h1 class="m-page-title">我的声纹档案</h1>
-        <p class="m-page-sub">录 5 秒朗读样本，面聊时小美就能听声辨人、自动标出你的真实姓名</p>
+        <p class="m-page-sub">录一段最长 30 秒的朗读样本，开会时小美就能听声辨人、自动标出你的真实姓名</p>
       </div>
       <el-button
         circle
@@ -58,11 +58,11 @@
 
     <div class="m-card voice-record-card">
       <div class="m-card-title">
-        <span>5 秒朗读建档</span>
+        <span>30 秒朗读建档</span>
         <span class="m-tag is-warning">16kHz 单声道 WAV</span>
       </div>
       <div class="voice-prompt">
-        <div class="voice-prompt-label">请自然朗读下面这句话：</div>
+        <div class="voice-prompt-label">请用平时开会的自然语速朗读下面这段话（读完可提前点结束）：</div>
         <div class="voice-prompt-text">“{{ promptText }}”</div>
       </div>
       <el-button
@@ -70,22 +70,31 @@
         size="large"
         round
         class="m-primary-full voice-record-btn"
-        :loading="recording"
-        :disabled="enrolling || recording"
-        @click="startRecording"
+        :loading="enrolling"
+        :disabled="enrolling"
+        @click="handleRecordButtonClick"
       >
         {{
           recording
-            ? `录音中... 请继续朗读（${countdown} 秒）`
+            ? `已录 ${elapsedSec} 秒 · 点击结束并提交（剩余 ${countdown} 秒）`
             : enrolling
               ? '正在分析并写入声纹...'
               : status?.enrolled
-                ? '重新录入 5 秒声纹'
-                : '开始录 5 秒声纹'
+                ? '重新录入声纹（最长 30 秒）'
+                : '开始录声纹（最长 30 秒）'
         }}
       </el-button>
+      <el-button
+        v-if="recording"
+        plain
+        round
+        class="m-primary-full voice-cancel-btn"
+        @click="cancelRecording"
+      >
+        取消本次录音
+      </el-button>
       <div class="m-muted voice-record-tip">
-        请在安静环境、手机靠近嘴边朗读；多录几次可自动增量合并，让声纹识别越来越准。
+        建议在安静环境、靠近麦克风朗读 10～30 秒（满 30 秒自动提交，满 3 秒也可随时提前结束）；多录几次会自动合并，越用越准。
       </div>
       <div
         v-if="recordingError"
@@ -149,7 +158,8 @@ import {
 } from '@/api/meeting/wecom'
 import { encodeWav, floatToPcm16 } from '@/utils/wecomMobile'
 
-const RECORD_DURATION_SEC = 5
+const RECORD_DURATION_SEC = 30
+const MIN_RECORD_SEC = 3
 const TARGET_SAMPLE_RATE = 16000
 
 const loading = ref(false)
@@ -157,12 +167,13 @@ const status = ref<VoiceprintStatus | null>(null)
 const enrolling = ref(false)
 const deleting = ref(false)
 const recording = ref(false)
+const elapsedSec = ref(0)
 const countdown = ref(RECORD_DURATION_SEC)
 const recordingError = ref('')
 const fileInputRef = ref<HTMLInputElement | null>(null)
 
 const promptText =
-  '大家好，我是小美会议助手的使用者，今天我们来录一段五秒的声纹样本，请帮我记住我的声音。'
+  '大家好，我是小美会议助手的使用者，今天我们来录一段个人声纹样本。平时开项目复盘、需求评审或者跨部门沟通时，经常需要讨论排期、预算、风险和待办分工。请用平时最自然的说话节奏继续往下读，让系统充分熟悉我的音色、语调和停顿习惯，这样以后开会就能更准确地认出我的声音并自动标出姓名。'
 
 let recordTimer: number | null = null
 let micStream: MediaStream | null = null
@@ -240,6 +251,7 @@ async function uploadAudio(blob: Blob, fileName: string) {
 function finishRecording() {
   cleanupAudio()
   recording.value = false
+  elapsedSec.value = 0
   countdown.value = RECORD_DURATION_SEC
   const total = pcmChunks.reduce((sum, chunk) => sum + chunk.length, 0)
   if (total === 0) {
@@ -256,6 +268,28 @@ function finishRecording() {
   pcmChunks.length = 0
   const wavBlob = encodeWav(merged, TARGET_SAMPLE_RATE)
   void uploadAudio(wavBlob, `voiceprint_${Date.now()}.wav`)
+}
+
+function cancelRecording() {
+  recording.value = false
+  cleanupAudio()
+  pcmChunks.length = 0
+  elapsedSec.value = 0
+  countdown.value = RECORD_DURATION_SEC
+  recordingError.value = ''
+}
+
+function handleRecordButtonClick() {
+  if (enrolling.value) return
+  if (recording.value) {
+    if (elapsedSec.value < MIN_RECORD_SEC) {
+      ElMessage.warning(`请至少朗读满 ${MIN_RECORD_SEC} 秒后再结束提交`)
+      return
+    }
+    finishRecording()
+    return
+  }
+  void startRecording()
 }
 
 async function startRecording() {
@@ -298,11 +332,13 @@ async function startRecording() {
     muteGain.connect(audioCtx.destination)
 
     recording.value = true
+    elapsedSec.value = 0
     countdown.value = RECORD_DURATION_SEC
     const startedAt = Date.now()
     if (recordTimer !== null) window.clearInterval(recordTimer)
     recordTimer = window.setInterval(() => {
       const elapsed = (Date.now() - startedAt) / 1000
+      elapsedSec.value = Math.min(RECORD_DURATION_SEC, Math.floor(elapsed))
       const remain = Math.max(0, Math.ceil(RECORD_DURATION_SEC - elapsed))
       countdown.value = remain
       if (elapsed >= RECORD_DURATION_SEC) {
@@ -312,6 +348,8 @@ async function startRecording() {
   } catch {
     cleanupAudio()
     recording.value = false
+    elapsedSec.value = 0
+    countdown.value = RECORD_DURATION_SEC
     recordingError.value = '无法访问麦克风，请检查浏览器权限设置，或使用下方上传本地 WAV 文件'
   }
 }
@@ -332,7 +370,7 @@ async function handleFileChange(ev: Event) {
     file.type === 'audio/x-wav' ||
     file.type === 'audio/wave'
   if (!isWav) {
-    recordingError.value = '请上传标准 WAV 音频文件（建议 16kHz 单声道，时长约 5 秒）'
+    recordingError.value = '请上传标准 WAV 音频文件（建议 16kHz 单声道，时长 10～30 秒）'
     return
   }
   await uploadAudio(file, file.name)
@@ -450,6 +488,10 @@ onBeforeUnmount(() => {
   min-height: 48px;
   font-weight: 700;
   margin-left: 0;
+}
+
+.voice-cancel-btn {
+  margin-top: 8px;
 }
 
 .voice-record-tip {
