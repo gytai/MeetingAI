@@ -35,6 +35,7 @@ class MeetingModel(CamelModel):
     audio_file_path: str | None = Field(default=None, max_length=500, description='完整录音存储路径')
     start_time: ApiUtcDateTime | None = Field(default=None, description='实际开始时间（UTC）')
     end_time: ApiUtcDateTime | None = Field(default=None, description='实际结束时间（UTC）')
+    planned_start_time: ApiUtcDateTime | None = Field(default=None, description='计划开始时间（UTC，供会前提醒）')
     del_flag: Literal['0', '2'] | None = Field(default=None, description='删除标志（0存在 2删除）')
     create_by: str | None = Field(default=None, description='创建者')
     create_time: ApiUtcDateTime | None = Field(default=None, description='创建时间（UTC）')

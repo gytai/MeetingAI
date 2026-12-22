@@ -81,7 +81,15 @@ export interface DesktopApi {
   >
   getMeeting(meetingId: number): Promise<ApiResult<{ data?: MeetingDetail } & MeetingDetail>>
   createMeeting(input: CreateMeetingInput): Promise<ApiResult<CreateMeetingResult>>
-  seriesPending(seriesKey: string): Promise<ApiResult<{ data?: ActionItem[] }>>
+  seriesPending(seriesKey: string, excludeMeetingId?: number | null): Promise<ApiResult<{ data?: ActionItem[] }>>
+  updateMeeting(input: {
+    meetingId: number
+    title?: string
+    description?: string
+    seriesKey?: string
+    plannedStartTime?: string | null
+  }): Promise<ApiResult<unknown>>
+  pushChannels(): Promise<ApiResult<{ data?: { feishuEnabled?: boolean; wecomEnabled?: boolean } }>>
   listTranscripts(meetingId: number): Promise<ApiResult<{ data?: TranscriptItem[] }>>
   getMinutes(meetingId: number): Promise<ApiResult<{ data?: MinutesResult }>>
   updateMinutes(

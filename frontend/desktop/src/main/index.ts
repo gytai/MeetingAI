@@ -28,6 +28,23 @@ const CSP_DEVELOPMENT =
   "object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
 
 /**
+ * 权限请求处理器：只允许麦克风，其余一律拒绝。
+ *
+ * Mac 首版不请求系统声音权限，因此不放开屏幕录制/系统声音类权限。
+ */
+function applyPermissionHandlers(): void {
+  session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback, details) => {
+    if (permission === 'media') {
+      const mediaTypes = (details as { mediaTypes?: string[] }).mediaTypes ?? []
+      callback(mediaTypes.length === 0 || mediaTypes.every((type) => type === 'audio'))
+      return
+    }
+    callback(false)
+  })
+  session.defaultSession.setPermissionCheckHandler((_webContents, permission) => permission === 'media')
+}
+
+/**
  * 统一注入 CSP 响应头。
  *
  * 用主进程注入而不是 index.html meta，避免开发态 vite HMR 被严格策略拦截。
@@ -124,6 +141,7 @@ function createWindow(): void {
 
 app.whenReady().then(async () => {
   applyContentSecurityPolicy()
+  applyPermissionHandlers()
   registerIpc()
   applyAutoLaunch(getSettings().autoLaunch)
   createWindow()

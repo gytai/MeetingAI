@@ -88,6 +88,8 @@ export interface MeetingItem {
   createTime?: string | null
   startTime?: string | null
   endTime?: string | null
+  /** 计划开始时间（UTC），供会前提醒 */
+  plannedStartTime?: string | null
   transcriptCount?: number
   actionCount?: number
   latestMinutesVersion?: number | null
@@ -134,6 +136,10 @@ export interface MinutesItem {
   feishuDocUrl?: string | null
   feishuDocToken?: string | null
   feishuMsgId?: string | null
+  /** 企微推送状态（0未推送 1已推送 2失败），持久化在 mt_minutes */
+  wecomPushStatus?: string | null
+  wecomPushTime?: string | null
+  wecomPushMessage?: string | null
 }
 
 /** 纪要查询结果（与后端 get_minutes_list_services 对齐）。 */
@@ -201,6 +207,8 @@ export interface CreateMeetingInput {
   idempotencyKey?: string
   /** 渲染进程可显式指定 localMeetingId，失败回退与后续同步复用同一键 */
   localMeetingId?: string
+  /** 计划开始时间（ISO），供会前 10 分钟提醒 */
+  plannedStartTime?: string | null
 }
 
 /** 本地会议草稿（离线建会）。 */
@@ -293,6 +301,8 @@ export interface RecordingStatus {
   systemAudioEnabled: boolean
   /** 采集来源：mic / system / mixed */
   source: 'mic' | 'system' | 'mixed'
+  /** 系统声音采集助手错误（启动失败/异常退出） */
+  systemAudioError?: string
 }
 
 /** 上传队列快照（录音维度）。 */

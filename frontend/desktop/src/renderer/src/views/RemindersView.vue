@@ -4,6 +4,7 @@
  */
 import { computed, onMounted, ref } from 'vue'
 
+import { dayOf } from '@shared/reminders'
 import type { ActionItem } from '@shared/types'
 
 const actions = ref<ActionItem[]>([])
@@ -19,7 +20,8 @@ const scheduler = ref<{
 } | null>(null)
 const checking = ref(false)
 
-const today = new Date().toISOString().slice(0, 10)
+// 与主进程调度同一口径：按本地时区取日期
+const today = dayOf(Date.now())
 
 const overdue = computed(() =>
   actions.value.filter((item) => item.status !== '2' && item.status !== '3' && item.dueDate && item.dueDate < today),
@@ -33,12 +35,18 @@ async function load(): Promise<void> {
   loading.value = true
   error.value = ''
   try {
-    const result = await window.desktop.listActions({ pageNum: 1, pageSize: 100 })
-    if (!result.ok) {
-      error.value = result.message
-      return
+    // 分页拉全量（上限 10 页），避免只取第一页漏掉逾期项
+    const rows: ActionItem[] = []
+    for (let page = 1; page <= 10; page += 1) {
+      const result = await window.desktop.listActions({ pageNum: page, pageSize: 100 })
+      if (!result.ok) {
+        error.value = result.message
+        return
+      }
+      rows.push(...result.data.rows)
+      if (rows.length >= result.data.total || result.data.rows.length < 100) break
     }
-    actions.value = result.data.rows
+    actions.value = rows
     scheduler.value = await window.desktop.reminderStatus()
   } finally {
     loading.value = false
@@ -59,8 +67,11 @@ async function runCheck(): Promise<void> {
 async function toggle(action: ActionItem): Promise<void> {
   const nextStatus = action.status === '2' ? '0' : '2'
   const result = await window.desktop.updateAction({ actionId: action.actionId, status: nextStatus })
-  if (result.ok) await load()
-  else error.value = result.message
+  if (!result.ok) {
+    error.value = result.kind === 'forbidden' ? '权限不足：当前账号没有待办编辑权限' : result.message
+  }
+  // 成功或失败都重新拉取，保证勾选状态与服务端一致（失败即回滚）
+  await load()
 }
 
 onMounted(load)
@@ -97,7 +108,7 @@ onMounted(load)
         <div class="section-head">
           <div>
             <h3>已逾期</h3>
-            <p>共 {{ overdue.length }} 项 · 首次进入本页时发送系统通知</p>
+            <p>共 {{ overdue.length }} 项 · 由主进程调度器每 60 秒检查并发送系统通知（同一条同一天只提醒一次）</p>
           </div>
           <span v-if="overdue.length" class="tag tag-warn">需要关注</span>
         </div>

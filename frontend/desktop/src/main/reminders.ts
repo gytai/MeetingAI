@@ -8,6 +8,7 @@
 import { listActions, listMeetings } from './meetingApi'
 import { getReminderCache, saveReminderCache } from './localStore'
 import { notify } from './notify'
+import { currentSession } from './session'
 import {
   dayOf,
   dueTodayActions,
@@ -21,6 +22,11 @@ import type { ReminderCache } from '../shared/types'
 
 /** 轮询间隔：60 秒。 */
 const POLL_INTERVAL_MS = 60 * 1000
+
+/** 分页拉取上限，避免无限翻页。 */
+const MAX_PAGES = 10
+const ACTION_PAGE_SIZE = 100
+const MEETING_PAGE_SIZE = 50
 
 let timer: NodeJS.Timeout | null = null
 let lastCheckAt: string | null = null
@@ -37,10 +43,14 @@ function emptyCache(): ReminderCache {
  */
 export async function refreshReminderCache(): Promise<ReminderCache> {
   const previous = getReminderCache() ?? emptyCache()
-  const [actionsResult, meetingsResult] = await Promise.all([
-    listActions({ pageNum: 1, pageSize: 100 }),
-    listMeetings({ pageNum: 1, pageSize: 50 }),
-  ])
+  // 未登录时不拉取也不发通知，避免跨账号残留提醒
+  if (!currentSession()) {
+    lastError = ''
+    return previous
+  }
+
+  const actionsResult = await fetchAllActions()
+  const meetingsResult = await fetchAllMeetings()
 
   if (!actionsResult.ok && !meetingsResult.ok) {
     lastError = actionsResult.ok ? '' : actionsResult.message
@@ -48,7 +58,7 @@ export async function refreshReminderCache(): Promise<ReminderCache> {
   }
 
   const actions: ReminderAction[] = actionsResult.ok
-    ? actionsResult.data.rows.map((item) => ({
+    ? actionsResult.data.map((item) => ({
         actionId: item.actionId,
         taskTitle: item.taskTitle,
         dueDate: item.dueDate ?? null,
@@ -59,10 +69,11 @@ export async function refreshReminderCache(): Promise<ReminderCache> {
     : previous.actions
 
   const meetings: ReminderMeeting[] = meetingsResult.ok
-    ? meetingsResult.data.rows.map((item) => ({
+    ? meetingsResult.data.map((item) => ({
         meetingId: item.meetingId,
         title: item.title,
         status: item.status ?? null,
+        plannedStartTime: item.plannedStartTime ?? null,
         startTime: item.startTime ?? null,
       }))
     : previous.meetings
@@ -81,12 +92,46 @@ export async function refreshReminderCache(): Promise<ReminderCache> {
 }
 
 /**
+ * 分页拉取全部待办（带上限）。
+ *
+ * @returns 待办列表或错误
+ */
+async function fetchAllActions(): Promise<{ ok: true; data: import('../shared/types').ActionItem[] } | { ok: false; message: string }> {
+  const all: import('../shared/types').ActionItem[] = []
+  for (let page = 1; page <= MAX_PAGES; page += 1) {
+    const result = await listActions({ pageNum: page, pageSize: ACTION_PAGE_SIZE })
+    if (!result.ok) return { ok: false, message: result.message }
+    all.push(...result.data.rows)
+    if (all.length >= result.data.total || result.data.rows.length < ACTION_PAGE_SIZE) break
+  }
+  return { ok: true, data: all }
+}
+
+/**
+ * 分页拉取全部会议（带上限）。
+ *
+ * @returns 会议列表或错误
+ */
+async function fetchAllMeetings(): Promise<{ ok: true; data: import('../shared/types').MeetingItem[] } | { ok: false; message: string }> {
+  const all: import('../shared/types').MeetingItem[] = []
+  for (let page = 1; page <= MAX_PAGES; page += 1) {
+    const result = await listMeetings({ pageNum: page, pageSize: MEETING_PAGE_SIZE })
+    if (!result.ok) return { ok: false, message: result.message }
+    all.push(...result.data.rows)
+    if (all.length >= result.data.total || result.data.rows.length < MEETING_PAGE_SIZE) break
+  }
+  return { ok: true, data: all }
+}
+
+/**
  * 执行一次提醒检查。
  *
  * @param now 当前时间戳（毫秒）
  * @returns 本次触发的提醒数量
  */
 export async function runReminderCheck(now = Date.now()): Promise<{ overdue: number; soon: number }> {
+  // 未登录时不发系统通知
+  if (!currentSession()) return { overdue: 0, soon: 0 }
   const cache = await refreshReminderCache()
   const today = dayOf(now)
   const notified = new Set(cache.notifiedKeys)
@@ -129,6 +174,13 @@ export function startReminderScheduler(): void {
   timer = setInterval(() => {
     void runReminderCheck()
   }, POLL_INTERVAL_MS)
+}
+
+/** 清空提醒缓存（登出时调用，避免跨账号残留）。 */
+export function clearReminderCache(): void {
+  saveReminderCache(emptyCache())
+  lastCheckAt = null
+  lastError = ''
 }
 
 /** 停止调度器。 */

@@ -7,7 +7,7 @@
  */
 import { computed, onMounted, ref, watch } from 'vue'
 
-import { feishuStatus, wecomStatus, type ChannelStatus, type PushReceipt } from '@shared/push'
+import { feishuStatus, wecomStatus, type ChannelStatus, type PushChannels, type PushReceipt } from '@shared/push'
 import type { MinutesItem, MinutesResult } from '@shared/types'
 
 const props = defineProps<{ meetingId: number }>()
@@ -22,14 +22,19 @@ const saveMessage = ref('')
 const pushing = ref(false)
 const receipt = ref<PushReceipt | null>(null)
 const pushError = ref('')
+const channels = ref<PushChannels | null>(null)
+const canEditMinutes = ref(true)
 
 const latest = computed<MinutesItem | null>(() => result.value?.latest ?? null)
 const versions = computed(() => result.value?.versions ?? [])
 
 const feishu = computed<ChannelStatus>(() => feishuStatus(latest.value))
-const wecom = computed<ChannelStatus>(() => wecomStatus(receipt.value?.channelResults ?? null))
+const wecom = computed<ChannelStatus>(() =>
+  // 优先用纪要表持久化的企微状态，刷新或重启后不回退
+  wecomStatus(latest.value, receipt.value?.channelResults ?? null, channels.value),
+)
 
-const canEdit = computed(() => Boolean(latest.value?.minutesId))
+const canEdit = computed(() => Boolean(latest.value?.minutesId) && canEditMinutes.value)
 
 async function load(): Promise<void> {
   loading.value = true
@@ -42,6 +47,8 @@ async function load(): Promise<void> {
       return
     }
     result.value = res.data?.data ?? null
+    const channelResult = await window.desktop.pushChannels()
+    channels.value = channelResult.ok ? (channelResult.data?.data ?? null) : null
   } finally {
     loading.value = false
   }
@@ -70,7 +77,9 @@ async function save(createNewVersion: boolean): Promise<void> {
       createNewVersion,
     })
     if (!res.ok) {
-      error.value = res.kind === 'client' ? `保存失败：${res.message}` : res.message
+      // 权限不足给出专属提示，其余按可操作原因展示
+      error.value = res.kind === 'forbidden' ? '权限不足：当前账号没有 meeting:minutes:edit 权限' : `保存失败：${res.message}`
+      if (res.kind === 'forbidden') canEditMinutes.value = false
       return
     }
     editing.value = false
@@ -87,21 +96,23 @@ async function push(): Promise<void> {
   pushError.value = ''
   try {
     const res = await window.desktop.pushMinutes(latest.value.minutesId)
+    // 失败时也要刷新：后端已把失败态落库，界面需显示「推送失败，可重试」
+    await load()
     if (!res.ok) {
-      pushError.value = res.message
+      pushError.value = res.kind === 'forbidden' ? '权限不足：当前账号没有 meeting:feishu:push 权限' : res.message
       return
     }
     receipt.value = res.data?.data ?? null
-    await load()
   } finally {
     pushing.value = false
   }
 }
 
-function stateTag(state: ChannelStatus['state']): string {
-  if (state === 'pushed') return 'tag-ready'
-  if (state === 'failed') return 'tag-warn'
-  return 'tag-warn'
+function formatTime(value: string): string {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  const pad = (item: number) => String(item).padStart(2, '0')
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
 watch(() => props.meetingId, load)
@@ -134,7 +145,9 @@ onMounted(load)
         <template v-if="!editing">
           <p>{{ latest.summaryMd || '暂无纪要正文' }}</p>
           <div style="display: flex; gap: 9px; margin-top: 12px">
-            <el-button size="small" :disabled="!canEdit" @click="startEdit">编辑</el-button>
+            <el-button size="small" :disabled="!canEdit" :title="canEdit ? '' : '无编辑权限或纪要未生成'" @click="startEdit">
+              编辑
+            </el-button>
             <el-button size="small" :loading="pushing" @click="push">
               {{ feishu.state === 'failed' || wecom.state === 'failed' ? '重试推送' : '推送纪要' }}
             </el-button>
@@ -165,10 +178,10 @@ onMounted(load)
 
         <div class="connection-state-list">
           <div class="connection-state">
-            <span>{{ feishu.label }}</span>
+            <span>{{ feishu.label }}{{ channels && !channels.feishuEnabled ? '（通道未开启）' : '' }}</span>
             <em :style="{ color: feishu.state === 'failed' ? '#b91c1c' : '#334155' }">
               {{ feishu.message }}
-              <span v-if="feishu.pushedAt">· {{ feishu.pushedAt }}</span>
+              <span v-if="feishu.pushedAt">· {{ formatTime(feishu.pushedAt) }}</span>
             </em>
           </div>
           <div v-if="feishu.url" class="connection-state">
@@ -177,7 +190,10 @@ onMounted(load)
           </div>
           <div class="connection-state">
             <span>{{ wecom.label }}</span>
-            <em :style="{ color: wecom.state === 'failed' ? '#b91c1c' : '#334155' }">{{ wecom.message }}</em>
+            <em :style="{ color: wecom.state === 'failed' ? '#b91c1c' : '#334155' }">
+              {{ wecom.message }}
+              <span v-if="wecom.pushedAt">· {{ formatTime(wecom.pushedAt) }}</span>
+            </em>
           </div>
         </div>
 

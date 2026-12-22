@@ -67,9 +67,35 @@ export async function createMeeting(input: CreateMeetingInput) {
       title: input.title,
       description: input.description ?? '',
       seriesKey: input.seriesKey ?? '',
+      plannedStartTime: input.plannedStartTime ?? null,
     },
     headers: input.idempotencyKey ? { 'X-Idempotency-Key': input.idempotencyKey } : undefined,
   })
+}
+
+/**
+ * 编辑会议（复用后端 PUT /meeting）。
+ *
+ * @param input 会议字段（meetingId 必填）
+ * @returns 编辑结果
+ */
+export async function updateMeeting(input: {
+  meetingId: number
+  title?: string
+  description?: string
+  seriesKey?: string
+  plannedStartTime?: string | null
+}) {
+  return authedRequest<unknown>('/meeting', { method: 'PUT', json: input })
+}
+
+/**
+ * 读取推送通道启用状态（区分「通道未开启」与「尚未推送」）。
+ *
+ * @returns 通道状态
+ */
+export async function pushChannels() {
+  return authedRequest<{ data?: { feishuEnabled?: boolean; wecomEnabled?: boolean } }>('/meeting/config/push/channels')
 }
 
 /**
@@ -88,8 +114,11 @@ export async function findMeetingByIdempotencyKey(key: string) {
  * @param seriesKey 会议系列键
  * @returns 未完成待办列表
  */
-export async function seriesPending(seriesKey: string) {
-  const result = await authedRequest<unknown>('/meeting/series/pending', { query: { seriesKey } })
+export async function seriesPending(seriesKey: string, excludeMeetingId?: number | null) {
+  const result = await authedRequest<unknown>('/meeting/series/pending', {
+    // 排除当前会议，避免把本场待办当成「上期」
+    query: { seriesKey, excludeMeetingId: excludeMeetingId ?? undefined },
+  })
   if (!result.ok) return result
   // 后端该接口返回 snake_case 字典，这里统一归一化为 camelCase
   const payload = (result.data as { data?: unknown })?.data ?? result.data

@@ -8,10 +8,14 @@
     "node": "^22.22.2 || ^24.15.0"
   },
   "scripts": {
+    "predev": "node scripts/check-package.mjs",
     "dev": "electron-vite dev",
+    "prebuild": "node scripts/check-package.mjs",
     "build": "electron-vite build",
     "start": "electron-vite preview",
+    "pretypecheck": "node scripts/check-package.mjs",
     "typecheck": "vue-tsc --noEmit -p tsconfig.web.json && tsc --noEmit -p tsconfig.node.json",
+    "pretest": "node scripts/check-package.mjs",
     "test": "vitest run",
     "icons": "node scripts/generate-icons.mjs",
     "build:dir": "electron-vite build && electron-builder --dir",

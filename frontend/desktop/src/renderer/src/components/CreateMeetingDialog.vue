@@ -15,6 +15,7 @@ const router = useRouter()
 const title = ref('')
 const description = ref('')
 const seriesKey = ref('')
+const plannedStartTime = ref('')
 const pending = ref<ActionItem[]>([])
 const pendingError = ref('')
 const loadingPending = ref(false)
@@ -52,6 +53,8 @@ async function submit(): Promise<void> {
       title: title.value.trim(),
       description: description.value.trim(),
       seriesKey: seriesKey.value.trim(),
+      // 计划开始时间用于会前 10 分钟提醒；留空表示不提醒
+      plannedStartTime: plannedStartTime.value ? new Date(plannedStartTime.value).toISOString() : null,
     })
     if (!result.ok) {
       error.value = result.message
@@ -86,6 +89,17 @@ async function submit(): Promise<void> {
       <div class="field">
         <label for="meeting-series">会议系列 <span class="optional">用于带出上期未完成待办</span></label>
         <el-input id="meeting-series" v-model="seriesKey" placeholder="例如 数据工程部周会" />
+      </div>
+
+      <div class="field">
+        <label for="meeting-planned">计划开始时间 <span class="optional">用于会前 10 分钟提醒</span></label>
+        <input
+          id="meeting-planned"
+          v-model="plannedStartTime"
+          class="el-input__inner"
+          type="datetime-local"
+          style="width: 100%; height: 32px"
+        />
       </div>
 
       <div class="field">

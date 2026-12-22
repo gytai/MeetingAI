@@ -18,6 +18,8 @@ export interface SystemAudioCapture {
   readonly label: string
   start(onFrame: (pcm: Int16Array) => void): Promise<void>
   stop(): Promise<void>
+  /** 采集器异常（启动失败、进程异常退出）时回调，用于界面提示 */
+  onError?: (message: string) => void
 }
 
 /** 采集助手配置。 */
@@ -64,11 +66,24 @@ export class HelperSystemAudioCapture implements SystemAudioCapture {
     this.available = Boolean(config.command)
   }
 
+  onError?: (message: string) => void
+
   async start(onFrame: (pcm: Int16Array) => void): Promise<void> {
     if (!this.available) throw new Error('未配置系统声音采集助手')
     if (this.child) return
     const child = spawn(this.config.command, this.config.args, { stdio: ['ignore', 'pipe', 'pipe'] })
     this.child = child
+    // 启动失败（路径不存在等）不得抛未捕获异常，回报错误并释放采集器
+    child.on('error', (error: Error) => {
+      this.child = null
+      this.onError?.(`系统声音采集助手启动失败：${error.message}`)
+    })
+    // 消费 stderr，避免助手大量输出阻塞进程
+    child.stderr.on('data', () => undefined)
+    child.on('exit', (code) => {
+      this.child = null
+      if (code !== 0) this.onError?.(`系统声音采集助手异常退出（code=${code}）`)
+    })
     let pending = Buffer.alloc(0)
     child.stdout.on('data', (chunk: Buffer) => {
       pending = Buffer.concat([pending, chunk])
@@ -82,9 +97,6 @@ export class HelperSystemAudioCapture implements SystemAudioCapture {
         }
         onFrame(samples)
       }
-    })
-    child.on('exit', () => {
-      this.child = null
     })
   }
 

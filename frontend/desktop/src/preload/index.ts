@@ -27,7 +27,10 @@ const api: DesktopApi = {
   listMeetings: (params = {}) => ipcRenderer.invoke('meeting:list', params),
   getMeeting: (meetingId) => ipcRenderer.invoke('meeting:detail', meetingId),
   createMeeting: (input) => ipcRenderer.invoke('meeting:create', input),
-  seriesPending: (seriesKey) => ipcRenderer.invoke('meeting:seriesPending', seriesKey),
+  seriesPending: (seriesKey, excludeMeetingId) =>
+    ipcRenderer.invoke('meeting:seriesPending', seriesKey, excludeMeetingId),
+  updateMeeting: (input) => ipcRenderer.invoke('meeting:update', input),
+  pushChannels: () => ipcRenderer.invoke('push:channels'),
   listTranscripts: (meetingId) => ipcRenderer.invoke('meeting:transcripts', meetingId),
   getMinutes: (meetingId) => ipcRenderer.invoke('meeting:minutes', meetingId),
   updateMinutes: (minutesId, input) => ipcRenderer.invoke('minutes:update', minutesId, input),

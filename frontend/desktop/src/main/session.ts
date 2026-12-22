@@ -10,6 +10,7 @@ import { BrowserWindow } from 'electron'
 import { clearToken, isSecureStorageAvailable, loadToken, saveToken } from './credentials'
 import { getSettings, updateSettings } from './config'
 import { request, requestRaw } from './http'
+import { clearReminderCache, stopReminderScheduler } from './reminders'
 import { normalizeServer, type NormalizedServer } from '../shared/serverUrl'
 import type { ApiResult, ErrorKind, SessionInfo } from '../shared/types'
 
@@ -177,6 +178,9 @@ export async function restoreSession(): Promise<ApiResult<SessionInfo> | null> {
 export async function logout(): Promise<boolean> {
   const active = session
   session = null
+  // 登出后不再用旧缓存发提醒，避免跨账号残留
+  stopReminderScheduler()
+  clearReminderCache()
   if (!active) return true
   try {
     await requestRaw(active.server, { method: 'POST', path: '/logout', token: active.token })

@@ -200,6 +200,7 @@ class MeetingService:
             'update_by': meeting_model.update_by or '',
             'remark': meeting_model.remark,
             'series_key': (meeting_model.series_key or '').strip(),
+            'planned_start_time': meeting_model.planned_start_time,
         }
         try:
             db_meeting = await MeetingDao.add_meeting_dao(query_db, payload)
@@ -299,6 +300,8 @@ class MeetingService:
             'feishu_chat_id',
             'feishu_chat_name',
             'remark',
+            'series_key',
+            'planned_start_time',
             'update_by',
         }
         update_data = {

@@ -15,6 +15,7 @@ import { isNoticeKind, notify, type NoticeKind } from './notify'
 import { refreshReminderCache, reminderSchedulerStatus, runReminderCheck } from './reminders'
 import {
   cancelRecording,
+  lastSystemAudioError,
   pauseRecording,
   pushMicFrame,
   recordingStatus,
@@ -70,16 +71,39 @@ export function applyAutoLaunch(enabled: boolean): void {
   app.setLoginItemSettings({ openAtLogin: enabled })
 }
 
+/** 只允许本地渲染页发起 IPC。 */
+function isTrustedSender(event: Electron.IpcMainInvokeEvent): boolean {
+  const url = event.senderFrame?.url || event.sender.getURL() || ''
+  if (!url) return false
+  const devServer = process.env.ELECTRON_RENDERER_URL
+  if (devServer) return url.startsWith(devServer)
+  return url.startsWith('file://')
+}
+
+/**
+ * 注册受来源校验保护的 IPC 处理器。
+ *
+ * @param channel 通道名
+ * @param handler 处理函数
+ */
+function handle(channel: string, handler: (...args: any[]) => unknown): void {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  ipcMain.handle(channel, async (event, ...args: any[]) => {
+    if (!isTrustedSender(event)) throw new Error(`拒绝来自非本地页面的 IPC 调用：${channel}`)
+    return handler(...args)
+  })
+}
+
 /** 注册全部 IPC 处理器。 */
 export function registerIpc(): void {
-  ipcMain.handle('app:info', () => ({
+  handle('app:info', () => ({
     version: app.getVersion(),
     platform: process.platform,
     electron: process.versions.electron,
   }))
 
-  ipcMain.handle('settings:get', () => getSettings())
-  ipcMain.handle('settings:update', (_event, patch: Partial<AppSettings>) => {
+  handle('settings:get', () => getSettings())
+  handle('settings:update', (_event, patch: Partial<AppSettings>) => {
     // 只接受白名单字段，避免渲染进程写入 localRetentionDays 等不该由界面修改的配置
     const safe: Partial<AppSettings> = {}
     for (const key of SETTINGS_WHITELIST) {
@@ -98,9 +122,9 @@ export function registerIpc(): void {
     return next
   })
 
-  ipcMain.handle('connection:test', (_event, address: string, prefix = '') => testConnection(address, prefix))
+  handle('connection:test', (_event, address: string, prefix = '') => testConnection(address, prefix))
 
-  ipcMain.handle('auth:captcha', async (_event, address?: string, prefix?: string) => {
+  handle('auth:captcha', async (_event, address?: string, prefix?: string) => {
     // 未登录也要能取验证码：优先用渲染进程传入的地址，回退到已保存配置
     try {
       const server = resolveCaptchaServer({ address, prefix }, currentServer() ?? getSettings().server)
@@ -109,25 +133,29 @@ export function registerIpc(): void {
       return null
     }
   })
-  ipcMain.handle('auth:login', (_event, input) => login(input))
-  ipcMain.handle('auth:restore', () => restoreSession())
-  ipcMain.handle('auth:logout', () => logout())
-  ipcMain.handle('auth:session', () => currentSession())
-  ipcMain.handle('auth:pauseReason', () => authPauseReason())
+  handle('auth:login', (_event, input) => login(input))
+  handle('auth:restore', () => restoreSession())
+  handle('auth:logout', () => logout())
+  handle('auth:session', () => currentSession())
+  handle('auth:pauseReason', () => authPauseReason())
 
-  ipcMain.handle('meeting:list', (_event, params) => meetingApi.listMeetings(params))
-  ipcMain.handle('meeting:detail', (_event, meetingId: number) => meetingApi.getMeeting(meetingId))
-  ipcMain.handle('meeting:seriesPending', (_event, seriesKey: string) => meetingApi.seriesPending(seriesKey))
-  ipcMain.handle('meeting:transcripts', (_event, meetingId: number) => meetingApi.listTranscripts(meetingId))
-  ipcMain.handle('meeting:minutes', (_event, meetingId: number) => meetingApi.getMinutes(meetingId))
-  ipcMain.handle('meeting:recordings', (_event, meetingId: number) => meetingApi.listRecordings(meetingId))
-  ipcMain.handle('minutes:update', (_event, minutesId: number, input) => meetingApi.updateMinutes(minutesId, input))
-  ipcMain.handle('minutes:push', (_event, minutesId: number, input) => meetingApi.pushMinutes(minutesId, input))
-  ipcMain.handle('transcript:rename', (_event, meetingId: number, input) =>
+  handle('meeting:list', (_event, params) => meetingApi.listMeetings(params))
+  handle('meeting:detail', (_event, meetingId: number) => meetingApi.getMeeting(meetingId))
+  handle('meeting:seriesPending', (_event, seriesKey: string, excludeMeetingId?: number | null) =>
+    meetingApi.seriesPending(seriesKey, excludeMeetingId ?? null),
+  )
+  handle('meeting:update', (_event, input) => meetingApi.updateMeeting(input))
+  handle('push:channels', () => meetingApi.pushChannels())
+  handle('meeting:transcripts', (_event, meetingId: number) => meetingApi.listTranscripts(meetingId))
+  handle('meeting:minutes', (_event, meetingId: number) => meetingApi.getMinutes(meetingId))
+  handle('meeting:recordings', (_event, meetingId: number) => meetingApi.listRecordings(meetingId))
+  handle('minutes:update', (_event, minutesId: number, input) => meetingApi.updateMinutes(minutesId, input))
+  handle('minutes:push', (_event, minutesId: number, input) => meetingApi.pushMinutes(minutesId, input))
+  handle('transcript:rename', (_event, meetingId: number, input) =>
     meetingApi.renameSpeaker(meetingId, input),
   )
 
-  ipcMain.handle('meeting:create', async (_event, input: CreateMeetingInput) => {
+  handle('meeting:create', async (_event, input: CreateMeetingInput) => {
     // 先确定唯一 localMeetingId：在线请求与失败回退草稿都复用同一个幂等键（协议 6.2 第 3 条）
     const localMeetingId = (input.localMeetingId || '').trim() || newLocalMeetingId()
     const keyed = withIdempotencyKey(input, localMeetingId)
@@ -150,25 +178,25 @@ export function registerIpc(): void {
     return result
   })
 
-  ipcMain.handle('action:list', (_event, params) => meetingApi.listActions(params))
-  ipcMain.handle('action:update', (_event, action) => meetingApi.updateAction(action))
+  handle('action:list', (_event, params) => meetingApi.listActions(params))
+  handle('action:update', (_event, action) => meetingApi.updateAction(action))
 
-  ipcMain.handle('local:list', () => listLocalMeetings())
-  ipcMain.handle('queue:snapshot', () => {
+  handle('local:list', () => listLocalMeetings())
+  handle('queue:snapshot', () => {
     const reason = authPauseReason()
     // 401 暂停时只标记状态，不删除本地会议、录音、uploadId 或分片元数据
     return reason ? pauseLocalQueue(reason) : queueSnapshot()
   })
-  ipcMain.handle('queue:sync', () => syncQueue())
-  ipcMain.handle('sync:start', () => startSyncScheduler())
+  handle('queue:sync', () => syncQueue())
+  handle('sync:start', () => startSyncScheduler())
 
-  ipcMain.handle('file:check', (_event, fileName: string, fileSize: number, mime: string) =>
+  handle('file:check', (_event, fileName: string, fileSize: number, mime: string) =>
     checkAudioFile(fileName, fileSize, mime),
   )
 
-  ipcMain.handle('recording:capabilities', () => captureCapabilities(process.platform))
-  ipcMain.handle('recording:status', () => recordingStatus())
-  ipcMain.handle('recording:start', async (_event, input) => {
+  handle('recording:capabilities', () => captureCapabilities(process.platform))
+  handle('recording:status', () => ({ ...recordingStatus(), systemAudioError: lastSystemAudioError() }))
+  handle('recording:start', async (_event, input) => {
     const result = await startRecording(input)
     if (!result.ok) return result
     // 服务端会议补一条本地映射记录，便于上传任务取到会议标题与真实 meetingId
@@ -190,49 +218,50 @@ export function registerIpc(): void {
     }
     return result
   })
-  ipcMain.handle('recording:pause', () => {
+  handle('recording:pause', () => {
     pauseRecording()
     return recordingStatus()
   })
-  ipcMain.handle('recording:resume', () => {
+  handle('recording:resume', () => {
     resumeRecording()
     return recordingStatus()
   })
-  ipcMain.handle('recording:stop', () => stopRecording())
-  ipcMain.handle('recording:cancel', () => cancelRecording())
+  handle('recording:stop', () => stopRecording())
+  handle('recording:cancel', () => cancelRecording())
   // 麦克风 PCM 帧高频推送，用 send/on 而不是 invoke
-  ipcMain.on('recording:frame', (_event, frame: ArrayBuffer) => {
+  ipcMain.on('recording:frame', (event, frame: ArrayBuffer) => {
+    if (!isTrustedSender(event as Electron.IpcMainInvokeEvent)) return
     pushMicFrame(new Int16Array(frame))
   })
 
-  ipcMain.handle('upload:list', () => listRecordings())
-  ipcMain.handle('upload:snapshot', () => uploadQueueSnapshot())
-  ipcMain.handle('upload:sync', () => runUploadQueue())
-  ipcMain.handle('upload:retry', (_event, localRecordingId: string) => retryRecording(localRecordingId))
+  handle('upload:list', () => listRecordings())
+  handle('upload:snapshot', () => uploadQueueSnapshot())
+  handle('upload:sync', () => runUploadQueue())
+  handle('upload:retry', (_event, localRecordingId: string) => retryRecording(localRecordingId))
 
-  ipcMain.handle('reminders:status', () => reminderSchedulerStatus())
-  ipcMain.handle('reminders:refresh', () => refreshReminderCache())
-  ipcMain.handle('reminders:run', () => runReminderCheck())
+  handle('reminders:status', () => reminderSchedulerStatus())
+  handle('reminders:refresh', () => refreshReminderCache())
+  handle('reminders:run', () => runReminderCheck())
 
-  ipcMain.handle('cache:status', () => cacheStatus())
-  ipcMain.handle('cache:clean', () => runCleanup())
+  handle('cache:status', () => cacheStatus())
+  handle('cache:clean', () => runCleanup())
 
-  ipcMain.handle('notify:send', (_event, kind: string, body: string) => {
+  handle('notify:send', (_event, kind: string, body: string) => {
     if (!isNoticeKind(kind)) return false
     return notify(kind as NoticeKind, body)
   })
 
-  ipcMain.handle('net:online', () => notifyNetworkOnline())
+  handle('net:online', () => notifyNetworkOnline())
 
-  ipcMain.handle('window:closeToTray', () => {
+  handle('window:closeToTray', () => {
     mainWindow?.hide()
     return true
   })
-  ipcMain.handle('window:quit', () => {
+  handle('window:quit', () => {
     app.quit()
     return true
   })
-  ipcMain.handle('server:normalize', (_event, address: string, prefix = '') => {
+  handle('server:normalize', (_event, address: string, prefix = '') => {
     try {
       return { ok: true, data: normalizeServer(address, prefix) }
     } catch (error) {

@@ -230,12 +230,12 @@ mysql -u root -p ruoyi-fastapi < backend/sql/meeting_ai_init.sql
 
 #### v0.2 桌面客户端上传协议升级（必读）
 
-升级到 v0.2 后端时**必须实际应用 0002–0005 全部 Alembic 迁移**：`config/lifecycle.py` 的 `create_all` 既不会给已存在的表补唯一约束，也不会回填数据，仅靠启动服务不会生效。
+升级到 v0.2 后端时**必须实际应用 0002–0006 全部 Alembic 迁移**：`config/lifecycle.py` 的 `create_all` 既不会给已存在的表补唯一约束，也不会回填数据，仅靠启动服务不会生效。
 
 ```bash
 cd backend
-alembic upgrade head   # 必须应用到 0005_v02_meeting_owner_backfill
-alembic current        # 必须显示 0005_v02_meeting_owner_backfill，否则视为未升级完成
+alembic upgrade head   # 必须应用到 0006_v02_planned_start_and_wecom_push
+alembic current        # 必须显示 0006_v02_planned_start_and_wecom_push，否则视为未升级完成
 ```
 
 | 迁移 | 作用 | 未应用的后果 |
@@ -244,6 +244,7 @@ alembic current        # 必须显示 0005_v02_meeting_owner_backfill，否则�
 | `0003_v02_meeting_idem` | 建会幂等键映射表 | 离线建会重试会产生重复会议 |
 | `0004_v02_upload_idem_unique` | `mt_upload_session` 幂等键唯一约束 | 并发同键 init 仍会产生重复 `uploadId` |
 | `0005_v02_meeting_owner_backfill` | 存量会议 `create_by` 回填 | 空 `create_by` 的存量会议对所有人（含原创建者）返回 `MEETING_ACCESS_DENIED` |
+| `0006_v02_planned_start_and_wecom_push` | 会议计划开始时间 + 纪要企微推送状态 | 会前 10 分钟提醒永不触发；企微推送状态刷新后回退为「尚未推送」 |
 
 `0005` 的回填规则：`create_by` 为空且 `update_by` 非空时用 `update_by` 回填；两者都为空时**不做猜测**，该会议保持不可写入，需运维手工指定归属：
 

@@ -57,6 +57,20 @@ export function feishuStatus(minutes: MinutesPushFields | null | undefined): Cha
   return base
 }
 
+/** 推送通道启用状态（GET /meeting/config/push/channels）。 */
+export interface PushChannels {
+  feishuEnabled?: boolean
+  wecomEnabled?: boolean
+  wecomWebhookConfigured?: boolean
+}
+
+/** 纪要上持久化的企微推送字段。 */
+export interface MinutesWecomFields {
+  wecomPushStatus?: string | null
+  wecomPushTime?: string | null
+  wecomPushMessage?: string | null
+}
+
 /** 推送回执中的单通道结果。 */
 export interface ChannelReceipt {
   ok?: boolean
@@ -66,32 +80,49 @@ export interface ChannelReceipt {
 }
 
 /**
- * 由推送回执得到企微通道状态。
+ * 得到企微通道状态。
  *
- * 后端只在推送时返回 channelResults，纪要表不持久化企微状态，因此未推送过即为 pending。
+ * 优先用纪要表持久化的状态（刷新/重启后不回退），其次用本次推送回执；
+ * 通道未开启时明确显示「通道未开启」，不静默降级为「尚未推送」。
  *
- * @param receipt 推送回执中的 channelResults
+ * @param persisted 纪要上持久化的企微字段
+ * @param receipt 本次推送回执中的 channelResults
+ * @param channels 通道启用状态
  * @returns 企微通道状态
  */
-export function wecomStatus(receipt: Record<string, ChannelReceipt> | null | undefined): ChannelStatus {
+export function wecomStatus(
+  persisted: MinutesWecomFields | null | undefined,
+  receipt?: Record<string, ChannelReceipt> | null,
+  channels?: PushChannels | null,
+): ChannelStatus {
   const base: ChannelStatus = {
     channel: 'wecom',
     label: '企业微信推送',
     state: 'pending',
     message: '尚未推送',
     unsupported: WECOM_UNSUPPORTED,
-    pushedAt: null,
+    pushedAt: persisted?.wecomPushTime ?? null,
     url: null,
   }
+
+  if (channels && channels.wecomEnabled === false) {
+    return { ...base, state: 'disabled', message: '通道未开启' }
+  }
+
+  const status = String(persisted?.wecomPushStatus ?? '')
+  if (status === '1') {
+    return { ...base, state: 'pushed', message: persisted?.wecomPushMessage || '已推送' }
+  }
+  if (status === '2') {
+    return { ...base, state: 'failed', message: persisted?.wecomPushMessage || '推送失败，可重试' }
+  }
+
   const result = receipt?.wecom
-  if (!result) return base
-  if (result.ok === false) {
-    return { ...base, state: 'failed', message: result.message || '推送失败，可重试' }
+  if (result) {
+    if (result.ok === false) return { ...base, state: 'failed', message: result.message || '推送失败，可重试' }
+    return { ...base, state: 'pushed', message: result.mode === 'mock' ? '已推送（演示模式回执）' : '已推送' }
   }
-  if (result.mode === 'mock') {
-    return { ...base, state: 'pushed', message: '已推送（演示模式回执）' }
-  }
-  return { ...base, state: 'pushed', message: '已推送' }
+  return base
 }
 
 /** 推送回执（POST /meeting/minutes/{minutesId}/push-feishu）。 */

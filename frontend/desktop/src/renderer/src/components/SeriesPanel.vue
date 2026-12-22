@@ -6,7 +6,7 @@ import { onMounted, ref, watch } from 'vue'
 
 import type { ActionItem } from '@shared/types'
 
-const props = defineProps<{ seriesKey: string }>()
+const props = defineProps<{ seriesKey: string; meetingId?: number | null }>()
 
 const pending = ref<ActionItem[]>([])
 const loading = ref(false)
@@ -21,7 +21,8 @@ async function load(): Promise<void> {
   loading.value = true
   error.value = ''
   try {
-    const res = await window.desktop.seriesPending(key)
+    // 排除当前会议，避免把本场待办当成「上期」
+    const res = await window.desktop.seriesPending(key, props.meetingId ?? null)
     if (!res.ok) {
       error.value = res.message
       pending.value = []

@@ -6,6 +6,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import ActionsPanel from '../components/ActionsPanel.vue'
+import EditMeetingDialog from '../components/EditMeetingDialog.vue'
 import MinutesPanel from '../components/MinutesPanel.vue'
 import RecordingCard from '../components/RecordingCard.vue'
 import SeriesPanel from '../components/SeriesPanel.vue'
@@ -21,6 +22,7 @@ const detail = ref<MeetingDetail | null>(null)
 const recordings = ref<RecordingItem[]>([])
 const loading = ref(false)
 const error = ref('')
+const showEdit = ref(false)
 
 async function load(): Promise<void> {
   if (!Number.isFinite(meetingId.value)) return
@@ -58,9 +60,23 @@ onMounted(load)
           <span v-if="detail?.seriesKey">系列：{{ detail.seriesKey }} · </span>
           <span v-if="detail?.hostUserName">主持：{{ detail.hostUserName }} · </span>
           <span>逐字稿 {{ detail?.transcriptCount ?? 0 }} 条 · 录音 {{ recordings.length }} 段</span>
+          <span v-if="detail?.plannedStartTime"> · 计划开始 {{ detail.plannedStartTime }}</span>
         </p>
       </div>
+      <div class="heading-actions">
+        <el-button size="small" @click="showEdit = true">编辑会议</el-button>
+      </div>
     </div>
+
+    <EditMeetingDialog
+      v-if="showEdit && detail"
+      :meeting-id="meetingId"
+      :title="detail.title || ''"
+      :series-key="detail.seriesKey || ''"
+      :planned-start-time="detail.plannedStartTime ?? null"
+      @close="showEdit = false"
+      @saved="load"
+    />
 
     <RecordingCard
       :meeting-id="meetingId"
@@ -68,7 +84,7 @@ onMounted(load)
       :meeting-title="detail?.title || ''"
       @recorded="load"
     />
-    <SeriesPanel :series-key="detail?.seriesKey || ''" />
+    <SeriesPanel :series-key="detail?.seriesKey || ''" :meeting-id="meetingId" />
 
     <p v-if="error" class="form-error">{{ error }}</p>
     <div v-if="loading" class="empty-card"><p>正在加载…</p></div>

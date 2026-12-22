@@ -598,7 +598,7 @@ class MinutesService:
         return synced_pairs
 
     @classmethod
-    async def push_minutes_to_feishu_services(
+    async def push_minutes_to_feishu_services(  # noqa: PLR0912, PLR0915 - 推送/回执/多通道分支固定，拆分反而难读
         cls,
         query_db: AsyncSession,
         minutes_id: int,
@@ -721,6 +721,22 @@ class MinutesService:
             except Exception as exc:
                 logger.warning(f'纪要推送通道 {channel.name} 失败：{exc}')
                 channel_results[channel.name] = {'ok': False, 'message': str(exc)}
+
+        # 持久化企微推送状态，刷新或重启后不再回退为「尚未推送」
+        wecom_result = channel_results.get('wecom')
+        if wecom_result is not None:
+            wecom_ok = bool(wecom_result.get('ok', True))
+            await MeetingDao.update_minutes_dao(
+                query_db,
+                minutes_id,
+                {
+                    'wecom_push_status': '1' if wecom_ok else '2',
+                    'wecom_push_time': push_time,
+                    'wecom_push_message': str(wecom_result.get('message') or wecom_result.get('mode') or '')[:255],
+                    'update_by': operator_name,
+                },
+            )
+            await query_db.commit()
 
         return {
             'mode': mode,

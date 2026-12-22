@@ -109,6 +109,9 @@ class MtMeeting(Base):
     end_time: Mapped[datetime | None] = mapped_column(
         DbUtcDateTime(), nullable=True, comment='实际结束时间（UTC）'
     )
+    planned_start_time: Mapped[datetime | None] = mapped_column(
+        DbUtcDateTime(), nullable=True, comment='计划开始时间（UTC，供会前提醒）'
+    )
     del_flag: Mapped[str] = mapped_column(
         CHAR(1), nullable=False, server_default='0', default='0', comment='删除标志（0存在 2删除）'
     )
@@ -389,6 +392,19 @@ class MtMinutes(Base):
     )
     push_time: Mapped[datetime | None] = mapped_column(
         DbUtcDateTime(), nullable=True, comment='最近一次推送飞书时间（UTC）'
+    )
+    wecom_push_status: Mapped[str] = mapped_column(
+        CHAR(1),
+        nullable=False,
+        server_default='0',
+        default='0',
+        comment='企微推送状态（0未推送 1已推送 2推送失败）',
+    )
+    wecom_push_time: Mapped[datetime | None] = mapped_column(
+        DbUtcDateTime(), nullable=True, comment='最近一次推送企微时间（UTC）'
+    )
+    wecom_push_message: Mapped[str | None] = mapped_column(
+        String(255), nullable=True, server_default="''", default='', comment='最近一次企微推送回执说明'
     )
     create_by: Mapped[str | None] = mapped_column(
         String(64), nullable=True, server_default="''", default='', comment='创建/生成者'

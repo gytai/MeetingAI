@@ -31,6 +31,30 @@ config_controller = APIRouterPro(
 
 
 @config_controller.get(
+    '/push/channels',
+    summary='获取推送通道启用状态',
+    description='读取统一 PushChannel 的 sys_config 开关，供界面区分「通道未开启」与「尚未推送」',
+    response_model=DataResponseModel[dict[str, Any]],
+    dependencies=[UserInterfaceAuthDependency('meeting:meeting:query')],
+)
+async def get_push_channels(
+    request: Request,
+    query_db: Annotated[AsyncSession, DBSessionDependency()],
+) -> Response:
+    from module_push.channel import load_push_settings  # noqa: PLC0415
+
+    settings = await load_push_settings(query_db)
+    enabled = lambda value: value in ('1', 'true', 'True')  # noqa: E731
+    return ResponseUtil.success(
+        data={
+            'feishuEnabled': enabled(settings['feishu_enabled']),
+            'wecomEnabled': enabled(settings['wecom_enabled']),
+            'wecomWebhookConfigured': bool(settings['wecom_webhook_url']),
+        }
+    )
+
+
+@config_controller.get(
     '/ai',
     summary='获取会议AI引擎与飞书联动配置',
     description='读取 sys_config 中 meeting.% 参数，对 APIKey 与 AppSecret 做脱敏展示',

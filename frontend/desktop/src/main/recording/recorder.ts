@@ -36,6 +36,7 @@ interface ActiveRecording {
 }
 
 let active: ActiveRecording | null = null
+let systemAudioError = ''
 
 /** 系统声音待混合缓冲上限（约 5 秒），超出丢弃最旧帧。 */
 const MAX_SYSTEM_QUEUE_FRAMES = 50
@@ -50,6 +51,10 @@ function recordingsDir(): string {
  * @param input 录音入参
  * @returns 结果与本地录音ID
  */
+export function lastSystemAudioError(): string {
+  return systemAudioError
+}
+
 export async function startRecording(input: {
   localMeetingId: string
   serverMeetingId: number | null
@@ -75,6 +80,10 @@ export async function startRecording(input: {
       writer.abort()
       return { ok: false, message: '当前平台不支持系统声音采集' }
     }
+    // 助手启动失败或异常退出时记录到录音状态，界面可提示
+    system.onError = (message) => {
+      systemAudioError = message
+    }
   }
 
   active = {
@@ -95,8 +104,15 @@ export async function startRecording(input: {
     systemQueue: [],
   }
 
+  systemAudioError = ''
   if (system) {
-    await system.start((pcm) => pushSystemFrame(pcm))
+    try {
+      await system.start((pcm) => pushSystemFrame(pcm))
+    } catch (error) {
+      writer.abort()
+      active = null
+      return { ok: false, message: error instanceof Error ? error.message : '系统声音采集助手启动失败' }
+    }
   }
   notify('recording-started', `${fileName} 已开始，音频先保存在本机`)
   return { ok: true, localRecordingId }

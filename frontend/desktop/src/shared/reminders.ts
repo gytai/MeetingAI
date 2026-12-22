@@ -20,6 +20,8 @@ export interface ReminderMeeting {
   meetingId: number
   title: string
   status?: string | null
+  /** 计划开始时间（优先），旧数据回退实际开始时间 */
+  plannedStartTime?: string | null
   startTime?: string | null
 }
 
@@ -78,8 +80,9 @@ export function meetingsStartingSoon(
   const window = leadMinutes * 60 * 1000
   return meetings.filter((meeting) => {
     if (String(meeting.status ?? '') !== '0') return false
-    if (!meeting.startTime) return false
-    const start = Date.parse(meeting.startTime)
+    const raw = meeting.plannedStartTime || meeting.startTime
+    if (!raw) return false
+    const start = Date.parse(raw)
     if (Number.isNaN(start)) return false
     const delta = start - now
     return delta > 0 && delta <= window
@@ -99,11 +102,17 @@ export function reminderKey(kind: 'todo-overdue' | 'meeting-soon', id: number, d
 }
 
 /**
- * 生成当前日期字符串。
+ * 生成本地日期字符串（YYYY-MM-DD）。
+ *
+ * 后端 due_date 是不带时区的本地日期，必须按本地时区取日，
+ * 用 toISOString() 会在 UTC+8 的 00:00–08:00 偏移一天。
  *
  * @param now 当前时间戳（毫秒）
  * @returns YYYY-MM-DD
  */
 export function dayOf(now: number): string {
-  return new Date(now).toISOString().slice(0, 10)
+  const date = new Date(now)
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${date.getFullYear()}-${month}-${day}`
 }

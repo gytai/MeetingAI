@@ -55,6 +55,15 @@ describe('meetingsStartingSoon', () => {
     expect(MEETING_LEAD_MINUTES).toBe(10)
   })
 
+  it('优先使用计划开始时间，缺失时回退实际开始时间', () => {
+    const meetings = [
+      { meetingId: 8, title: '有计划时间', status: '0', plannedStartTime: '2026-12-22T09:05:00Z', startTime: null },
+      { meetingId: 9, title: '仅实际时间', status: '0', plannedStartTime: null, startTime: '2026-12-22T09:06:00Z' },
+      { meetingId: 10, title: '计划时间在窗口外', status: '0', plannedStartTime: '2026-12-22T09:40:00Z', startTime: '2026-12-22T09:05:00Z' },
+    ]
+    expect(meetingsStartingSoon(meetings, now).map((item) => item.meetingId)).toEqual([8, 9])
+  })
+
   it('窗口边界：刚好 10 分钟内命中，超过不命中', () => {
     const meetings = [
       { meetingId: 6, title: '边界内', status: '0', startTime: '2026-12-22T09:10:00Z' },
@@ -70,7 +79,14 @@ describe('reminderKey / dayOf', () => {
     expect(reminderKey('meeting-soon', 1, today)).not.toBe(reminderKey('todo-overdue', 1, today))
   })
 
-  it('按 UTC 生成日期', () => {
-    expect(dayOf(Date.parse('2026-12-22T23:30:00Z'))).toBe('2026-12-22')
+  it('按本地时区生成日期，避免 UTC 偏移一天', () => {
+    // 本地凌晨时段：UTC 日期仍是前一天，必须取本地日期
+    expect(dayOf(new Date(2026, 11, 22, 1, 0).getTime())).toBe('2026-12-22')
+    expect(dayOf(new Date(2026, 11, 22, 23, 59).getTime())).toBe('2026-12-22')
+    const instant = new Date('2026-12-22T23:30:00Z')
+    const pad = (value: number) => String(value).padStart(2, '0')
+    expect(dayOf(instant.getTime())).toBe(
+      `${instant.getFullYear()}-${pad(instant.getMonth() + 1)}-${pad(instant.getDate())}`,
+    )
   })
 })

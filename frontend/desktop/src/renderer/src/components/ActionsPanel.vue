@@ -26,13 +26,18 @@ async function load(): Promise<void> {
   loading.value = true
   error.value = ''
   try {
-    const res = await window.desktop.listActions({ meetingId: props.meetingId, pageNum: 1, pageSize: 50 })
-    if (!res.ok) {
-      error.value = res.message
-      actions.value = []
-      return
+    const rows: ActionItem[] = []
+    for (let page = 1; page <= 10; page += 1) {
+      const res = await window.desktop.listActions({ meetingId: props.meetingId, pageNum: page, pageSize: 50 })
+      if (!res.ok) {
+        error.value = res.message
+        actions.value = []
+        return
+      }
+      rows.push(...res.data.rows)
+      if (rows.length >= res.data.total || res.data.rows.length < 50) break
     }
-    actions.value = res.data.rows
+    actions.value = rows
   } finally {
     loading.value = false
   }
@@ -45,9 +50,9 @@ async function changeStatus(action: ActionItem, status: string): Promise<void> {
   try {
     const res = await window.desktop.updateAction({ actionId: action.actionId, status })
     if (!res.ok) {
-      error.value = res.message
-      return
+      error.value = res.kind === 'forbidden' ? '权限不足：当前账号没有待办编辑权限' : res.message
     }
+    // 成功或失败都重新拉取，失败即回滚到服务端状态
     await load()
   } finally {
     savingId.value = null
