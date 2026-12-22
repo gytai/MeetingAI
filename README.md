@@ -230,12 +230,12 @@ mysql -u root -p ruoyi-fastapi < backend/sql/meeting_ai_init.sql
 
 #### v0.2 桌面客户端上传协议升级（必读）
 
-升级到 v0.2 后端时**必须实际应用 Alembic 迁移**，`config/lifecycle.py` 的 `create_all` 不会给已存在的表补唯一约束，也不会回填数据：
+升级到 v0.2 后端时**必须实际应用 0002–0005 全部 Alembic 迁移**：`config/lifecycle.py` 的 `create_all` 既不会给已存在的表补唯一约束，也不会回填数据，仅靠启动服务不会生效。
 
 ```bash
 cd backend
-alembic upgrade head   # 至少应用到 0005_v02_meeting_owner_backfill
-alembic current        # 确认版本号为 0005_v02_meeting_owner_backfill
+alembic upgrade head   # 必须应用到 0005_v02_meeting_owner_backfill
+alembic current        # 必须显示 0005_v02_meeting_owner_backfill，否则视为未升级完成
 ```
 
 | 迁移 | 作用 | 未应用的后果 |
@@ -257,6 +257,19 @@ UPDATE mt_meeting SET create_by = 'admin', update_by = 'admin' WHERE meeting_id 
 ```
 
 也可直接给会议指定主持人（`host_user_id` 命中当前用户即可写）：`UPDATE mt_meeting SET host_user_id = 1 WHERE meeting_id = 12345;`
+
+`0005` 应用后**必须人工排查一次** `create_by` 与 `update_by` 皆空的会议并手工指定归属，否则这些会议对任何账号都返回 `MEETING_ACCESS_DENIED`：
+
+```sql
+SELECT meeting_id, title, create_by, update_by, host_user_id FROM mt_meeting
+WHERE (create_by IS NULL OR create_by = '') AND (update_by IS NULL OR update_by = '') AND del_flag = '0';
+```
+
+其它运维需知悉的前提（协议第 9 节已声明，当前未实现自动治理）：
+
+- **过期上传会话与孤儿分片当前无自动清理任务**：会话 `expires_at` 过期后接口返回 `410 UPLOAD_EXPIRED`，旧会话与分片文件仍留在服务端磁盘，需运维按容量情况定期人工清理 `mt_upload_session` / `mt_upload_chunk` 及其分片目录。
+- **建会幂等键无过期时间**：`mt_meeting_idempotency` 的映射长期保留；幂等键绑定的会议被删除后，同键重试返回 `IDEMPOTENCY_KEY_BOUND_TO_DELETED_MEETING`，客户端须改用新键。
+- **分片上传并发上限未实现**：同一 `uploadId` 的并发分片由数据库行锁与唯一约束兜底，未做应用层限流。
 
 ### 3. 启动后端服务
 
