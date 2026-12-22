@@ -1,0 +1,65 @@
+/**
+ * Preload：把主进程能力以受控 API 暴露给渲染进程。
+ *
+ * 渲染进程拿不到 token、Node API 或文件系统；所有网络请求都在主进程完成。
+ */
+
+import { contextBridge, ipcRenderer } from 'electron'
+
+import type { DesktopApi } from '../shared/api'
+
+const api: DesktopApi = {
+  appInfo: () => ipcRenderer.invoke('app:info'),
+
+  getSettings: () => ipcRenderer.invoke('settings:get'),
+  updateSettings: (patch) => ipcRenderer.invoke('settings:update', patch),
+
+  testConnection: (address, prefix = '') => ipcRenderer.invoke('connection:test', address, prefix),
+  normalizeServer: (address, prefix = '') => ipcRenderer.invoke('server:normalize', address, prefix),
+
+  getCaptcha: () => ipcRenderer.invoke('auth:captcha'),
+  login: (input) => ipcRenderer.invoke('auth:login', input),
+  restoreSession: () => ipcRenderer.invoke('auth:restore'),
+  logout: () => ipcRenderer.invoke('auth:logout'),
+  getSession: () => ipcRenderer.invoke('auth:session'),
+  getAuthPauseReason: () => ipcRenderer.invoke('auth:pauseReason'),
+
+  listMeetings: (params = {}) => ipcRenderer.invoke('meeting:list', params),
+  getMeeting: (meetingId) => ipcRenderer.invoke('meeting:detail', meetingId),
+  createMeeting: (input) => ipcRenderer.invoke('meeting:create', input),
+  seriesPending: (seriesKey) => ipcRenderer.invoke('meeting:seriesPending', seriesKey),
+  listTranscripts: (meetingId) => ipcRenderer.invoke('meeting:transcripts', meetingId),
+  getMinutes: (meetingId) => ipcRenderer.invoke('meeting:minutes', meetingId),
+  listRecordings: (meetingId) => ipcRenderer.invoke('meeting:recordings', meetingId),
+
+  listActions: (params = {}) => ipcRenderer.invoke('action:list', params),
+  updateAction: (action) => ipcRenderer.invoke('action:update', action),
+
+  listLocalMeetings: () => ipcRenderer.invoke('local:list'),
+  queueSnapshot: () => ipcRenderer.invoke('queue:snapshot'),
+  syncQueue: () => ipcRenderer.invoke('queue:sync'),
+
+  checkFile: (fileName, fileSize, mime) => ipcRenderer.invoke('file:check', fileName, fileSize, mime),
+
+  setRecordingActive: (active) => ipcRenderer.invoke('recording:setActive', active),
+  isRecordingActive: () => ipcRenderer.invoke('recording:isActive'),
+
+  notify: (kind, body) => ipcRenderer.invoke('notify:send', kind, body),
+
+  closeToTray: () => ipcRenderer.invoke('window:closeToTray'),
+  quitApp: () => ipcRenderer.invoke('window:quit'),
+
+  onAuthExpired: (handler) => {
+    const listener = (_event: unknown, payload: { reason: string; server: unknown; account: string }) =>
+      handler(payload)
+    ipcRenderer.on('auth:expired', listener)
+    return () => ipcRenderer.removeListener('auth:expired', listener)
+  },
+  onCloseRequested: (handler) => {
+    const listener = (_event: unknown, payload: { recording: boolean }) => handler(payload)
+    ipcRenderer.on('window:close-requested', listener)
+    return () => ipcRenderer.removeListener('window:close-requested', listener)
+  },
+}
+
+contextBridge.exposeInMainWorld('desktop', api)
