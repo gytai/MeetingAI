@@ -584,6 +584,27 @@ export interface SpeechConfigTestResult {
   message: string
 }
 
+export interface MeetingTtsPreviewRequest {
+  mode?: string
+  llmBaseUrl?: string
+  llmApiKey?: string
+  ttsProvider?: string
+  ttsVoice?: string
+  sampleText?: string
+}
+
+export interface MeetingTtsPreviewResult {
+  ok: boolean
+  requestedProvider: string
+  actualProvider: string
+  voice: string
+  audioFormat: 'mp3' | 'browser_tts' | string
+  audioBase64: string
+  latencyMs: number
+  fallbackUsed: boolean
+  message: string
+}
+
 export interface FeishuConfigTestResult {
   ok: boolean
   mode?: 'mock' | 'real' | 'webhook' | string
@@ -1036,6 +1057,16 @@ export function testMeetingSpeechConfig(data?: Partial<MeetingAIConfig>) {
     method: 'post',
     data,
     timeout: 20000,
+    headers: { repeatSubmit: false },
+  })
+}
+
+export function previewMeetingTts(data?: MeetingTtsPreviewRequest) {
+  return request<DataResponse<MeetingTtsPreviewResult>>({
+    url: '/meeting/config/speech/tts-preview',
+    method: 'post',
+    data,
+    timeout: 30000,
     headers: { repeatSubmit: false },
   })
 }

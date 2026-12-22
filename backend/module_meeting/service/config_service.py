@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.get_redis import RedisUtil
 from module_admin.entity.do.config_do import SysConfig
-from module_meeting.entity.vo.meeting_vo import MeetingAIConfigModel
+from module_meeting.entity.vo.meeting_vo import MeetingAIConfigModel, MeetingTTSPreviewRequestModel
 from utils.log_util import logger
 from utils.time_util import TimezoneUtil
 
@@ -310,7 +310,9 @@ class MeetingConfigService:
     )
 
     @classmethod
-    def _build_test_overrides(cls, override_model: MeetingAIConfigModel | None) -> dict[str, Any] | None:
+    def _build_test_overrides(
+        cls, override_model: MeetingAIConfigModel | MeetingTTSPreviewRequestModel | None
+    ) -> dict[str, Any] | None:
         """从实时表单模型提取覆盖参数，脱敏/空密钥统一回退数据库已存值。"""
         if override_model is None:
             return None
@@ -390,6 +392,23 @@ class MeetingConfigService:
 
         overrides = cls._build_test_overrides(override_model)
         return await AIProviderFactory.test_feishu_connectivity(query_db, overrides=overrides)
+
+    @classmethod
+    async def preview_tts_config_services(
+        cls,
+        query_db: AsyncSession,
+        override_model: MeetingTTSPreviewRequestModel | None = None,
+    ) -> dict[str, Any]:
+        """按当前或表单实时 TTS 配置合成试听音频，返回音频 base64 与实际生效供应商。"""
+        from module_ai.providers.factory import AIProviderFactory  # noqa: PLC0415
+
+        overrides = cls._build_test_overrides(override_model)
+        sample_text = ''
+        if override_model is not None:
+            raw_text = getattr(override_model, 'sample_text', None)
+            if raw_text:
+                sample_text = str(raw_text)
+        return await AIProviderFactory.preview_tts(query_db, overrides=overrides, sample_text=sample_text)
 
     @classmethod
     async def check_service_health_services(cls, query_db: AsyncSession) -> dict[str, Any]:

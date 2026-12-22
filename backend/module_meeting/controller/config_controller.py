@@ -17,6 +17,7 @@ from module_meeting.entity.vo.meeting_vo import (
     FeishuQrStartResponseModel,
     FeishuWebhookTestRequestModel,
     MeetingAIConfigModel,
+    MeetingTTSPreviewRequestModel,
 )
 from module_meeting.service.config_service import MeetingConfigService
 from utils.log_util import logger
@@ -173,6 +174,23 @@ async def test_meeting_speech_config(
     test_result = await MeetingConfigService.test_speech_config_services(query_db, override_model=config_model)
     logger.info('完成语音识别配置独立连通性测试')
     return ResponseUtil.success(msg='测试完成', data=test_result)
+
+
+@config_controller.post(
+    '/speech/tts-preview',
+    summary='音色试听（合成一段 MP3 试听音频）',
+    description='按当前或表单实时 TTS 配置合成一段试听音频；CosyVoice 不可用时自动切换 Edge 神经语音兜底',
+    response_model=DataResponseModel[dict[str, Any]],
+    dependencies=[UserInterfaceAuthDependency('meeting:config:edit')],
+)
+async def preview_meeting_tts_config(
+    request: Request,
+    query_db: Annotated[AsyncSession, DBSessionDependency()],
+    payload: MeetingTTSPreviewRequestModel | None = Body(default=None),
+) -> Response:
+    result = await MeetingConfigService.preview_tts_config_services(query_db, override_model=payload)
+    logger.info('完成 TTS 音色试听音频生成')
+    return ResponseUtil.success(msg='试听音频已生成', data=result)
 
 
 @config_controller.post(

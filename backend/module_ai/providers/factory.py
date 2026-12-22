@@ -25,6 +25,7 @@ from module_ai.providers.base import (
     BaseLLMProvider,
     BaseTTSProvider,
 )
+from module_ai.providers.edge_tts_provider import EdgeNeuralTTSProvider, clean_tts_text
 from module_ai.providers.llm_openai_compat import OpenAICompatLLMProvider
 from module_ai.providers.mock_providers import MockASRProvider, MockLLMProvider, MockTTSProvider
 from utils.log_util import logger
@@ -211,11 +212,112 @@ class AIProviderFactory:
     @classmethod
     def get_tts(cls, cfg: AIConfigBundle) -> BaseTTSProvider:
         """获取流式语音合成供应商实例。"""
-        if cfg.effective_mode == 'mock' or cfg.tts_provider in {'mock', 'browser_tts'} or not cfg.llm_api_key:
+        # 显式选择免费 Edge 神经语音时，即使处于 auto/无 Key 场景也优先可用（仅 mock 模式例外）
+        if cfg.tts_provider == 'edge_tts' and cfg.mode != 'mock':
+            return EdgeNeuralTTSProvider(voice=cfg.tts_voice)
+        if cfg.effective_mode == 'mock' or cfg.tts_provider in {'mock', 'browser_tts'}:
             return MockTTSProvider()
         if cfg.tts_provider == 'aliyun_cosyvoice':
-            return AliyunCosyVoiceTTSProvider(api_key=cfg.llm_api_key, voice_spec=cfg.tts_voice)
+            return AliyunCosyVoiceTTSProvider(
+                api_key=cfg.llm_api_key,
+                voice_spec=cfg.tts_voice,
+                base_url=cfg.llm_base_url,
+            )
         return MockTTSProvider()
+
+    _DEFAULT_TTS_PREVIEW_TEXT = '你好呀，我是小美同学，现在的声音听起来是不是更自然亲切啦？'
+
+    @classmethod
+    async def preview_tts(
+        cls,
+        db: AsyncSession,
+        overrides: dict[str, Any] | None = None,
+        sample_text: str = '',
+    ) -> dict[str, Any]:
+        """按当前（或表单实时覆盖）TTS 配置合成一段试听音频并返回统一结构。"""
+        cfg = await cls.load_config(db)
+        cls._apply_overrides(cfg, overrides, cls._SPEECH_OVERRIDE_FIELDS)
+        cls._recompute_effective_mode(cfg)
+
+        text = clean_tts_text(sample_text) if (sample_text or '').strip() else ''
+        if not text:
+            text = cls._DEFAULT_TTS_PREVIEW_TEXT
+        text = text[:120]
+
+        provider = str(cfg.tts_provider or '').strip()
+        provider_key = provider.lower()
+
+        if provider_key == 'browser_tts':
+            return {
+                'ok': True,
+                'requestedProvider': 'browser_tts',
+                'actualProvider': 'browser_tts',
+                'audioFormat': 'browser_tts',
+                'audioBase64': '',
+                'voice': cfg.tts_voice,
+                'latencyMs': 0,
+                'fallbackUsed': False,
+                'message': '当前选择浏览器原生语音，将由浏览器直接朗读试听',
+            }
+
+        if provider_key == 'edge_tts':
+            start = time.perf_counter()
+            edge_provider = EdgeNeuralTTSProvider(voice=cfg.tts_voice)
+            audio_b64, audio_fmt = await edge_provider.synthesize_text(text)
+            latency_ms = int((time.perf_counter() - start) * 1000)
+            ok = bool(audio_b64)
+            return {
+                'ok': ok,
+                'requestedProvider': 'edge_tts',
+                'actualProvider': 'edge_tts' if ok else 'browser_tts',
+                'audioFormat': 'mp3' if ok else (audio_fmt or 'browser_tts'),
+                'audioBase64': audio_b64,
+                'voice': edge_provider.voice,
+                'latencyMs': latency_ms,
+                'fallbackUsed': not ok,
+                'message': (
+                    'Edge 神经语音试听音频生成成功'
+                    if ok
+                    else 'Edge 神经语音合成失败，已降级为浏览器原生语音，请检查网络后重试'
+                ),
+            }
+
+        if provider_key == 'aliyun_cosyvoice':
+            start = time.perf_counter()
+            cosy_provider = AliyunCosyVoiceTTSProvider(
+                api_key=cfg.llm_api_key,
+                voice_spec=cfg.tts_voice,
+                base_url=cfg.llm_base_url,
+            )
+            audio_b64, audio_fmt, actual_provider, detail = await cosy_provider.synthesize_with_fallback(text)
+            latency_ms = int((time.perf_counter() - start) * 1000)
+            fallback_used = actual_provider != 'aliyun_cosyvoice'
+            ok = bool(audio_b64)
+            message = detail or ('试听音频已生成' if ok else '语音合成失败，已降级为浏览器原生语音')
+            return {
+                'ok': ok,
+                'requestedProvider': 'aliyun_cosyvoice',
+                'actualProvider': actual_provider,
+                'audioFormat': audio_fmt or ('mp3' if ok else 'browser_tts'),
+                'audioBase64': audio_b64,
+                'voice': cfg.tts_voice,
+                'latencyMs': latency_ms,
+                'fallbackUsed': fallback_used,
+                'message': message,
+            }
+
+        # mock 或其他未知类型：统一回退浏览器原生语音
+        return {
+            'ok': True,
+            'requestedProvider': provider or 'browser_tts',
+            'actualProvider': 'browser_tts',
+            'audioFormat': 'browser_tts',
+            'audioBase64': '',
+            'voice': cfg.tts_voice,
+            'latencyMs': 0,
+            'fallbackUsed': False,
+            'message': '当前选择浏览器原生语音，将由浏览器直接朗读试听',
+        }
 
     @classmethod
     def get_asr(

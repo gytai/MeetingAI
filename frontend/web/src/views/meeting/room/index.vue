@@ -928,6 +928,7 @@ let activeTurnId = ''
 let turnPlayStartMs = 0
 let ttsQueue: WsTtsAudioPayload[] = []
 let currentAudioEl: HTMLAudioElement | null = null
+const preloadedTtsAudio = new Map<WsTtsAudioPayload, HTMLAudioElement>()
 let ttsAudioCtx: AudioContext | null = null
 let lipTimerId: number | null = null
 let audioRafId: number | null = null
@@ -1536,6 +1537,17 @@ function stopAllPlaybackImmediately() {
     currentAudioEl = null
   }
 
+  preloadedTtsAudio.forEach((audio) => {
+    try {
+      audio.pause()
+      audio.removeAttribute('src')
+      audio.load()
+    } catch {
+      // ignore
+    }
+  })
+  preloadedTtsAudio.clear()
+
   lipSyncLevel.value = 0
   isPlayingAudio.value = false
 }
@@ -1561,12 +1573,31 @@ function triggerInterrupt(reason: 'vad_barge_in' | 'button_barge_in' | 'demo_bar
   }
 }
 
+function preloadMp3Chunk(chunk: WsTtsAudioPayload) {
+  if (chunk.audioFormat !== 'mp3' || !chunk.audioBase64) return
+  if (preloadedTtsAudio.has(chunk)) return
+  try {
+    const audio = new Audio()
+    audio.preload = 'auto'
+    audio.src = `data:audio/mp3;base64,${chunk.audioBase64}`
+    try {
+      audio.load()
+    } catch {
+      // ignore
+    }
+    preloadedTtsAudio.set(chunk, audio)
+  } catch {
+    // ignore
+  }
+}
+
 function enqueueTtsChunk(chunk: WsTtsAudioPayload) {
   if (chunk.turnId && chunk.turnId !== activeTurnId) {
     activeTurnId = chunk.turnId
     spokenCharIndex.value = chunk.charStart || 0
     turnPlayStartMs = performance.now()
   }
+  preloadMp3Chunk(chunk)
   ttsQueue.push(chunk)
   if (!isPlayingAudio.value) {
     void processNextTtsChunk()
@@ -1614,7 +1645,13 @@ function playMp3Chunk(chunk: WsTtsAudioPayload, token: number): Promise<void> {
       resolve()
       return
     }
-    const audio = new Audio(`data:audio/mp3;base64,${chunk.audioBase64}`)
+    const preloaded = preloadedTtsAudio.get(chunk)
+    preloadedTtsAudio.delete(chunk)
+    const audio = preloaded || new Audio(`data:audio/mp3;base64,${chunk.audioBase64}`)
+    audio.preload = 'auto'
+    if (!preloaded) {
+      audio.src = `data:audio/mp3;base64,${chunk.audioBase64}`
+    }
     currentAudioEl = audio
 
     let analyser: AnalyserNode | null = null
@@ -1692,8 +1729,8 @@ function playBrowserTtsChunk(chunk: WsTtsAudioPayload, token: number): Promise<v
     if (typeof window !== 'undefined' && 'speechSynthesis' in window && chunk.text.trim()) {
       const utter = new SpeechSynthesisUtterance(chunk.text)
       utter.lang = 'zh-CN'
-      utter.rate = 1.06
-      utter.pitch = 1.05
+      utter.rate = 1.0
+      utter.pitch = 1.0
       const voice = pickChineseFemaleVoice()
       if (voice) utter.voice = voice
 
@@ -1755,6 +1792,9 @@ async function processNextTtsChunk() {
   while (ttsQueue.length > 0 && token === activePlaybackToken) {
     const chunk = ttsQueue.shift()
     if (!chunk) break
+    if (!chunk.audioBase64 && !(chunk.text || '').trim()) {
+      continue
+    }
     speakingSubtitle.value = chunk.text || speakingSubtitle.value
 
     if (chunk.audioFormat === 'mp3' && chunk.audioBase64) {

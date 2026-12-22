@@ -204,17 +204,30 @@
               <span class="card-title">2. 语音识别（ASR）与语音合成（TTS）</span>
               <span class="card-sub">实时采集 16kHz 麦克风音频推送云端流式识别，支持云端或浏览器语音播报</span>
             </div>
-            <el-button
-              v-hasPermi="['meeting:config:edit']"
-              type="primary"
-              plain
-              size="small"
-              icon="Connection"
-              :loading="testingSpeech"
-              @click="handleTestSpeech"
-            >
-              测试语音识别连通
-            </el-button>
+            <div class="speech-head-actions">
+              <el-button
+                v-hasPermi="['meeting:config:edit']"
+                type="primary"
+                plain
+                size="small"
+                icon="Connection"
+                :loading="testingSpeech"
+                @click="handleTestSpeech"
+              >
+                测试语音识别连通
+              </el-button>
+              <el-button
+                v-hasPermi="['meeting:config:edit']"
+                type="success"
+                plain
+                size="small"
+                :icon="ttsPreviewPlaying ? 'VideoPause' : 'Headset'"
+                :loading="ttsPreviewLoading"
+                @click="handlePreviewTts"
+              >
+                {{ ttsPreviewPlaying ? '停止试听' : '试听小美声音' }}
+              </el-button>
+            </div>
           </div>
         </template>
 
@@ -273,10 +286,15 @@
               <el-select
                 v-model="form.ttsProvider"
                 style="width: 100%"
+                @change="handleTtsProviderChange"
               >
                 <el-option
-                  label="阿里云百炼 CosyVoice (aliyun_cosyvoice)"
+                  label="阿里云百炼 CosyVoice · 失败自动用 Edge 神经女声兜底 (aliyun_cosyvoice)"
                   value="aliyun_cosyvoice"
+                />
+                <el-option
+                  label="微软 Edge 神经语音 · 免费超自然推荐 (edge_tts)"
+                  value="edge_tts"
                 />
                 <el-option
                   label="浏览器原生语音 (browser_tts)"
@@ -290,13 +308,48 @@
             :sm="12"
           >
             <el-form-item label="TTS 模型与音色">
-              <el-input
+              <el-select
                 v-model="form.ttsVoice"
+                filterable
+                allow-create
+                default-first-option
                 placeholder="cosyvoice-v3-flash:longxiaochun"
-              />
+                style="width: 100%"
+              >
+                <el-option
+                  v-for="opt in ttsVoiceOptions"
+                  :key="opt.value"
+                  :label="opt.label"
+                  :value="opt.value"
+                />
+              </el-select>
             </el-form-item>
           </el-col>
         </el-row>
+        <div
+          v-if="ttsPreviewResult"
+          class="tts-preview-result"
+        >
+          <el-tag
+            size="small"
+            :type="ttsPreviewResult.ok ? 'success' : 'danger'"
+            effect="light"
+          >
+            {{ ttsPreviewResult.ok ? '试听就绪' : '试听失败' }}
+          </el-tag>
+          <span>实际引擎：<b>{{ ttsPreviewActualLabel }}</b></span>
+          <span>音色：<b>{{ ttsPreviewResult.voice || form.ttsVoice }}</b></span>
+          <span>耗时：<b>{{ ttsPreviewResult.latencyMs ?? 0 }} ms</b></span>
+          <el-tag
+            v-if="ttsPreviewResult.fallbackUsed"
+            size="small"
+            type="warning"
+            effect="plain"
+          >
+            已触发 Edge 神经语音兜底
+          </el-tag>
+          <span class="tts-preview-msg">{{ ttsPreviewResult.message }}</span>
+        </div>
       </el-card>
 
       <!-- 卡片 4：慢思考阀门与防打扰参数 -->
@@ -1182,6 +1235,7 @@ import {
   getMeetingAIConfig,
   listFeishuChats,
   pollFeishuQrBind,
+  previewMeetingTts,
   startFeishuQrBind,
   testFeishuConfig,
   testFeishuWebhook,
@@ -1197,6 +1251,7 @@ import {
   type FeishuConfigTestResult,
   type LlmConfigTestResult,
   type MeetingAIConfig,
+  type MeetingTtsPreviewResult,
   type SpeechConfigTestResult,
   type WecomAppTestResult,
 } from '@/api/meeting'
@@ -1218,6 +1273,11 @@ const testingWecom = ref(false)
 const testingWecomApp = ref(false)
 const loadingChats = ref(false)
 const unbinding = ref(false)
+const ttsPreviewLoading = ref(false)
+const ttsPreviewPlaying = ref(false)
+const ttsPreviewResult = ref<MeetingTtsPreviewResult | null>(null)
+let ttsPreviewAudio: HTMLAudioElement | null = null
+let ttsPreviewDestroyed = false
 const llmTestResult = ref<LlmConfigTestResult | null>(null)
 const speechTestResult = ref<SpeechConfigTestResult | null>(null)
 const feishuTestResult = ref<FeishuConfigTestResult | null>(null)
@@ -1292,6 +1352,61 @@ const form = reactive<MeetingAIConfig>({
   wecomAppBaseUrl: '',
   wecomDocExportEnabled: '0',
 })
+
+interface TtsVoiceOption {
+  value: string
+  label: string
+}
+
+const EDGE_TTS_VOICES: TtsVoiceOption[] = [
+  { value: 'zh-CN-XiaoxiaoNeural', label: 'zh-CN-XiaoxiaoNeural（晓晓 · 温暖知性女声，推荐）' },
+  { value: 'zh-CN-XiaoyiNeural', label: 'zh-CN-XiaoyiNeural（晓伊 · 活泼亲切女声）' },
+  { value: 'zh-CN-YunjianNeural', label: 'zh-CN-YunjianNeural（云健 · 沉稳专业男声）' },
+  { value: 'zh-CN-YunxiNeural', label: 'zh-CN-YunxiNeural（云希 · 清朗自然男声）' },
+  { value: 'zh-CN-liaoning-XiaobeiNeural', label: 'zh-CN-liaoning-XiaobeiNeural（晓北 · 轻松自然女声）' },
+]
+
+const ALIYUN_COSYVOICE_VOICES: TtsVoiceOption[] = [
+  { value: 'cosyvoice-v3-flash:longanyang', label: 'cosyvoice-v3-flash:longanyang（龙安洋 · 自然对话声，v3-flash 推荐）' },
+  { value: 'cosyvoice-v3-flash:longxiaochun', label: 'cosyvoice-v3-flash:longxiaochun（龙小淳 · 温柔知性女声）' },
+  { value: 'cosyvoice-v2:longxiaochun_v2', label: 'cosyvoice-v2:longxiaochun_v2（龙小淳 v2 · 亲切自然女声）' },
+  { value: 'cosyvoice-v2:longxiaoxia_v2', label: 'cosyvoice-v2:longxiaoxia_v2（龙小夏 v2 · 沉稳干练女声）' },
+  { value: 'cosyvoice-v2:longwan_v2', label: 'cosyvoice-v2:longwan_v2（龙婉 v2 · 柔和优雅女声）' },
+]
+
+function defaultVoiceForProvider(provider: string): string {
+  if (provider === 'edge_tts') return EDGE_TTS_VOICES[0].value
+  if (provider === 'aliyun_cosyvoice') return ALIYUN_COSYVOICE_VOICES[0].value
+  return 'zh-CN-XiaoxiaoNeural'
+}
+
+const ttsVoiceOptions = computed<TtsVoiceOption[]>(() => {
+  if (form.ttsProvider === 'edge_tts') return EDGE_TTS_VOICES
+  if (form.ttsProvider === 'aliyun_cosyvoice') return ALIYUN_COSYVOICE_VOICES
+  return []
+})
+
+const ttsPreviewActualLabel = computed(() => {
+  const p = ttsPreviewResult.value?.actualProvider || ''
+  if (p === 'aliyun_cosyvoice') return '阿里云百炼 CosyVoice'
+  if (p === 'edge_tts') return '微软 Edge 神经语音'
+  if (p === 'browser_tts') return '浏览器原生语音'
+  return p || '-'
+})
+
+function handleTtsProviderChange(val: string | number | boolean | undefined) {
+  const provider = String(val ?? '')
+  const current = (form.ttsVoice || '').trim()
+  const isAlien =
+    provider === 'edge_tts'
+      ? current.includes(':') || /cosyvoice/i.test(current)
+      : provider === 'aliyun_cosyvoice'
+        ? current.startsWith('zh-CN-')
+        : false
+  if (!current || isAlien) {
+    form.ttsVoice = defaultVoiceForProvider(provider)
+  }
+}
 
 const wecomDeliveryModeHint = computed(() => {
   if (form.pushWecomDeliveryMode === 'webhook') {
@@ -1434,7 +1549,7 @@ async function loadConfig() {
       form.asrProvider = d.asrProvider === 'mock' ? 'aliyun_paraformer' : d.asrProvider || 'aliyun_paraformer'
       form.asrModel = d.asrModel || 'qwen-audio-3.0-realtime-plus'
       form.ttsProvider = d.ttsProvider === 'mock' ? 'browser_tts' : d.ttsProvider || 'aliyun_cosyvoice'
-      form.ttsVoice = d.ttsVoice || 'cosyvoice-v3-flash:longxiaochun'
+      form.ttsVoice = d.ttsVoice || defaultVoiceForProvider(form.ttsProvider)
       form.slowBrainInterval = Number(d.slowBrainInterval ?? 25)
       form.slowBrainThreshold = Number(d.slowBrainThreshold ?? 8)
       form.slowBrainCooldown = Number(d.slowBrainCooldown ?? 180)
@@ -1883,6 +1998,121 @@ async function handleTestWecomApp() {
   }
 }
 
+function disposeTtsPreviewAudio() {
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    try {
+      window.speechSynthesis.cancel()
+    } catch {
+      // ignore
+    }
+  }
+  if (ttsPreviewAudio) {
+    try {
+      ttsPreviewAudio.pause()
+      ttsPreviewAudio.src = ''
+    } catch {
+      // ignore
+    }
+    ttsPreviewAudio = null
+  }
+  ttsPreviewPlaying.value = false
+}
+
+function playPreviewBrowserSpeech(text: string) {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    ttsPreviewPlaying.value = false
+    return
+  }
+  const utter = new SpeechSynthesisUtterance(text)
+  utter.lang = 'zh-CN'
+  utter.rate = 1.0
+  utter.pitch = 1.0
+  utter.onend = () => {
+    ttsPreviewPlaying.value = false
+  }
+  utter.onerror = () => {
+    ttsPreviewPlaying.value = false
+  }
+  ttsPreviewPlaying.value = true
+  try {
+    window.speechSynthesis.speak(utter)
+  } catch {
+    ttsPreviewPlaying.value = false
+  }
+}
+
+async function handlePreviewTts() {
+  if (ttsPreviewPlaying.value) {
+    disposeTtsPreviewAudio()
+    return
+  }
+  disposeTtsPreviewAudio()
+  ttsPreviewLoading.value = true
+  try {
+    const res = await previewMeetingTts({
+      mode: form.mode,
+      llmBaseUrl: form.llmBaseUrl,
+      llmApiKey: form.llmApiKey || undefined,
+      ttsProvider: form.ttsProvider,
+      ttsVoice: form.ttsVoice,
+      sampleText: '大家好，我是小美同学，将为大家提供实时会议纪要、风险提醒与待办跟进。',
+    })
+    if (ttsPreviewDestroyed) return
+    const data = res.data
+    if (!data) throw new Error(res.msg || '试听接口未返回结果')
+    ttsPreviewResult.value = data
+    if (!data.ok) {
+      modal.msgWarning(data.message || '试听生成失败')
+      return
+    }
+    if (data.audioFormat === 'mp3' && data.audioBase64) {
+      const audio = new Audio(`data:audio/mp3;base64,${data.audioBase64}`)
+      ttsPreviewAudio = audio
+      ttsPreviewPlaying.value = true
+      audio.onended = () => {
+        if (ttsPreviewAudio === audio) {
+          ttsPreviewAudio = null
+          ttsPreviewPlaying.value = false
+        }
+      }
+      audio.onerror = () => {
+        if (ttsPreviewAudio === audio) {
+          ttsPreviewAudio = null
+          ttsPreviewPlaying.value = false
+        }
+      }
+      audio.play().catch(() => {
+        if (ttsPreviewAudio === audio) {
+          ttsPreviewAudio = null
+          ttsPreviewPlaying.value = false
+        }
+        modal.msgWarning('浏览器自动播放受限，请再次点击「试听小美声音」播放')
+      })
+    } else {
+      playPreviewBrowserSpeech(
+        '大家好，我是小美同学，将为大家提供实时会议纪要、风险提醒与待办跟进。'
+      )
+    }
+  } catch (err) {
+    if (ttsPreviewDestroyed) return
+    const message = resolveErrorMessage(err, '试听小美声音失败')
+    ttsPreviewResult.value = {
+      ok: false,
+      requestedProvider: form.ttsProvider,
+      actualProvider: '',
+      voice: form.ttsVoice,
+      audioFormat: '',
+      audioBase64: '',
+      latencyMs: 0,
+      fallbackUsed: false,
+      message,
+    }
+    modal.msgWarning(message)
+  } finally {
+    ttsPreviewLoading.value = false
+  }
+}
+
 async function handleSave() {
   saving.value = true
   try {
@@ -1917,6 +2147,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   qrSessionSeq += 1
   clearQrTimers()
+  ttsPreviewDestroyed = true
+  disposeTtsPreviewAudio()
 })
 </script>
 
@@ -2454,6 +2686,32 @@ onBeforeUnmount(() => {
     font-weight: 600;
     color: #0f172a;
     font-variant-numeric: tabular-nums;
+  }
+}
+
+.speech-head-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tts-preview-result {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin-top: 4px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #475569;
+
+  .tts-preview-msg {
+    color: #64748b;
   }
 }
 

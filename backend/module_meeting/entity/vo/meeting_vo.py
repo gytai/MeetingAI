@@ -404,6 +404,17 @@ class MeetingAIConfigModel(CamelModel):
         return copied
 
 
+class MeetingTTSPreviewRequestModel(CamelModel):
+    """音色试听请求模型（支持未保存表单参数，字段均为可选）。"""
+
+    mode: str | None = Field(default=None, description='AI运行模式（auto/mock/cloud）')
+    llm_base_url: str | None = Field(default=None, description='大模型 BaseURL（用于推导语音推理地址）')
+    llm_api_key: str | None = Field(default=None, description='大模型 APIKey（空串或 ****** 自动回退已存密钥）')
+    tts_provider: str | None = Field(default=None, description='TTS 语音合成供应商')
+    tts_voice: str | None = Field(default=None, description='TTS 音色')
+    sample_text: str | None = Field(default=None, description='试听文案（留空使用默认文案，最长截断到 120 字）')
+
+
 class FeishuQrStartRequestModel(CamelModel):
     """发起飞书扫码一键绑定请求模型。"""
 

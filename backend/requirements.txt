@@ -6,6 +6,7 @@ asyncmy==0.2.18
 Babel==2.18.0
 bcrypt==5.0.0
 docutils==0.22.4
+edge-tts>=7.0.0
 fastapi[all]==0.165.0
 loguru==0.8.0
 nh3==0.3.8
