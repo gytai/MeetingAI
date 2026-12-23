@@ -20,6 +20,7 @@ from common.enums import RedisInitKeyConfig
 from config.env import AppConfig, JwtConfig
 from module_admin.entity.do.user_do import SysUser, SysUserRole
 from module_admin.service.login_service import LoginService
+from module_identity.service.identity_service import IdentitySubjectService
 from module_meeting.entity.do.meeting_do import MtUserVoiceprint, MtWeComUserBind
 from module_wecom.client import WeComClient
 from module_wecom.config import (
@@ -213,6 +214,11 @@ class WeComAuthService:
                     )
                 if dirty:
                     await db.flush()
+                await IdentitySubjectService.repair_missing_subject(
+                    db,
+                    int(user.user_id),
+                    create_by='wecom:oauth',
+                )
                 return user, bind
 
         # 自动创建系统账号（账号名用 corp+userid 保证唯一，长度受 sys_user.user_name(30) 限制）
@@ -242,6 +248,17 @@ class WeComAuthService:
             # 分配普通用户角色 role_id=2，使其具备会议相关权限
             db.add(SysUserRole(user_id=int(user.user_id), role_id=2))
             await db.flush()
+            await IdentitySubjectService.create_for_new_user(
+                db,
+                user_id=int(user.user_id),
+                create_by='wecom:oauth',
+            )
+        else:
+            await IdentitySubjectService.repair_missing_subject(
+                db,
+                int(user.user_id),
+                create_by='wecom:oauth',
+            )
 
         if bind is None:
             bind = MtWeComUserBind(

@@ -29,3 +29,22 @@ async def init_create_table(
     if log_success_enabled:
         message = '✅️ 平台数据库元数据初始化完成' if stage == 'platform' else '✅️ 插件实体表同步完成'
         logger.bind(database_init_stage=stage).info(message)
+
+
+async def repair_missing_identity_subjects() -> int:
+    """
+    启动时幂等补齐缺失统一认证主体映射（sys_identity_subject）的存量用户。
+
+    :return: 本次补齐的统一认证主体映射数量
+    """
+    from module_identity.service.identity_service import IdentitySubjectService  # noqa: PLC0415
+
+    async with DataSourceRegistry.session() as db:
+        repaired = await IdentitySubjectService.repair_missing_subjects(
+            db,
+            create_by='startup-backfill',
+        )
+        if repaired:
+            await db.commit()
+            logger.info(f'🔧 已自动补齐 {len(repaired)} 个缺失的统一认证主体映射')
+        return len(repaired)

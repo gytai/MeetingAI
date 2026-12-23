@@ -9,7 +9,7 @@ from common.router import auto_register_routers
 from config.database import DataSourceRegistry
 from config.env import AppConfig
 from config.get_redis import RedisUtil
-from config.lifecycle import init_create_table
+from config.lifecycle import init_create_table, repair_missing_identity_subjects
 from config.scheduler.manager import SchedulerManager
 from exceptions.handle import handle_exception
 from i18n.translator import I18nUtil
@@ -80,6 +80,8 @@ async def _initialize_application_runtime(app: FastAPI, application_leader: bool
         stage='platform',
         log_success_enabled=application_leader,
     )
+    if application_leader:
+        await repair_missing_identity_subjects()
     try:
         await OidcRuntimeService.refresh_cors_snapshot(app)
     except Exception:

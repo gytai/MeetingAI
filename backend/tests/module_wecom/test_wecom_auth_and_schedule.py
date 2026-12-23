@@ -92,11 +92,31 @@ async def test_login_by_code_real_creates_user_and_token(data_session):
     assert binds[0].wecom_userid == 'zhangsan'
 
     from module_admin.entity.do.user_do import SysUser
+    from module_identity.entity.do.identity_subject_do import SysIdentitySubject
+    from module_identity.service.identity_service import IdentitySecurityEventService
 
     created_user = (
         await data_session.execute(SysUser.__table__.select().where(SysUser.user_id == result['user_id']))
     ).first()
     assert created_user is not None and created_user.pwd_update_date is not None
+
+    subject_row = (
+        await data_session.execute(
+            SysIdentitySubject.__table__.select().where(SysIdentitySubject.user_id == result['user_id'])
+        )
+    ).first()
+    assert subject_row is not None
+    assert subject_row.create_by == 'wecom:oauth'
+
+    # 修改普通角色（role_id=2）触发身份安全事件时，不得再因缺少主体映射报错
+    event_res = await IdentitySecurityEventService.handle_role_event(
+        data_session,
+        2,
+        'role_claim_changed',
+        actor='admin',
+    )
+    assert result['user_id'] in event_res.affected_users
+    await data_session.commit()
 
     # 二次登录幂等复用同一系统用户
     http2 = _mock_httpx_client([{'errcode': 0, 'UserId': 'zhangsan'}])
@@ -178,6 +198,13 @@ async def test_login_by_code_pulls_real_name_and_syncs_wecom_profile(data_sessio
     assert vp_row is not None
     assert vp_row['display_name'] == '张三'
     assert vp_row['wecom_userid'] == 'zhangsan'
+
+    from module_identity.entity.do.identity_subject_do import SysIdentitySubject
+
+    subject_row = (
+        await data_session.execute(SysIdentitySubject.__table__.select().where(SysIdentitySubject.user_id == uid))
+    ).first()
+    assert subject_row is not None
 
 
 @pytest.mark.asyncio

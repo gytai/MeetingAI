@@ -30,6 +30,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from config.database import Base  # noqa: E402
 from module_admin.entity.do.config_do import SysConfig as _sys_config_model  # noqa: E402,F401
 from module_admin.entity.do.user_do import SysUser, SysUserRole  # noqa: E402,F401
+from module_identity.entity.do.identity_subject_do import SysIdentitySubject  # noqa: E402,F401
+from module_identity.entity.do.oauth_audit_do import SysOAuthAuditLog  # noqa: E402,F401
+from module_identity.entity.do.oauth_client_do import SysOAuthClient  # noqa: E402,F401
+from module_identity.entity.do.oauth_grant_do import SysOAuthGrant, SysOAuthRefreshToken, SysSsoSession  # noqa: E402,F401
 from module_meeting.entity.do.meeting_do import (  # noqa: E402,F401
     MtActionItem,
     MtActionReminder,
@@ -50,6 +54,12 @@ _MODELS = [
     _sys_config_model,
     SysUser,
     SysUserRole,
+    SysIdentitySubject,
+    SysOAuthClient,
+    SysOAuthGrant,
+    SysSsoSession,
+    SysOAuthRefreshToken,
+    SysOAuthAuditLog,
     MtMeeting,
     MtActionItem,
     MtActionReminder,
@@ -65,8 +75,9 @@ def _build_tables() -> MetaData:
     tables = MetaData()
     for model in _MODELS:
         Base.metadata.tables[model.__tablename__].to_metadata(tables)
-    # sys_user.user_id 与 sys_user_role 等在 SQLite 下需自增主键
+    # sys_user.user_id 与 sys_identity_subject.identity_id 等在 SQLite 下需自增主键
     tables.tables['sys_user'].c.user_id.type = Integer()
+    tables.tables['sys_identity_subject'].c.identity_id.type = Integer()
     return tables
 
 
