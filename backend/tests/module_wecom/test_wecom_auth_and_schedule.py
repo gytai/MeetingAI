@@ -85,6 +85,7 @@ async def test_login_by_code_real_creates_user_and_token(data_session):
         )
     assert result['token']
     assert result['wecom_userid'] == 'zhangsan'
+    assert result['user_name'] == 'zhangsan'
     assert result['user_id'] > 0
 
     binds = (await data_session.execute(MtWeComUserBind.__table__.select())).all()
@@ -94,11 +95,14 @@ async def test_login_by_code_real_creates_user_and_token(data_session):
     from module_admin.entity.do.user_do import SysUser
     from module_identity.entity.do.identity_subject_do import SysIdentitySubject
     from module_identity.service.identity_service import IdentitySecurityEventService
+    from utils.pwd_util import PwdUtil
 
     created_user = (
         await data_session.execute(SysUser.__table__.select().where(SysUser.user_id == result['user_id']))
     ).first()
     assert created_user is not None and created_user.pwd_update_date is not None
+    assert created_user.user_name == 'zhangsan'
+    assert PwdUtil.verify_password('002690', created_user.password) is True
 
     subject_row = (
         await data_session.execute(
@@ -188,11 +192,15 @@ async def test_login_by_code_pulls_real_name_and_syncs_wecom_profile(data_sessio
     assert bind_row['wecom_name'] == '张三'
     assert bind_row['avatar_url'] == avatar_url
 
+    from utils.pwd_util import PwdUtil
+
     user_row = (
         await data_session.execute(SysUser.__table__.select().where(SysUser.user_id == uid))
     ).mappings().first()
     assert user_row is not None
+    assert user_row['user_name'] == 'zhangsan'
     assert user_row['nick_name'] == '张三'
+    assert PwdUtil.verify_password('002690', user_row['password']) is True
 
     vp_row = (await data_session.execute(MtUserVoiceprint.__table__.select())).mappings().first()
     assert vp_row is not None
@@ -205,6 +213,90 @@ async def test_login_by_code_pulls_real_name_and_syncs_wecom_profile(data_sessio
         await data_session.execute(SysIdentitySubject.__table__.select().where(SysIdentitySubject.user_id == uid))
     ).first()
     assert subject_row is not None
+
+
+@pytest.mark.asyncio
+async def test_login_by_code_uses_employee_id_and_avoids_hijacking_existing_local_user(data_session):
+    from module_admin.entity.do.user_do import SysUser
+
+    _MEM_CACHE.clear()
+    await _seed_wecom_creds(data_session)
+    # 预先存在同名的本地管理员账号，企微免登不得冒用该账号
+    local_admin = SysUser(
+        user_name='admin',
+        nick_name='超级管理员',
+        status='0',
+        del_flag='0',
+        password='hashed_password',
+        create_by='admin',
+    )
+    data_session.add(local_admin)
+    await data_session.commit()
+
+    http = _mock_httpx_client([
+        {'errcode': 0, 'access_token': 'real_tok_emp'},
+        {'errcode': 0, 'UserId': '00123'},
+        {'errcode': 0, 'name': '李四', 'avatar': ''},
+    ])
+    with patch('httpx.AsyncClient', return_value=http):
+        res_emp = await WeComAuthService.login_by_code(data_session, _fake_request(), code='code_emp')
+    assert res_emp['user_name'] == '00123'
+    assert res_emp['wecom_userid'] == '00123'
+
+    http_conflict = _mock_httpx_client([
+        {'errcode': 0, 'UserId': 'admin'},
+        {'errcode': 0, 'name': '同名员工', 'avatar': ''},
+    ])
+    with patch('httpx.AsyncClient', return_value=http_conflict):
+        res_conflict = await WeComAuthService.login_by_code(data_session, _fake_request(), code='code_admin')
+    assert res_conflict['user_id'] != int(local_admin.user_id)
+    assert res_conflict['user_name'].startswith('wecom_')
+
+
+@pytest.mark.asyncio
+async def test_sync_legacy_usernames_updates_existing_wecom_accounts(data_session):
+    from module_admin.entity.do.user_do import SysUser
+
+    now = datetime.now(UTC)
+    legacy_user = SysUser(
+        user_name='wecom_9309f01ef3',
+        nick_name='邰广银',
+        status='0',
+        del_flag='0',
+        password='',
+        create_by='wecom:oauth',
+    )
+    data_session.add(legacy_user)
+    await data_session.flush()
+    data_session.add(
+        MtWeComUserBind(
+            user_id=int(legacy_user.user_id),
+            corp_id='ww_real_corp',
+            wecom_userid='GH10086',
+            wecom_name='邰广银',
+            avatar_url='',
+            create_time=now,
+            update_time=now,
+        )
+    )
+    await data_session.commit()
+
+    updated = await WeComAuthService.sync_legacy_usernames(data_session)
+    pwd_updated = await WeComAuthService.backfill_empty_passwords(data_session)
+    await data_session.commit()
+
+    from utils.pwd_util import PwdUtil
+
+    assert updated == 1
+    assert pwd_updated == 1
+    refreshed = (
+        await data_session.execute(SysUser.__table__.select().where(SysUser.user_id == int(legacy_user.user_id)))
+    ).mappings().first()
+    assert refreshed is not None
+    assert refreshed['user_name'] == 'GH10086'
+    assert PwdUtil.verify_password('002690', refreshed['password']) is True
+    # 已有密码的账号不会被重复覆盖
+    assert await WeComAuthService.backfill_empty_passwords(data_session) == 0
 
 
 @pytest.mark.asyncio

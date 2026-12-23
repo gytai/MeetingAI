@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import Column, Integer, MetaData, Table
 
 from config.database import Base
-from config.lifecycle import init_create_table, repair_missing_identity_subjects
+from config.lifecycle import init_create_table, repair_missing_identity_subjects, sync_wecom_oauth_usernames
 
 
 @pytest.mark.asyncio
@@ -86,4 +86,33 @@ async def test_repair_missing_identity_subjects_commits_when_repaired(monkeypatc
 
     assert count == len(repaired_rows)
     repair_mock.assert_awaited_once_with(db, create_by='startup-backfill')
+    db.commit.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
+async def test_sync_wecom_oauth_usernames_commits_when_updated(monkeypatch: pytest.MonkeyPatch) -> None:
+    """启动同步历史企微账号名时发现变更应提交事务并返回数量。"""
+    db = SimpleNamespace(commit=AsyncMock())
+
+    @asynccontextmanager
+    async def session_context() -> AsyncGenerator[object, None]:
+        """
+        为测试提供受控数据库会话。
+
+        :yield: 受控数据库会话
+        """
+        yield db
+
+    sync_mock = AsyncMock(return_value=1)
+    pwd_mock = AsyncMock(return_value=1)
+    monkeypatch.setattr('config.lifecycle.DataSourceRegistry', SimpleNamespace(session=session_context))
+    monkeypatch.setattr('module_wecom.auth_service.WeComAuthService.sync_legacy_usernames', sync_mock)
+    monkeypatch.setattr('module_wecom.auth_service.WeComAuthService.backfill_empty_passwords', pwd_mock)
+
+    count = await sync_wecom_oauth_usernames()
+
+    expected_count = 2
+    assert count == expected_count
+    sync_mock.assert_awaited_once_with(db)
+    pwd_mock.assert_awaited_once_with(db)
     db.commit.assert_awaited_once_with()

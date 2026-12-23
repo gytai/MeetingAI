@@ -59,6 +59,11 @@ async def test_initialize_application_runtime_delegates_plugin_steps() -> None:
             new_callable=AsyncMock,
             return_value=0,
         ) as repair_subjects,
+        patch(
+            'server.sync_wecom_oauth_usernames',
+            new_callable=AsyncMock,
+            return_value=0,
+        ) as sync_wecom_usernames,
         patch('server.RedisUtil.check_redis_connection', new_callable=AsyncMock) as check_redis_connection,
         patch('server.RedisUtil.init_sys_dict', new_callable=AsyncMock) as init_sys_dict,
         patch('server.RedisUtil.init_sys_config', new_callable=AsyncMock) as init_sys_config,
@@ -74,6 +79,7 @@ async def test_initialize_application_runtime_delegates_plugin_steps() -> None:
             log_success_enabled=True,
         )
         repair_subjects.assert_awaited_once_with()
+        sync_wecom_usernames.assert_awaited_once_with()
         startup_call = fake_plugin_runtime.startup.await_args
         assert startup_call is not None
         assert startup_call.args == (fake_app,)
@@ -124,6 +130,11 @@ async def test_non_leader_plugin_writer_still_runs_global_plugin_sync() -> None:
             new_callable=AsyncMock,
             return_value=0,
         ) as repair_subjects,
+        patch(
+            'server.sync_wecom_oauth_usernames',
+            new_callable=AsyncMock,
+            return_value=0,
+        ) as sync_wecom_usernames,
         patch('server.RedisUtil.check_redis_connection', new_callable=AsyncMock) as check_redis_connection,
         patch('server.RedisUtil.init_sys_dict', new_callable=AsyncMock),
         patch('server.RedisUtil.init_sys_config', new_callable=AsyncMock),
@@ -139,6 +150,7 @@ async def test_non_leader_plugin_writer_still_runs_global_plugin_sync() -> None:
         call(stage='plugin_entities', log_success_enabled=True),
     ]
     repair_subjects.assert_not_awaited()
+    sync_wecom_usernames.assert_not_awaited()
     check_redis_connection.assert_awaited_once_with(
         fake_app.state.redis,
         log_enabled=False,

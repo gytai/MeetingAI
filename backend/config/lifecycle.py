@@ -48,3 +48,23 @@ async def repair_missing_identity_subjects() -> int:
             await db.commit()
             logger.info(f'🔧 已自动补齐 {len(repaired)} 个缺失的统一认证主体映射')
         return len(repaired)
+
+
+async def sync_wecom_oauth_usernames() -> int:
+    """
+    启动时幂等同步历史企微免登账号：将 wecom_* 账号名改为工号，并为空密码账号补齐默认密码。
+
+    :return: 本次同步更新的账号记录总数
+    """
+    from module_wecom.auth_service import WeComAuthService  # noqa: PLC0415
+
+    async with DataSourceRegistry.session() as db:
+        renamed = await WeComAuthService.sync_legacy_usernames(db)
+        pwd_filled = await WeComAuthService.backfill_empty_passwords(db)
+        if renamed or pwd_filled:
+            await db.commit()
+            if renamed:
+                logger.info(f'🔧 已自动将 {renamed} 个企微免登历史账号名同步为工号')
+            if pwd_filled:
+                logger.info(f'🔧 已自动为 {pwd_filled} 个企微免登历史账号补齐默认密码')
+        return renamed + pwd_filled

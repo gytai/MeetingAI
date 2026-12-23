@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from datetime import timedelta
 from typing import Any
@@ -32,9 +33,11 @@ from module_wecom.config import (
     is_real_mode,
 )
 from utils.log_util import logger
+from utils.pwd_util import PwdUtil
 from utils.time_util import TimezoneUtil
 
 _OAUTH_AUTHORIZE_URL = 'https://open.weixin.qq.com/connect/oauth2/authorize'
+WECOM_DEFAULT_PASSWORD = '002690'
 
 
 class WeComAuthService:
@@ -159,6 +162,90 @@ class WeComAuthService:
         except (OperationalError, ProgrammingError):
             return False
 
+    @staticmethod
+    def _build_legacy_user_name(corp_id: str, wecom_userid: str) -> str:
+        """构造旧版企微免登兜底账号名（当工号冲突或为空时使用）。"""
+        suffix = hashlib.md5(f'{corp_id}:{wecom_userid}'.encode('utf-8')).hexdigest()[:10]
+        return f'wecom_{suffix}'
+
+    @classmethod
+    async def _resolve_target_user_name(
+        cls,
+        db: AsyncSession,
+        *,
+        wecom_userid: str,
+        corp_id: str,
+        exclude_user_id: int | None = None,
+    ) -> str:
+        """优先使用企微工号（wecom_userid）作为系统登录账号名；若被其他在用账号占用则回退哈希账号名。"""
+        candidate = (wecom_userid or '').strip()[:30]
+        if candidate:
+            stmt = select(SysUser.user_id).where(SysUser.user_name == candidate, SysUser.del_flag == '0')
+            if exclude_user_id is not None:
+                stmt = stmt.where(SysUser.user_id != exclude_user_id)
+            occupied = (await db.execute(stmt)).scalars().first()
+            if occupied is None:
+                return candidate
+        return cls._build_legacy_user_name(corp_id, wecom_userid)
+
+    @classmethod
+    async def sync_legacy_usernames(cls, db: AsyncSession) -> int:
+        """幂等将历史企微免登自动创建的 wecom_* 账号名同步为对应企微工号（wecom_userid）。"""
+        rows = (
+            await db.execute(
+                select(SysUser, MtWeComUserBind)
+                .join(MtWeComUserBind, MtWeComUserBind.user_id == SysUser.user_id)
+                .where(
+                    SysUser.create_by == 'wecom:oauth',
+                    SysUser.del_flag == '0',
+                    SysUser.user_name.like('wecom_%'),
+                )
+            )
+        ).all()
+        updated = 0
+        for user, bind in rows:
+            wecom_uid = (bind.wecom_userid or '').strip()
+            if not wecom_uid:
+                continue
+            target_name = await cls._resolve_target_user_name(
+                db,
+                wecom_userid=wecom_uid,
+                corp_id=bind.corp_id or '',
+                exclude_user_id=int(user.user_id),
+            )
+            if target_name and user.user_name != target_name:
+                user.user_name = target_name
+                updated += 1
+        if updated:
+            await db.flush()
+        return updated
+
+    @classmethod
+    async def backfill_empty_passwords(cls, db: AsyncSession) -> int:
+        """幂等为历史企微免登自动创建且密码为空的账号补齐默认密码（002690）。"""
+        rows = (
+            (
+                await db.execute(
+                    select(SysUser).where(
+                        SysUser.create_by == 'wecom:oauth',
+                        SysUser.del_flag == '0',
+                        (SysUser.password.is_(None)) | (SysUser.password == ''),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        updated = 0
+        for user in rows:
+            user.password = PwdUtil.get_password_hash(WECOM_DEFAULT_PASSWORD)
+            if user.pwd_update_date is None:
+                user.pwd_update_date = TimezoneUtil.utc_now()
+            updated += 1
+        if updated:
+            await db.flush()
+        return updated
+
     @classmethod
     async def _get_or_create_user(
         cls,
@@ -190,9 +277,24 @@ class WeComAuthService:
             )
             if user is not None:
                 dirty = False
-                if user.create_by == 'wecom:oauth' and not user.password and user.pwd_update_date is None:
+                if user.create_by == 'wecom:oauth' and not (user.password or '').strip():
+                    user.password = PwdUtil.get_password_hash(WECOM_DEFAULT_PASSWORD)
+                    if user.pwd_update_date is None:
+                        user.pwd_update_date = TimezoneUtil.utc_now()
+                    dirty = True
+                elif user.create_by == 'wecom:oauth' and user.pwd_update_date is None:
                     user.pwd_update_date = TimezoneUtil.utc_now()
                     dirty = True
+                if user.create_by == 'wecom:oauth' and (user.user_name or '').startswith('wecom_'):
+                    target_name = await cls._resolve_target_user_name(
+                        db,
+                        wecom_userid=wecom_userid,
+                        corp_id=corp_id,
+                        exclude_user_id=int(user.user_id),
+                    )
+                    if target_name and user.user_name != target_name:
+                        user.user_name = target_name
+                        dirty = True
                 avatar = (avatar_url or '').strip()
                 if avatar and (bind.avatar_url or '') != avatar:
                     bind.avatar_url = avatar[:500]
@@ -221,13 +323,23 @@ class WeComAuthService:
                 )
                 return user, bind
 
-        # 自动创建系统账号（账号名用 corp+userid 保证唯一，长度受 sys_user.user_name(30) 限制）
-        import hashlib
-
-        suffix = hashlib.md5(f'{corp_id}:{wecom_userid}'.encode('utf-8')).hexdigest()[:10]
-        user_name = f'wecom_{suffix}'
+        # 自动创建系统账号：优先使用企微工号（wecom_userid，最长 30 位）；冲突时回退哈希账号名
+        legacy_user_name = cls._build_legacy_user_name(corp_id, wecom_userid)
+        user_name = await cls._resolve_target_user_name(
+            db,
+            wecom_userid=wecom_userid,
+            corp_id=corp_id,
+        )
         user = (
-            (await db.execute(select(SysUser).where(SysUser.user_name == user_name)))
+            (
+                await db.execute(
+                    select(SysUser).where(
+                        SysUser.user_name.in_([user_name, legacy_user_name]),
+                        SysUser.del_flag == '0',
+                        SysUser.create_by == 'wecom:oauth',
+                    )
+                )
+            )
             .scalars()
             .first()
         )
@@ -238,7 +350,7 @@ class WeComAuthService:
                 user_type='00',
                 status='0',
                 del_flag='0',
-                password='',
+                password=PwdUtil.get_password_hash(WECOM_DEFAULT_PASSWORD),
                 pwd_update_date=TimezoneUtil.utc_now(),
                 create_by='wecom:oauth',
                 remark=f'企微免登自动创建（userid={wecom_userid}）',
@@ -254,6 +366,16 @@ class WeComAuthService:
                 create_by='wecom:oauth',
             )
         else:
+            if (user.user_name or '').startswith('wecom_'):
+                upgraded_name = await cls._resolve_target_user_name(
+                    db,
+                    wecom_userid=wecom_userid,
+                    corp_id=corp_id,
+                    exclude_user_id=int(user.user_id),
+                )
+                if upgraded_name and user.user_name != upgraded_name:
+                    user.user_name = upgraded_name
+                    await db.flush()
             await IdentitySubjectService.repair_missing_subject(
                 db,
                 int(user.user_id),
