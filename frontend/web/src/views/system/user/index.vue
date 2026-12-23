@@ -692,11 +692,15 @@ function getList() {
   loading.value = true
   listUser(
     addDateRange(queryParams.value, Array.isArray(dateRange.value) ? dateRange.value : [])
-  ).then((res) => {
-    loading.value = false
-    userList.value = res.rows
-    total.value = res.total
-  })
+  )
+    .then((res) => {
+      userList.value = res.rows
+      total.value = res.total
+    })
+    .catch(() => {})
+    .finally(() => {
+      loading.value = false
+    })
 }
 /** 查询部门下拉树结构 */
 function getDeptTree() {

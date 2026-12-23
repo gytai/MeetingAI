@@ -97,7 +97,7 @@ class _UserFields(CamelModel, Generic[_UserId, _UserName]):
         :raises ModelValidatorException: 密码中含有禁止使用的字符
         """
         pattern = r"""^[^<>"'|\\]+$"""
-        if self.password is None or re.match(pattern, self.password):
+        if not self.password or re.match(pattern, self.password):
             return self
         raise ModelValidatorException(message='密码不能包含非法字符：< > " \' \\ |', msg_key='auth.passwordCharacters')
 

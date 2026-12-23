@@ -8,9 +8,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from common.enums import PasswordCharacterType
 from common.vo import PageModel
-from exceptions.exception import ServiceException
+from exceptions.exception import ModelValidatorException, ServiceException
 from module_admin.dao.user_dao import UserDao
-from module_admin.entity.vo.user_vo import EditUserModel, UserInfoModel, UserRolePageQueryModel
+from module_admin.entity.vo.user_vo import EditUserModel, UserInfoModel, UserRolePageQueryModel, UserRowModel
 from module_admin.service.post_service import PostService
 from module_admin.service.role_service import RoleService
 from module_admin.service.user_service import UserService
@@ -179,3 +179,14 @@ async def test_missing_user_has_no_profile_or_role_details(monkeypatch: pytest.M
     assert detail.data is None
     assert profile.data is None
     assert roles.user is None
+
+
+def test_user_row_allows_empty_password_for_oauth_users_and_rejects_illegal_chars() -> None:
+    """企微免登等无本地密码账号（password=''）可正常渲染列表，含非法字符仍被拒绝。"""
+    oauth_user_id = 100
+    row = UserRowModel.model_validate({'userId': oauth_user_id, 'userName': 'wecom_demo', 'password': ''})
+    assert row.user_id == oauth_user_id
+    assert row.password == ''
+
+    with pytest.raises(ModelValidatorException):
+        UserRowModel.model_validate({'userId': oauth_user_id + 1, 'userName': 'bad_user', 'password': 'abc<123'})
