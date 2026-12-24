@@ -6,6 +6,7 @@ from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from common.vo import PageModel
+from module_admin.entity.do.user_do import SysUser
 from module_meeting.entity.do.meeting_do import (
     MtActionItem,
     MtInsight,
@@ -337,6 +338,28 @@ class MeetingDao:
             return await PageUtil.paginate(
                 db, _build_query(include_attendees=False), query_object.page_num, query_object.page_size, is_page
             )
+
+    @classmethod
+    async def get_creator_names_map(cls, db: AsyncSession, create_by_list: list[str]) -> dict[str, str]:
+        """
+        按创建人账号批量查询未删除用户的姓名（供会议列表展示创建人姓名）。
+
+        :param db: 异步数据库会话
+        :param create_by_list: 创建人账号（create_by）列表
+        :return: {账号: 姓名} 映射；账号缺失或未匹配到用户时不在映射中
+        """
+        accounts = sorted({str(account).strip() for account in create_by_list if account and str(account).strip()})
+        if not accounts:
+            return {}
+        rows = (
+            await db.execute(
+                select(SysUser.user_name, SysUser.nick_name).where(
+                    SysUser.user_name.in_(accounts),
+                    SysUser.del_flag == '0',
+                )
+            )
+        ).all()
+        return {str(user_name): str(nick_name or '') for user_name, nick_name in rows if user_name}
 
     @classmethod
     async def add_meeting_dao(cls, db: AsyncSession, meeting_data: dict[str, Any]) -> MtMeeting:

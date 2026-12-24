@@ -99,17 +99,37 @@
             class="transcript-line"
           >
             <span
+              class="ts-time"
+              :title="paraTimeTitle(para)"
+            >{{ formatUtteranceTime(para.entryStartMsList[0]) }}</span>
+            <span
               class="speaker-badge"
               :class="{ 'is-real': isRealSpeakerLabel(para.speakerLabel) }"
             >
               {{ para.speakerLabel }}
             </span>
-            <span class="transcript-text">{{ para.content }}</span>
+            <span class="transcript-text">
+              {{ para.content }}
+              <!-- 合并段内其余各句的开口时刻以次行独立可见，避免主行重复堆叠 -->
+              <span
+                v-if="para.entryStartMsList.length > 1"
+                class="ts-subtimes"
+              >{{
+                para.entryStartMsList
+                  .slice(1)
+                  .map((t) => formatUtteranceTime(t))
+                  .filter(Boolean)
+                  .join(' · ')
+              }}</span>
+            </span>
           </div>
           <div
             v-if="interimText"
             class="transcript-line is-interim"
           >
+            <span class="ts-time">{{
+              interimStartMs !== null ? formatUtteranceTime(interimStartMs) : '实时'
+            }}</span>
             <span
               class="speaker-badge"
               :class="{ 'is-real': isRealSpeakerLabel(interimSpeaker) }"
@@ -158,7 +178,7 @@ import {
   type WsTranscriptUpdatePayload,
 } from '@/api/meeting'
 import { isRealSpeakerLabel } from '@/utils/wecomMobile'
-import { mergeTranscriptParagraphs } from '@/utils/transcriptParagraphs'
+import { mergeTranscriptParagraphs, type TranscriptParagraph } from '@/utils/transcriptParagraphs'
 
 interface WakeLockSentinelLike {
   release: () => Promise<void>
@@ -171,9 +191,27 @@ const router = useRouter()
 const meetingId = computed(() => Number(route.params.meetingId || 0))
 const meetingTitle = ref('面聊录音室')
 const wsStatus = ref<'connecting' | 'connected' | 'disconnected'>('connecting')
-const transcripts = ref<TranscriptItem[]>([])
+
+/**
+ * 会议真实开始时间（本地毫秒时间戳），作为每句转写绝对时刻的基准。
+ * 来源：REST 详情 startTime 或 WS SESSION_READY.startTime（进入中时 REST 可能为空）。
+ * 为 null 时显示层回退相对进度时间，不伪造绝对时刻。
+ */
+const meetingStartEpochMs = ref<number | null>(null)
+
+/**
+ * 房间内转写条目：startMs/endMs 允许为 null——服务端未给时间时不伪造，
+ * 显示层据此回退相对时间；分组/合并逻辑内部仍用数值兜底。
+ */
+type RoomTranscriptItem = Omit<TranscriptItem, 'startMs' | 'endMs'> & {
+  startMs: number | null
+  endMs: number | null
+}
+const transcripts = ref<RoomTranscriptItem[]>([])
 const interimText = ref('')
 const interimSpeaker = ref('')
+// 临时字幕的开口偏移（相对会议开始）；无有效 startMs 时为 null，仅显示“实时”
+const interimStartMs = ref<number | null>(null)
 const serviceDegraded = ref(false)
 const serviceReason = ref('')
 const recordingCount = ref(0)
@@ -207,6 +245,41 @@ const wakeLockLabelText = computed(() => {
   if (wakeLockLabel.value === 'unsupported') return '当前浏览器不支持防息屏'
   return '防息屏待激活'
 })
+
+function formatMs(ms: number): string {
+  const totalSec = Math.max(0, Math.floor((ms || 0) / 1000))
+  const m = String(Math.floor(totalSec / 60)).padStart(2, '0')
+  const s = String(totalSec % 60).padStart(2, '0')
+  return `${m}:${s}`
+}
+
+/** 将毫秒时间戳按浏览器本地时区格式化为 HH:mm:ss；跨天自然进位，超过一小时不截断。 */
+function formatClockTime(epochMs: number): string {
+  const dt = new Date(epochMs)
+  const hh = String(dt.getHours()).padStart(2, '0')
+  const mm = String(dt.getMinutes()).padStart(2, '0')
+  const ss = String(dt.getSeconds()).padStart(2, '0')
+  return `${hh}:${mm}:${ss}`
+}
+
+/**
+ * 单句转写的实际开口时刻：会议开始时间 + 相对偏移，显示 HH:mm:ss。
+ * 缺偏移返回空串（不伪造）；缺会议开始时间（离线导入等）回退相对进度时间。
+ * 0 是有效偏移，不做真值判断。
+ */
+function formatUtteranceTime(startMs: number | null | undefined): string {
+  if (typeof startMs !== 'number' || !Number.isFinite(startMs)) return ''
+  const base = meetingStartEpochMs.value
+  if (base === null) return formatMs(startMs)
+  return formatClockTime(base + startMs)
+}
+
+/** 合并段内逐条开口时刻的悬浮提示：每条转写的时间独立可见，避免主行重复堆叠。 */
+function paraTimeTitle(para: TranscriptParagraph): string {
+  return para.entryStartMsList
+    .map((t, i) => `第 ${i + 1} 句 ${formatUtteranceTime(t) || '无时间'}`)
+    .join(' · ')
+}
 
 let ws: WebSocket | null = null
 let pingTimer: number | null = null
@@ -347,6 +420,11 @@ function handleServerMessage(msg: WsServerEnvelope<Record<string, unknown>>) {
       if (typeof p.pendingRecordingCount === 'number') {
         pendingRecordingCount.value = p.pendingRecordingCount
       }
+      // WS 下发的会议真实开始时间：REST 为空（正在进入会议）时以此作为绝对时刻基准
+      if (p.startTime) {
+        const epoch = new Date(p.startTime).getTime()
+        if (!Number.isNaN(epoch)) meetingStartEpochMs.value = epoch
+      }
       break
     }
     case 'SERVICE_STATUS': {
@@ -366,19 +444,23 @@ function handleServerMessage(msg: WsServerEnvelope<Record<string, unknown>>) {
       if (!p.isFinal) {
         interimText.value = p.content || ''
         interimSpeaker.value = p.speakerLabel || ''
+        interimStartMs.value =
+          typeof p.startMs === 'number' && Number.isFinite(p.startMs) ? p.startMs : null
         scrollTranscriptToBottom()
         return
       }
       interimText.value = ''
       interimSpeaker.value = ''
-      const item: TranscriptItem = {
+      interimStartMs.value = null
+      const item: RoomTranscriptItem = {
         transcriptId: p.transcriptId,
         meetingId: meetingId.value,
         seqNo: p.seqNo,
         speakerLabel: p.speakerLabel || '说话人 1',
         content: p.content,
-        startMs: p.startMs ?? elapsedSeconds.value * 1000,
-        endMs: p.endMs ?? elapsedSeconds.value * 1000,
+        // 缺时间保持 null，不用计时器/收到消息的当前时间冒充说话时间
+        startMs: typeof p.startMs === 'number' && Number.isFinite(p.startMs) ? p.startMs : null,
+        endMs: typeof p.endMs === 'number' && Number.isFinite(p.endMs) ? p.endMs : null,
         isFinal: true,
       }
       const index = p.transcriptId
@@ -593,6 +675,10 @@ async function initRoom() {
     return
   }
   if (detailRes.data.title) meetingTitle.value = detailRes.data.title
+  if (detailRes.data.startTime) {
+    const epoch = new Date(detailRes.data.startTime).getTime()
+    if (!Number.isNaN(epoch)) meetingStartEpochMs.value = epoch
+  }
   transcripts.value = unwrapListResponse(transcriptRes)
   scrollTranscriptToBottom()
   connectWebSocket()
@@ -870,6 +956,26 @@ onBeforeUnmount(() => {
 .transcript-line.is-interim {
   background: #eff6ff;
   color: #1d4ed8;
+}
+
+/* 每句开口时刻：HH:mm:ss 不截断，窄屏也不换行 */
+.ts-time {
+  flex-shrink: 0;
+  font-size: 11px;
+  line-height: 1.55;
+  color: #94a3b8;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* 合并段内其余各句开口时刻的次行，长文本自适应换行 */
+.ts-subtimes {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  color: #94a3b8;
+  font-variant-numeric: tabular-nums;
+  word-break: break-word;
 }
 
 .speaker-badge {

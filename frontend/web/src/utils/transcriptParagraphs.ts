@@ -7,8 +7,9 @@ export interface TranscriptLike {
   seqNo?: number
   speakerLabel?: string
   content: string
-  startMs?: number
-  endMs?: number
+  /** 相对会议开始的偏移毫秒；缺时间时为 null/undefined，显示层不得伪造 */
+  startMs?: number | null
+  endMs?: number | null
   sourceType?: string
 }
 
@@ -21,12 +22,16 @@ export interface TranscriptParagraph {
   sourceType?: string
   itemCount: number
   transcriptIds: number[]
+  /** 段内每条原始转写的开口偏移（顺序与 content 拼接顺序一致）；缺时间为 null，供逐条显示真实时刻 */
+  entryStartMsList: (number | null)[]
 }
 
 export interface TranscriptSpeakerParagraphGroup {
   key: string
   speakerLabel: string
   startMs: number
+  /** 组内首条转写的原始开口偏移；缺时间为 null（startMs 为参与计算的兜底值） */
+  startMsRaw: number | null
   sourceType?: string
   paragraphs: TranscriptParagraph[]
 }
@@ -85,8 +90,10 @@ export function mergeTranscriptParagraphs<T extends TranscriptLike>(
     if (!content) continue
 
     const speakerLabel = item.speakerLabel || '说话人 1'
-    const startMs =
-      typeof item.startMs === 'number' && Number.isFinite(item.startMs) ? item.startMs : 0
+    // 原始偏移可能缺失（null/非有限数），仅用于显示；计算仍用兜底值，缺时间不伪造。
+    const rawStartMs =
+      typeof item.startMs === 'number' && Number.isFinite(item.startMs) ? item.startMs : null
+    const startMs = rawStartMs ?? 0
     const endMs =
       typeof item.endMs === 'number' && Number.isFinite(item.endMs) ? item.endMs : startMs
     const transcriptId = typeof item.transcriptId === 'number' ? item.transcriptId : undefined
@@ -106,6 +113,7 @@ export function mergeTranscriptParagraphs<T extends TranscriptLike>(
         last.content = mergedContent
         last.endMs = nextEndMs
         last.itemCount += 1
+        last.entryStartMsList.push(rawStartMs)
         if (transcriptId !== undefined) last.transcriptIds.push(transcriptId)
         if (!last.sourceType && item.sourceType) last.sourceType = item.sourceType
         continue
@@ -122,6 +130,7 @@ export function mergeTranscriptParagraphs<T extends TranscriptLike>(
       sourceType: item.sourceType,
       itemCount: 1,
       transcriptIds: transcriptId !== undefined ? [transcriptId] : [],
+      entryStartMsList: [rawStartMs],
     })
   }
 
@@ -140,6 +149,7 @@ export function buildSpeakerParagraphGroups<T extends TranscriptLike>(
     | {
         speakerLabel: string
         startMs: number
+        startMsRaw: number | null
         sourceType?: string
         key: string
         items: T[]
@@ -152,6 +162,7 @@ export function buildSpeakerParagraphGroups<T extends TranscriptLike>(
       key: current.key,
       speakerLabel: current.speakerLabel,
       startMs: current.startMs,
+      startMsRaw: current.startMsRaw,
       sourceType: current.sourceType,
       paragraphs: mergeTranscriptParagraphs(current.items, options),
     })
@@ -162,8 +173,9 @@ export function buildSpeakerParagraphGroups<T extends TranscriptLike>(
     const content = (item?.content || '').trim()
     if (!content) continue
     const speakerLabel = item.speakerLabel || '说话人 1'
-    const startMs =
-      typeof item.startMs === 'number' && Number.isFinite(item.startMs) ? item.startMs : 0
+    const rawStartMs =
+      typeof item.startMs === 'number' && Number.isFinite(item.startMs) ? item.startMs : null
+    const startMs = rawStartMs ?? 0
     const anchor = item.transcriptId ?? item.seqNo ?? groups.length
 
     if (current && current.speakerLabel === speakerLabel) {
@@ -175,6 +187,7 @@ export function buildSpeakerParagraphGroups<T extends TranscriptLike>(
     current = {
       speakerLabel,
       startMs,
+      startMsRaw: rawStartMs,
       sourceType: item.sourceType,
       key: `group-${anchor}-${startMs}-${speakerLabel}-${groups.length}`,
       items: [item],

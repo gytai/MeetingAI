@@ -344,7 +344,7 @@
                 >
                   {{ group.speakerLabel }}
                 </button>
-                <span class="group-time">{{ formatMs(group.startMs) }}</span>
+                <span class="group-time">{{ formatUtteranceTime(group.startMsRaw) }}</span>
               </div>
               <div class="group-lines">
                 <div
@@ -352,8 +352,24 @@
                   :key="para.key"
                   class="transcript-line"
                 >
-                  <span class="ts-time">{{ formatMs(para.startMs) }}</span>
-                  <span class="ts-content">{{ para.content }}</span>
+                  <span
+                    class="ts-time"
+                    :title="paraTimeTitle(para)"
+                  >{{ formatUtteranceTime(para.entryStartMsList[0]) }}</span>
+                  <span class="ts-content">
+                    {{ para.content }}
+                    <!-- 合并段内其余各句的开口时刻以次行独立可见，避免主行重复堆叠 -->
+                    <span
+                      v-if="para.entryStartMsList.length > 1"
+                      class="ts-subtimes"
+                    >{{
+                      para.entryStartMsList
+                        .slice(1)
+                        .map((t) => formatUtteranceTime(t))
+                        .filter(Boolean)
+                        .join(' · ')
+                    }}</span>
+                  </span>
                 </div>
               </div>
             </div>
@@ -363,7 +379,13 @@
               v-if="showInterimRow"
               class="transcript-row is-interim"
             >
-              <span class="ts-time">实时</span>
+              <span class="ts-time">{{
+                interimStartMs !== null ? formatUtteranceTime(interimStartMs) : '实时'
+              }}</span>
+              <span
+                v-if="interimStartMs !== null"
+                class="ts-live-tag"
+              >实时</span>
               <span
                 class="speaker-chip is-interim-chip"
                 :style="
@@ -817,6 +839,7 @@ import {
 } from '@/api/meeting'
 import {
   buildSpeakerParagraphGroups,
+  type TranscriptParagraph,
   type TranscriptSpeakerParagraphGroup,
 } from '@/utils/transcriptParagraphs'
 import ImportRecordingDialog from '../components/ImportRecordingDialog.vue'
@@ -908,6 +931,13 @@ let unmounted = false
 const elapsedSeconds = ref(0)
 let durationTimer: number | null = null
 
+/**
+ * 会议真实开始时间（本地毫秒时间戳），作为每句转写绝对时刻的基准。
+ * 来源：REST 详情 m.startTime 或 WS SESSION_READY.startTime（进入中时 REST 可能为空）。
+ * 为 null 时显示层回退相对进度时间，不伪造绝对时刻。
+ */
+const meetingStartEpochMs = ref<number | null>(null)
+
 // 2D 数字人状态
 const avatarState = ref<AvatarState>('listening')
 const avatarEmotion = ref('friendly')
@@ -918,9 +948,19 @@ const followupRemainSec = ref(0)
 let followupCountdownTimer: number | null = null
 
 // 实时逐字稿
-const transcripts = ref<TranscriptItem[]>([])
+/**
+ * 房间内转写条目：startMs/endMs 允许为 null——服务端未给时间时不伪造，
+ * 显示层据此回退相对时间；分组/合并逻辑内部仍用数值兜底。
+ */
+type RoomTranscriptItem = Omit<TranscriptItem, 'startMs' | 'endMs'> & {
+  startMs: number | null
+  endMs: number | null
+}
+const transcripts = ref<RoomTranscriptItem[]>([])
 const interimText = ref('')
 const interimSpeaker = ref('')
+// 临时字幕的开口偏移（相对会议开始）；无有效 startMs 时为 null，仅显示“实时”
+const interimStartMs = ref<number | null>(null)
 const autoScrollTranscript = ref(true)
 const selectedSpeaker = ref('参会人')
 const activeSpeakerFilter = ref<string>('ALL')
@@ -1081,6 +1121,34 @@ function formatMs(ms: number): string {
   const m = String(Math.floor(totalSec / 60)).padStart(2, '0')
   const s = String(totalSec % 60).padStart(2, '0')
   return `${m}:${s}`
+}
+
+/** 将毫秒时间戳按项目时区（浏览器本地时区）格式化为 HH:mm:ss；跨天自然进位，超过一小时不截断。 */
+function formatClockTime(epochMs: number): string {
+  const dt = new Date(epochMs)
+  const hh = String(dt.getHours()).padStart(2, '0')
+  const mm = String(dt.getMinutes()).padStart(2, '0')
+  const ss = String(dt.getSeconds()).padStart(2, '0')
+  return `${hh}:${mm}:${ss}`
+}
+
+/**
+ * 单句转写的实际开口时刻：会议开始时间 + 相对偏移，按项目时区显示 HH:mm:ss。
+ * 缺偏移返回空串（不伪造）；缺会议开始时间（离线导入等）回退相对进度时间。
+ * 0 是有效偏移，不做真值判断。
+ */
+function formatUtteranceTime(startMs: number | null | undefined): string {
+  if (typeof startMs !== 'number' || !Number.isFinite(startMs)) return ''
+  const base = meetingStartEpochMs.value
+  if (base === null) return formatMs(startMs)
+  return formatClockTime(base + startMs)
+}
+
+/** 合并段内逐条开口时刻的悬浮提示：每条转写的时间独立可见，避免主行重复堆叠。 */
+function paraTimeTitle(para: TranscriptParagraph): string {
+  return para.entryStartMsList
+    .map((t, i) => `第 ${i + 1} 句 ${formatUtteranceTime(t) || '无时间'}`)
+    .join(' · ')
 }
 
 function formatShortClock(iso?: string | null): string {
@@ -1318,6 +1386,11 @@ function handleServerMessage(msg: WsServerEnvelope<Record<string, unknown>>) {
       if (typeof p.asrAvailable === 'boolean') asrAvailable.value = p.asrAvailable
       if (typeof p.llmAvailable === 'boolean') llmAvailable.value = p.llmAvailable
       if (typeof p.serviceStatusReason === 'string') serviceStatusReason.value = p.serviceStatusReason
+      // WS 下发的会议真实开始时间：REST 为空（正在进入会议）时以此作为绝对时刻基准
+      if (p.startTime) {
+        const epoch = new Date(p.startTime).getTime()
+        if (!Number.isNaN(epoch)) meetingStartEpochMs.value = epoch
+      }
       avatarState.value = normalizeAvatarState(p.state)
       break
     }
@@ -1360,22 +1433,26 @@ function handleServerMessage(msg: WsServerEnvelope<Record<string, unknown>>) {
       if (!p.isFinal) {
         interimText.value = p.content || ''
         interimSpeaker.value = p.speakerLabel || ''
+        interimStartMs.value =
+          typeof p.startMs === 'number' && Number.isFinite(p.startMs) ? p.startMs : null
         scrollTranscriptToBottom()
         return
       }
       interimText.value = ''
       interimSpeaker.value = ''
+      interimStartMs.value = null
       const existsIdx = p.transcriptId
         ? transcripts.value.findIndex((t) => t.transcriptId === p.transcriptId)
         : -1
-      const item: TranscriptItem = {
+      const item: RoomTranscriptItem = {
         transcriptId: p.transcriptId,
         meetingId: meetingId.value,
         seqNo: p.seqNo,
         speakerLabel: p.speakerLabel || '说话人 1',
         content: p.content,
-        startMs: p.startMs ?? elapsedSeconds.value * 1000,
-        endMs: p.endMs ?? elapsedSeconds.value * 1000,
+        // 缺时间保持 null，不用计时器/收到消息的当前时间冒充说话时间
+        startMs: typeof p.startMs === 'number' && Number.isFinite(p.startMs) ? p.startMs : null,
+        endMs: typeof p.endMs === 'number' && Number.isFinite(p.endMs) ? p.endMs : null,
         isFinal: true,
       }
       if (existsIdx >= 0) {
@@ -2335,6 +2412,7 @@ async function initRoom() {
     if (m.startTime) {
       const startMs = new Date(m.startTime).getTime()
       if (!Number.isNaN(startMs)) {
+        meetingStartEpochMs.value = startMs
         const endMs = m.endTime ? new Date(m.endTime).getTime() : Date.now()
         elapsedSeconds.value = Math.max(0, Math.floor((endMs - startMs) / 1000))
       }
@@ -2972,7 +3050,9 @@ onBeforeUnmount(() => {
 
     .ts-time {
       flex-shrink: 0;
-      width: 38px;
+      /* 容纳 HH:mm:ss 不截断 */
+      width: 56px;
+      white-space: nowrap;
       font-size: 11px;
       color: #94a3b8;
       font-variant-numeric: tabular-nums;
@@ -2982,6 +3062,16 @@ onBeforeUnmount(() => {
     .ts-content {
       flex: 1;
       color: #1e293b;
+      word-break: break-word;
+    }
+
+    /* 合并段内其余各句开口时刻的次行，长文本自适应换行 */
+    .ts-subtimes {
+      display: block;
+      margin-top: 2px;
+      font-size: 11px;
+      color: #94a3b8;
+      font-variant-numeric: tabular-nums;
       word-break: break-word;
     }
   }
@@ -3015,11 +3105,27 @@ onBeforeUnmount(() => {
 
   .ts-time {
     flex-shrink: 0;
-    width: 42px;
+    /* 容纳 HH:mm:ss 不截断 */
+    width: 56px;
+    white-space: nowrap;
     font-size: 11px;
     color: #94a3b8;
     font-variant-numeric: tabular-nums;
     margin-top: 3px;
+  }
+
+  /* 临时字幕带开口时刻时的实时标识 */
+  .ts-live-tag {
+    flex-shrink: 0;
+    margin-top: 2px;
+    padding: 0 6px;
+    border-radius: 6px;
+    background: #bae6fd;
+    color: #0369a1;
+    font-size: 10px;
+    font-weight: 700;
+    font-style: normal;
+    line-height: 16px;
   }
 
   .speaker-chip {

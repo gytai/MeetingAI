@@ -108,6 +108,16 @@ class MeetingService:
             for row in rows
             if isinstance(row, dict) and row.get('meetingId') is not None
         ]
+        # 按当前页（或全量）行的 create_by 批量查询创建人姓名，避免逐行发请求
+        creator_names_map = await MeetingDao.get_creator_names_map(
+            query_db, [row.get('createBy') for row in rows if isinstance(row, dict)]
+        )
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            create_by = row.get('createBy')
+            # 账号缺失或找不到对应未删除用户时保持原账号，姓名回退为 —
+            row['creatorName'] = (creator_names_map.get(str(create_by)) if create_by else '') or '—'
         if meeting_ids:
             generating_ids = {mid for mid in meeting_ids if MinutesService.is_generating(mid)}
             sync_map = await MeetingDao.get_meetings_minutes_sync_map(

@@ -58,6 +58,9 @@ class MeetingModel(CamelModel):
     sync_wecom_schedule: bool = Field(default=True, description='是否同步企微日程（传入计划开始时间时默认开启）')
     del_flag: Literal['0', '2'] | None = Field(default=None, description='删除标志（0存在 2删除）')
     create_by: str | None = Field(default=None, description='创建者')
+    creator_name: str | None = Field(
+        default=None, description='创建人姓名（按 create_by 关联未删除 SysUser.nick_name，找不到时为 —）'
+    )
     create_time: ApiUtcDateTime | None = Field(default=None, description='创建时间（UTC）')
     update_by: str | None = Field(default=None, description='更新者')
     update_time: ApiUtcDateTime | None = Field(default=None, description='更新时间（UTC）')

@@ -198,6 +198,28 @@
         </template>
       </el-table-column>
       <el-table-column
+        label="创建人"
+        min-width="130"
+      >
+        <template #default="{ row }">
+          <div class="creator-cell">
+            <span
+              class="creator-name"
+              :title="row.creatorName || '—'"
+            >
+              {{ row.creatorName || '—' }}
+            </span>
+            <span
+              v-if="row.createBy"
+              class="creator-account"
+              :title="row.createBy"
+            >
+              {{ row.createBy }}
+            </span>
+          </div>
+        </template>
+      </el-table-column>
+      <el-table-column
         label="状态"
         prop="status"
         width="110"
@@ -1063,6 +1085,30 @@ onMounted(() => {
   }
 
   .title-desc {
+    font-size: 12px;
+    color: #64748b;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+/* 创建人列：两行分别展示姓名与账号，长文本省略并通过 title 查看完整内容 */
+.creator-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+
+  .creator-name {
+    font-weight: 600;
+    color: #0f172a;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .creator-account {
     font-size: 12px;
     color: #64748b;
     overflow: hidden;

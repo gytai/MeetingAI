@@ -751,3 +751,87 @@ async def test_ws_control_blocks_manage_actions_for_non_manager() -> None:
     update_field_mock.assert_not_awaited()
     assert sent_frames and sent_frames[0][0] == 'ERROR'
     assert sent_frames[0][1]['code'] == 'MEETING_ACCESS_DENIED'
+
+
+@pytest.mark.asyncio
+async def test_meeting_list_creator_name_resolution(db: AsyncSession) -> None:
+    """会议列表 creatorName：批量解析创建人姓名，主持人与创建人区分，缺失/查无此人回退 —。"""
+    w = await _seed_world(db)
+    admin: MeetingActor = w['admin_actor']  # type: ignore[assignment]
+    bob: MeetingActor = w['bob_actor']  # type: ignore[assignment]
+    m_bob_own: MtMeeting = w['m_bob_own']  # type: ignore[assignment]
+    m_bob_attendee: MtMeeting = w['m_bob_attendee']  # type: ignore[assignment]
+    m_bob_action: MtMeeting = w['m_bob_action']  # type: ignore[assignment]
+
+    # 已逻辑删除的用户：姓名不应再被解析
+    db.add(SysUser(user_id=23, user_name='deleted_u', nick_name='已删用户', status='0', del_flag='2'))
+    # 主持人（张三）与创建人（admin）不同的会议：creatorName 不得用 host_user_name 冒充
+    m_host_diff = await MeetingDao.add_meeting_dao(
+        db,
+        {
+            'title': '主持人张三但创建人是管理员',
+            'status': '0',
+            'host_user_id': 20,
+            'host_user_name': '张三',
+            'create_by': 'admin',
+            'update_by': 'admin',
+            'del_flag': '0',
+        },
+    )
+    # 创建人账号在 sys_user 中不存在
+    m_ghost = await MeetingDao.add_meeting_dao(
+        db,
+        {'title': '创建人账号不存在', 'status': '0', 'create_by': 'ghost_user', 'del_flag': '0'},
+    )
+    # 创建人账号已逻辑删除
+    m_deleted = await MeetingDao.add_meeting_dao(
+        db,
+        {'title': '创建人账号已删除', 'status': '0', 'create_by': 'deleted_u', 'del_flag': '0'},
+    )
+    # 创建人账号缺失
+    m_nobody = await MeetingDao.add_meeting_dao(
+        db,
+        {'title': '创建人账号缺失', 'status': '0', 'del_flag': '0'},
+    )
+    await db.commit()
+
+    # 管理员全量列表：分页与非分页一致地携带 creatorName
+    page = await MeetingService.get_meeting_list_services(
+        db, MeetingPageQueryModel(page_num=1, page_size=50), is_page=True, actor=admin
+    )
+    by_id = {row['meetingId']: row for row in page.rows}
+    assert by_id[m_host_diff.meeting_id]['creatorName'] == '超级管理员'
+    assert by_id[m_host_diff.meeting_id]['createBy'] == 'admin'  # 原账号保留，不用 host_user_name 冒充
+    assert by_id[m_ghost.meeting_id]['creatorName'] == '—'
+    assert by_id[m_ghost.meeting_id]['createBy'] == 'ghost_user'
+    assert by_id[m_deleted.meeting_id]['creatorName'] == '—'
+    assert by_id[m_deleted.meeting_id]['createBy'] == 'deleted_u'
+    assert by_id[m_nobody.meeting_id]['creatorName'] == '—'
+    assert by_id[m_bob_own.meeting_id]['creatorName'] == '张三'  # wecom_bob01 -> 张三
+
+    # 分页切片后每页仍带 creatorName（分页与非分页一致）
+    page_small = await MeetingService.get_meeting_list_services(
+        db, MeetingPageQueryModel(page_num=1, page_size=2), is_page=True, actor=admin
+    )
+    assert page_small.rows and all('creatorName' in row for row in page_small.rows)
+    full_list = await MeetingService.get_meeting_list_services(
+        db, MeetingPageQueryModel(page_num=1, page_size=50), is_page=False, actor=admin
+    )
+    assert all('creatorName' in row for row in full_list)
+    assert {row['meetingId']: row['creatorName'] for row in full_list} == {
+        row['meetingId']: row['creatorName'] for row in page.rows
+    }
+
+    # 权限隔离不受影响：张三仍只看到自己的可见会议，且 creatorName 正确
+    bob_page = await MeetingService.get_meeting_list_services(
+        db, MeetingPageQueryModel(page_num=1, page_size=50, scope='all'), is_page=True, actor=bob
+    )
+    assert {row['meetingId'] for row in bob_page.rows} == {
+        m_bob_attendee.meeting_id,
+        m_bob_action.meeting_id,
+        m_bob_own.meeting_id,
+        m_host_diff.meeting_id,
+    }
+    bob_by_id = {row['meetingId']: row for row in bob_page.rows}
+    assert bob_by_id[m_bob_own.meeting_id]['creatorName'] == '张三'
+    assert bob_by_id[m_host_diff.meeting_id]['creatorName'] == '超级管理员'

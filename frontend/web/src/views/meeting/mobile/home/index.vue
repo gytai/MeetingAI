@@ -117,6 +117,15 @@
               {{ item.location }}
             </span>
           </div>
+          <!-- 创建人：姓名与账号同时可见，姓名缺失回退 — -->
+          <div class="meeting-item-creator">
+            <span class="creator-label">创建人</span>
+            <span class="creator-name">{{ item.creatorName || '—' }}</span>
+            <span
+              v-if="item.createBy"
+              class="creator-account"
+            >{{ item.createBy }}</span>
+          </div>
           <div class="meeting-item-foot">
             <span
               v-if="item.wecomScheduleId"
@@ -512,6 +521,37 @@ onMounted(() => {
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 10px;
+}
+
+/* 创建人行：姓名与账号同时可见，长文本自适应换行 */
+.meeting-item-creator {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #64748b;
+  min-width: 0;
+}
+
+.meeting-item-creator .creator-label {
+  flex-shrink: 0;
+  color: #94a3b8;
+}
+
+.meeting-item-creator .creator-name {
+  font-weight: 600;
+  color: #0f172a;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.meeting-item-creator .creator-account {
+  color: #64748b;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .meeting-enter {

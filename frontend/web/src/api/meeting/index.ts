@@ -52,6 +52,8 @@ export interface MeetingItem {
   startTime?: string | null
   endTime?: string | null
   createBy?: string | null
+  /** 创建人姓名（后端按 createBy 关联未删除 SysUser.nick_name，找不到时为 —） */
+  creatorName?: string | null
   createTime?: string | null
   updateBy?: string | null
   updateTime?: string | null
@@ -665,6 +667,8 @@ export interface WsSessionReadyPayload {
   meetingId: number
   title?: string
   state?: string
+  /** 会议真实开始时间（UTC RFC3339）；正在进入会议时 REST 可能为空，由 WS 下发 */
+  startTime?: string | null
   wakeWord?: string
   interjectMode?: InterjectMode
   providerMode?: string

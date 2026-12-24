@@ -7,11 +7,13 @@
 
 import asyncio
 import base64
+import inspect
 import json
 import time
 import uuid
 import wave
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -66,6 +68,9 @@ class MeetingSession:
     seq_no: int = 0
     last_final_transcript: dict[str, Any] | None = None
     started_epoch_ms: int = field(default_factory=_now_ms)
+    # 会议真实开始时刻（aware UTC，来自 mt_meeting.start_time）；未开始会议为 None。
+    # 实时转写相对时间与 SESSION_READY.startTime 均以此为基准，避免晚开麦/重连漂移。
+    meeting_start_utc: datetime | None = None
     new_final_turns_since_slow: int = 0
     last_speech_ts_ms: int = 0
     redis: Any = None
@@ -102,6 +107,13 @@ class MeetingSession:
             self.slow_last_speech_at = now
         self.slow_forced |= force
         self.slow_changed.set()
+
+    @property
+    def meeting_start_epoch_ms(self) -> int | None:
+        """会议开始时刻的墙钟毫秒时间戳；会议未开始时为 None。"""
+        if self.meeting_start_utc is None:
+            return None
+        return int(self.meeting_start_utc.timestamp() * 1000)
 
     def inspection_delay(self, now: float) -> float:
         """从首句定稿起限制总等待时间，持续说话也不能无限延后。"""
@@ -232,8 +244,13 @@ class MeetingSessionManager:
 
         # 若会议处于“未开始(0)”，仅发起人/主持人/管理员连接进入会议室后自动流转为“进行中(1)”
         if str(meta.get('status') or '0') == '0' and can_manage:
-            await self._mark_meeting_in_progress(meeting_id)
+            written_start = await self._mark_meeting_in_progress(meeting_id)
             meta['status'] = '1'
+            if meta.get('start_time') is None:
+                # COALESCE 刚把 :now 写入 start_time：同步内存基准，
+                # 保证自动开会当场产出的发言时间轴也相对会议开始而非建流时刻
+                meta['start_time'] = written_start
+                session.meeting_start_utc = written_start
             if not session.started_epoch_ms:
                 session.started_epoch_ms = _now_ms()
 
@@ -275,6 +292,11 @@ class MeetingSessionManager:
                 'asrAvailable': session.asr_available,
                 'llmAvailable': session.llm_available,
                 'serviceStatusReason': session.service_status_reason,
+                # 会议真实开始时刻（RFC3339 UTC）；未开始时为 null，
+                # 客户端以“startTime + startMs”还原每句发言的真实时分秒
+                'startTime': (
+                    TimezoneUtil.format_rfc3339(session.meeting_start_utc) if session.meeting_start_utc else None
+                ),
             },
         )
         # 异步探测语音与大模型服务实时可达性，完成后广播 SERVICE_STATUS（不阻塞握手）
@@ -395,7 +417,11 @@ class MeetingSessionManager:
         is_final = bool(payload.get('isFinal', True))
         trigger_slow_brain = bool(payload.get('triggerSlowBrain', False))
 
-        elapsed_ms = max(0, _now_ms() - session.started_epoch_ms)
+        # 模拟发言同样以会议真实开始时刻为基准；未开始时回退会话创建时刻（原行为）
+        origin_ms = session.meeting_start_epoch_ms
+        if origin_ms is None:
+            origin_ms = session.started_epoch_ms
+        elapsed_ms = max(0, _now_ms() - origin_ms)
         chunk = TranscriptChunk(
             speaker_label=speaker,
             content=content,
@@ -660,10 +686,15 @@ class MeetingSessionManager:
 
         if chunk.is_final:
             prev = session.last_final_transcript
+            prev_content = str(prev.get('content') or '') if prev is not None else ''
+            # 已句号结束的完整句：带独立语音起点的新定稿不得再被合并回上一条，
+            # 保证同人紧邻两句各自持久化并按独立 ID 广播；无独立边界的碎片拼接不受影响
+            blocked_by_period = chunk.has_speech_start and prev_content[-1:] in {'。', '.'}
             if (
                 chunk.source_type == 'realtime'
                 and prev is not None
                 and int(prev.get('transcript_id') or 0) > 0
+                and not blocked_by_period
                 and should_merge_transcript(
                     str(prev.get('speaker_label') or ''),
                     str(prev.get('content') or ''),
@@ -1468,11 +1499,19 @@ class MeetingSessionManager:
         asr_provider = AIProviderFactory.get_asr(cfg, on_status_change=_on_asr_status)
         session.audio_queue = asyncio.Queue(maxsize=200)
 
+        # 会议已有真实开始时刻时，以它为 ASR 相对时间基准（晚开麦/重连不漂移，起点 0 合法）；
+        # 不支持基准参数的 provider（如 Mock 占位实现）保持原有建流时刻基准。
+        asr_origin_ms = session.meeting_start_epoch_ms
+        asr_supports_origin = asr_origin_ms is not None and (
+            'origin_wall_ms' in inspect.signature(asr_provider.stream_transcribe).parameters
+        )
+
         async def _asr_loop() -> None:
             assert session.audio_queue is not None
             try:
+                origin_kwargs: dict[str, Any] = {'origin_wall_ms': asr_origin_ms} if asr_supports_origin else {}
                 async for chunk in asr_provider.stream_transcribe(
-                    session.audio_queue, sample_rate=sample_rate, known_speakers=known_speakers
+                    session.audio_queue, sample_rate=sample_rate, known_speakers=known_speakers, **origin_kwargs
                 ):
                     if chunk.content:
                         await self._ingest_transcript_chunk(session, chunk, trigger_slow_brain=False)
@@ -1670,12 +1709,15 @@ class MeetingSessionManager:
                 'interject_mode, severity_threshold, cooldown_seconds, feishu_chat_id, '
                 'host_user_name, rolling_summary, start_time '
                 'FROM mt_meeting WHERE meeting_id = :meeting_id AND del_flag = :del_flag LIMIT 1'
-            )
+            ).columns(start_time=DbUtcDateTime())
             row = (await db.execute(stmt, {'meeting_id': session.meeting_id, 'del_flag': '0'})).mappings().first()
             if row is None:
                 return {}
             meta = dict(row)
             session.meeting_meta = meta
+            # DbUtcDateTime 统一把 SQLite 原始字符串/驱动 naive 值还原为 aware UTC，
+            # 作为实时发言相对时间基准（自动开会刚写入时同样立即可用）
+            session.meeting_start_utc = meta.get('start_time')
 
             seq_stmt = text('SELECT COALESCE(MAX(seq_no), 0) FROM mt_transcript WHERE meeting_id = :meeting_id')
             max_seq = (await db.execute(seq_stmt, {'meeting_id': session.meeting_id})).scalar_one()
@@ -1683,7 +1725,8 @@ class MeetingSessionManager:
             return meta
 
     @staticmethod
-    async def _mark_meeting_in_progress(meeting_id: int) -> None:
+    async def _mark_meeting_in_progress(meeting_id: int) -> datetime:
+        """把未开始会议流转为进行中，并返回实际生效的 start_time（原为空时即本次写入值）。"""
         now = TimezoneUtil.utc_now()
         try:
             async with DataSourceRegistry.session(log_sql=False) as db:
@@ -1695,6 +1738,7 @@ class MeetingSessionManager:
                 await db.commit()
         except Exception as exc:
             logger.warning(f'自动更新会议 {meeting_id} 状态为进行中失败: {exc}')
+        return now
 
     @staticmethod
     async def _update_meeting_field(meeting_id: int, field_name: str, field_value: Any) -> None:

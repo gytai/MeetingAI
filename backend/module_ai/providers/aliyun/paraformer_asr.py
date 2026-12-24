@@ -174,6 +174,8 @@ class AliyunParaformerASRProvider(BaseASRProvider):
         audio_queue: asyncio.Queue[bytes | None],
         sample_rate: int = 16000,
         known_speakers: list[Any] | None = None,
+        *,
+        origin_wall_ms: int | None = None,
     ) -> AsyncIterator[TranscriptChunk]:
         if not self.api_key:
             logger.warning('AliyunParaformerASRProvider 未配置 API Key，无法启动实时转写')
@@ -186,7 +188,10 @@ class AliyunParaformerASRProvider(BaseASRProvider):
             'Authorization': f'Bearer {self.api_key}',
             'OpenAI-Beta': 'realtime=v1',
         }
-        session_start_ms = int(time.time() * 1000)
+        # 相对时间基准：会话管理器传入会议真实开始时刻的墙钟毫秒，使晚开麦、重连后
+        # 产出的 start_ms/end_ms 仍相对会议开始；未传入时回退为本次建流时刻。
+        # 重连复用同一基准，保证断线前后时间轴连续。
+        session_start_ms = origin_wall_ms if origin_wall_ms is not None else int(time.time() * 1000)
         from module_ai.speaker_diarizer import KnownSpeakerProfile  # noqa: PLC0415
 
         diarizer = RealtimeSpeakerDiarizer(
@@ -318,6 +323,9 @@ class AliyunParaformerASRProvider(BaseASRProvider):
                         pending_audio_by_item: dict[str, bytes] = {}
                         pending_audio_fifo: deque[bytes] = deque(maxlen=20)
                         asr_marked_available = False
+                        # 当前语音段是否经历过独立的 speech_started 事件，定稿时写入
+                        # TranscriptChunk.has_speech_start，供实时入库阻止完整句被再次合并
+                        cur_utterance_has_speech_start = False
 
                         async def _mark_available(reason: str) -> None:
                             nonlocal asr_marked_available
@@ -344,6 +352,7 @@ class AliyunParaformerASRProvider(BaseASRProvider):
                                     speech_start_wall_ms = int(time.time() * 1000)
                                     active_item_id = str(ev.get('item_id') or '') or None
                                     last_speech_start_ms = max(0, speech_start_wall_ms - session_start_ms)
+                                    cur_utterance_has_speech_start = True
                                     logger.info(f'云端 ASR 检测到人声开始 ({last_speech_start_ms}ms)')
                                 elif ev_type == 'input_audio_buffer.speech_stopped':
                                     stop_wall_ms = int(time.time() * 1000)
@@ -420,8 +429,10 @@ class AliyunParaformerASRProvider(BaseASRProvider):
                                                 is_final=True,
                                                 confidence=0.96,
                                                 source_type='realtime',
+                                                has_speech_start=cur_utterance_has_speech_start,
                                             )
                                         )
+                                        cur_utterance_has_speech_start = False
                                 elif ev_type == 'response.created':
                                     try:
                                         await ws.send(json.dumps({'type': 'response.cancel'}))

@@ -51,6 +51,10 @@ class TranscriptChunk:
     is_final: bool = True
     confidence: float = 0.98
     source_type: str = 'realtime'
+    # 内部标记：本片段拥有独立的 VAD 语音起点（speech_started）边界。
+    # 实时入库时用于阻止“已句号结束的完整句”被下一条定稿再次合并，
+    # 保证每个独立发言各自持久化与广播；无此标记的碎片仍按原规则拼接。
+    has_speech_start: bool = False
 
 
 @dataclass(slots=True)
@@ -93,6 +97,8 @@ class BaseASRProvider(ABC):
         audio_queue: asyncio.Queue[bytes | None],
         sample_rate: int = 16000,
         known_speakers: list[Any] | None = None,
+        *,
+        origin_wall_ms: int | None = None,
     ) -> AsyncIterator[TranscriptChunk]:
         """
         持续消费 16kHz PCM 音频队列并异步产出转写片段；收到 None 哨兵时结束。
@@ -100,6 +106,8 @@ class BaseASRProvider(ABC):
         :param audio_queue: 原始 PCM 字节流队列（None 表示流结束）
         :param sample_rate: 采样率（默认 16000）
         :param known_speakers: 本场参会人声纹锚点（KnownSpeakerProfile 列表，可选）
+        :param origin_wall_ms: 相对时间基准的墙钟毫秒时间戳（通常为会议真实开始时刻）；
+            为 None 时由实现回退到建流时刻，晚开麦与重连会导致相对时间漂移
         """
         if False:  # pragma: no cover - 声明异步生成器签名
             yield TranscriptChunk()
