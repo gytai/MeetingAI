@@ -445,7 +445,7 @@
             type="button"
             class="tab-btn"
             :class="{ active: activeRightTab === 'qa' }"
-            @click="activeRightTab = 'qa'"
+            @click="showQaTab"
           >
             <span>小美快对话</span>
             <span
@@ -599,7 +599,7 @@
               v-if="qaMessages.length === 0"
               class="pane-empty"
             >
-              喊出「{{ wakeWord }}」或在下方直接文字提问，小美将在百毫秒内流式回答并同步口型播报。
+              喊出「{{ wakeWord }}」或在下方打字提问，小美会边回答边播报。
             </div>
 
             <div
@@ -624,15 +624,21 @@
                     首字 {{ msg.firstTokenMs }}ms
                   </span>
                   <span
-                    v-if="msg.streaming"
+                    v-if="msg.streaming && msg.displayAnswer"
                     class="streaming-tag"
                   >
                     回答中...
                   </span>
                 </div>
 
-                <div class="bubble-body">
-                  {{ msg.displayAnswer || '正在思考...' }}
+                <div
+                  v-if="msg.displayAnswer || !msg.wasInterrupted"
+                  class="bubble-body"
+                >
+                  {{
+                    msg.displayAnswer ||
+                    (msg.streaming ? '正在思考...' : msg.stopReason || '暂无回复')
+                  }}
                 </div>
 
                 <div
@@ -794,10 +800,12 @@ import {
   type TranscriptItem,
   type WsAvatarStatePayload,
   type WsErrorPayload,
+  type WsInsightVoiceConfirmedPayload,
   type WsInterruptedAckPayload,
   type WsProactiveInsightPayload,
   type WsQaDeltaPayload,
   type WsQaDonePayload,
+  type WsQaStartedPayload,
   type WsRecordingSavedPayload,
   type WsRollingSummaryPayload,
   type WsServerEnvelope,
@@ -824,6 +832,8 @@ interface QaDisplayItem {
   discardedChars?: number
   firstTokenMs?: number
   streaming: boolean
+  stopReason?: string
+  startedAt?: number
 }
 
 interface SpeechRecognitionAlternativeLike {
@@ -1141,6 +1151,12 @@ function scrollQaToBottom() {
   })
 }
 
+function showQaTab() {
+  activeRightTab.value = 'qa'
+  // 在提醒页收到的回复仍会更新，但隐藏的问答列表没有可滚动高度。
+  scrollQaToBottom()
+}
+
 function startFollowupCountdown(seconds: number) {
   if (followupCountdownTimer !== null) {
     window.clearInterval(followupCountdownTimer)
@@ -1227,6 +1243,7 @@ function connectWebSocket() {
 
   socket.onclose = (ev: CloseEvent) => {
     wsStatus.value = 'disconnected'
+    stopPendingReply('连接已断开，请重试')
     if (pingTimer !== null) {
       window.clearInterval(pingTimer)
       pingTimer = null
@@ -1251,6 +1268,38 @@ function connectWebSocket() {
       }, delay)
     }
   }
+}
+
+function stopPendingReply(reason: string, turnId?: string) {
+  const current = qaMessages.value.at(-1)
+  if (!current?.streaming || (turnId && current.turnId !== turnId)) return
+  current.streaming = false
+  current.stopReason = reason
+}
+
+function getOrStartQaTurn(payload: WsQaStartedPayload | WsQaDeltaPayload) {
+  if (!payload.turnId) return
+  // 逐字回复通常都属于最后一轮，避免每个字都遍历整场会议的问答历史。
+  const current = qaMessages.value.at(-1)
+  if (current?.turnId === payload.turnId) return current
+  const existing = qaMessages.value.find((turn) => turn.turnId === payload.turnId)
+  if (existing) return existing
+
+  // 老服务端可能从 QA_DELTA 开始推送。每轮只在首次建气泡时切换，避免后续逐字回复抢走提醒卡。
+  stopPendingReply('已切换到新问题')
+  activeTurnId = payload.turnId
+  if (avatarState.value !== 'alert') activeRightTab.value = 'qa'
+  qaMessages.value.push({
+    turnId: payload.turnId,
+    askerLabel: ('askerLabel' in payload && payload.askerLabel) || selectedSpeaker.value,
+    question: payload.question || '语音提问',
+    displayAnswer: '',
+    fullAnswer: '',
+    wasInterrupted: false,
+    streaming: true,
+    startedAt: 'inputType' in payload ? performance.now() : undefined,
+  })
+  return qaMessages.value.at(-1)
 }
 
 function handleServerMessage(msg: WsServerEnvelope<Record<string, unknown>>) {
@@ -1377,31 +1426,33 @@ function handleServerMessage(msg: WsServerEnvelope<Record<string, unknown>>) {
       }
       if (nextState === 'listening') {
         speakingSubtitle.value = ''
+        if (p.reason === 'muted_by_user') stopPendingReply('已停止回答')
       }
+      break
+    }
+
+    case 'QA_STARTED': {
+      const p = msg.payload as unknown as WsQaStartedPayload
+      if (getOrStartQaTurn(p)?.streaming) scrollQaToBottom()
       break
     }
 
     case 'QA_DELTA': {
       const p = msg.payload as unknown as WsQaDeltaPayload
-      activeRightTab.value = 'qa'
-      activeTurnId = p.turnId
-      const existing = qaMessages.value.find((m) => m.turnId === p.turnId)
-      if (existing) {
-        existing.displayAnswer = p.accumulatedText || `${existing.displayAnswer}${p.delta}`
-        existing.fullAnswer = existing.displayAnswer
-        existing.streaming = !p.isFinal
-      } else {
-        qaMessages.value.push({
-          turnId: p.turnId,
-          askerLabel: selectedSpeaker.value,
-          question: p.question || '语音提问',
-          displayAnswer: p.accumulatedText || p.delta,
-          fullAnswer: p.accumulatedText || p.delta,
-          wasInterrupted: false,
-          streaming: !p.isFinal,
+      const turn = getOrStartQaTurn(p)
+      if (!turn?.streaming) break
+      turn.displayAnswer = p.accumulatedText || `${turn.displayAnswer}${p.delta}`
+      turn.fullAnswer = turn.displayAnswer
+      turn.streaming = !p.isFinal
+      speakingSubtitle.value = turn.displayAnswer
+      if (turn.startedAt !== undefined && turn.displayAnswer) {
+        // 浏览器只记录收到提问至首字更新到 DOM 的耗时，避免收集问答内容。
+        const start = turn.startedAt
+        turn.startedAt = undefined
+        nextTick(() => {
+          performance.measure('meeting.qa.started-to-first-text', { start })
         })
       }
-      speakingSubtitle.value = p.accumulatedText || p.delta
       scrollQaToBottom()
       break
     }
@@ -1415,7 +1466,7 @@ function handleServerMessage(msg: WsServerEnvelope<Record<string, unknown>>) {
     case 'QA_DONE': {
       const p = msg.payload as unknown as WsQaDonePayload
       const existing = qaMessages.value.find((m) => m.turnId === p.turnId)
-      if (existing) {
+      if (existing && !existing.stopReason && !existing.wasInterrupted) {
         existing.fullAnswer = p.fullAnswer || existing.fullAnswer
         existing.displayAnswer = p.wasInterrupted
           ? p.spokenAnswer || existing.displayAnswer
@@ -1493,8 +1544,16 @@ function handleServerMessage(msg: WsServerEnvelope<Record<string, unknown>>) {
       break
     }
 
+    case 'INSIGHT_VOICE_CONFIRMED': {
+      const p = msg.payload as unknown as WsInsightVoiceConfirmedPayload
+      const insight = insights.value.find((entry) => entry.insightId === p.insightId)
+      if (insight && p.notifyType === '2') insight.notifyType = p.notifyType
+      break
+    }
+
     case 'ERROR': {
       const p = msg.payload as unknown as WsErrorPayload
+      if (p.code === 'FAST_BRAIN_ERROR') stopPendingReply('回答失败，请重试', p.turnId)
       ElMessage.warning(p.message || '会议引擎提示异常')
       break
     }
@@ -2112,7 +2171,7 @@ function triggerSlowBrainCheck() {
 function sendTextQuery(customQuestion?: string, quickAction = '') {
   const question = (customQuestion ?? qaInputText.value).trim()
   if (!question) return
-  activeRightTab.value = 'qa'
+  showQaTab()
   if (
     sendWsMessage('TEXT_QUERY', {
       question,

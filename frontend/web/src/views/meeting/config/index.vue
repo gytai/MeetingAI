@@ -368,15 +368,16 @@
             :xs="24"
             :sm="12"
           >
-            <el-form-item label="慢思考巡检间隔(秒)">
+            <el-form-item label="连续发言最长等待(秒)">
               <el-input-number
                 :model-value="form.slowBrainInterval"
                 :min="5"
-                :max="300"
-                :step="5"
+                :max="8"
+                :step="1"
                 style="width: 100%"
                 @update:model-value="(val) => { if (typeof val === 'number') form.slowBrainInterval = val }"
               />
+              <div class="form-tip">单句定稿后等 2 秒巡检，连续发言最多等 {{ form.slowBrainInterval }} 秒。</div>
             </el-form-item>
           </el-col>
           <el-col
@@ -1304,7 +1305,7 @@ const form = reactive<MeetingAIConfig>({
   asrModel: 'qwen-audio-3.0-realtime-plus',
   ttsProvider: 'aliyun_cosyvoice',
   ttsVoice: 'cosyvoice-v3-flash:longxiaochun',
-  slowBrainInterval: 25,
+  slowBrainInterval: 8,
   slowBrainThreshold: 8,
   slowBrainCooldown: 180,
   followupWindow: 10,
@@ -1537,7 +1538,7 @@ async function loadConfig() {
       form.asrModel = d.asrModel || 'qwen-audio-3.0-realtime-plus'
       form.ttsProvider = d.ttsProvider === 'mock' ? 'browser_tts' : d.ttsProvider || 'aliyun_cosyvoice'
       form.ttsVoice = d.ttsVoice || defaultVoiceForProvider(form.ttsProvider)
-      form.slowBrainInterval = Number(d.slowBrainInterval ?? 25)
+      form.slowBrainInterval = Math.min(8, Math.max(5, Number(d.slowBrainInterval ?? 8)))
       form.slowBrainThreshold = Number(d.slowBrainThreshold ?? 8)
       form.slowBrainCooldown = Number(d.slowBrainCooldown ?? 180)
       form.followupWindow = Number(d.followupWindow ?? 10)

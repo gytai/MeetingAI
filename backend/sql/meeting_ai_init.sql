@@ -362,7 +362,7 @@ INSERT INTO sys_config (config_id, config_name, config_key, config_value, config
   (109, '会议AI-ASR模型名称',            'meeting.ai.asr.model',              'paraformer-realtime-v2',                                 'N', 'admin', SYSDATE(), '阿里云百炼实时语音转写模型'),
   (110, '会议AI-TTS语音合成供应商',      'meeting.ai.tts.provider',           'aliyun_cosyvoice',                                       'N', 'admin', SYSDATE(), 'aliyun_cosyvoice / browser_tts / mock'),
   (111, '会议AI-TTS模型与音色',          'meeting.ai.tts.voice',              'cosyvoice-v3-flash:longxiaochun',                        'N', 'admin', SYSDATE(), '格式: 模型名:音色名'),
-  (112, '会议AI-慢思考触发间隔(秒)',     'meeting.ai.slow_brain.interval',    '25',                                                     'N', 'admin', SYSDATE(), '慢思考脑后台巡检周期（秒）'),
+  (112, '会议AI-连续发言最长合并时间(秒)', 'meeting.ai.slow_brain.interval',   '8',                                                      'N', 'admin', SYSDATE(), '定稿后等 2 秒，连续发言最多合并 5 至 8 秒'),
   (113, '会议AI-默认插话严重度门槛',     'meeting.ai.slow_brain.threshold',   '8',                                                      'N', 'admin', SYSDATE(), '1-10分，达到该分数才允许主动语音插话'),
   (114, '会议AI-默认主动插话冷却(秒)',   'meeting.ai.slow_brain.cooldown',    '180',                                                    'N', 'admin', SYSDATE(), '冷却锁TTL秒数，防止高频刷屏'),
   (115, '会议AI-追问免唤醒窗口(秒)',     'meeting.ai.followup_window',        '10',                                                     'N', 'admin', SYSDATE(), '小美回答结束后多少秒内可直接追问无需再喊唤醒词'),

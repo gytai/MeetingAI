@@ -7,7 +7,10 @@
 ## 一、后台“学霸脑”（慢思考引擎：滚动摘要 + 6 类硬伤与常识巡检）
 
 ### 1.1 调用时机
-- 每累积 **20~30 秒** 且新增定稿发言 >= 2 句，或用户主动点击“立即巡检”。
+- 首句定稿后等待 **2 秒** 合并后续发言；持续发言时自首句定稿起最迟 **8 秒** 触发（临时字幕只延长当前批次等待，不单独启动模型）。
+- `meeting.ai.slow_brain.interval` 仅在 **5~8 秒** 内生效，旧配置 25 按 8 处理；用户点击“立即巡检”（`trigger_slow_brain`）时跳过等待立即执行。
+- 每场会议只有一个巡检协程：推理期间的新发言合并为下一批，不并发、不丢弃；手动触发只唤醒同一协程。
+- 巡检结果**先推送提醒卡**（落库并携带真实 `insightId`），再为最高严重度观点等待语音插话时机，确认后下发 `INSIGHT_VOICE_CONFIRMED` 升级语音。
 - 使用强推理模型（默认 `qwen-plus` / `qwen-max`），`temperature = 0.2`，开启 JSON Output。
 
 ### 1.2 System Prompt
@@ -89,7 +92,7 @@
    - 若未在冷却中：写入冷却锁 `SET meeting:{id}:cooldown 1 EX {cooldown_seconds}`。
 4. **阀门 3（喘气间隙等待）**：
    - 检查 `now_ms - last_speech_ts >= 1500ms`（参会人出现 1.5 秒停顿）且当前状态为 `LISTENING`；若有人正在讲话，最多等待 4 秒喘气间隙；若始终未停顿则平滑降级为 `notify_type = '1'`，避免粗暴抢话。
-   - 确认空闲后，下发 `PROACTIVE_INSIGHT(notifyType="2")` + 切换 `AVATAR_STATE(speaking)` + 流式播报 `spoken_script`。
+   - 确认空闲后，先广播 `INSIGHT_VOICE_CONFIRMED(notifyType="2")` 把已下发卡片升级为语音态，再切换 `AVATAR_STATE(speaking)` + 流式播报 `spoken_script`。注意 `PROACTIVE_INSIGHT` 初次下发只会是 `0`/`1`（关闭主动提醒为 `0`，否则为 `1`），`2` 仅在语音确认后通过 `INSIGHT_VOICE_CONFIRMED` 升级出现。
 
 ---
 

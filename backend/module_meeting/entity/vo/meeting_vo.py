@@ -338,7 +338,8 @@ class MeetingAIConfigModel(CamelModel):
     asr_model: str = Field(default='paraformer-realtime-v2', description='ASR模型名称')
     tts_provider: str = Field(default='aliyun_cosyvoice', description='TTS语音合成供应商')
     tts_voice: str = Field(default='cosyvoice-v3-flash:longxiaochun', description='TTS模型与音色')
-    slow_brain_interval: int = Field(default=25, ge=5, le=600, description='慢思考触发间隔（秒）')
+    # 兼容旧版管理端提交的巡检周期，读取配置时统一限制为最长 8 秒。
+    slow_brain_interval: int = Field(default=8, ge=5, le=600, description='连续发言最长合并时间（秒，生效上限 8）')
     slow_brain_threshold: int = Field(default=8, ge=1, le=10, description='默认插话严重度门槛（1-10）')
     slow_brain_cooldown: int = Field(default=180, ge=0, le=3600, description='默认主动插话冷却时长（秒）')
     followup_window: int = Field(default=10, ge=0, le=120, description='追问免唤醒窗口（秒）')

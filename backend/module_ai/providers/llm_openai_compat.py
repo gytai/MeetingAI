@@ -11,13 +11,15 @@ import re
 from collections.abc import AsyncIterator
 from typing import Any
 
-from openai import AsyncOpenAI
+from httpx2 import HTTPError, Limits
+from openai import AsyncOpenAI, DefaultAsyncHttpxClient
 
 from module_ai.providers.base import BaseLLMProvider
 from utils.log_util import logger
 
 _JSON_FENCE_RE = re.compile(r'```(?:json)?\s*([\s\S]*?)```', re.IGNORECASE)
 _STREAM_JSON_TIMEOUT_THRESHOLD = 90.0
+_REALTIME_KEEPALIVE_SECONDS = 30.0
 
 
 def extract_json_object(raw_text: str) -> dict[str, Any]:
@@ -82,18 +84,36 @@ class OpenAICompatLLMProvider(BaseLLMProvider):
         model: str,
         fallback_model: str = '',
         timeout_seconds: float = 45.0,
+        realtime: bool = False,
     ) -> None:
+        """为不同角色保留独立超时，只有会议室的长驻客户端延长连接复用时间。"""
         self.base_url = base_url.strip() or 'https://dashscope.aliyuncs.com/compatible-mode/v1'
         self.api_key = api_key.strip()
         self.model = model.strip() or 'qwen-turbo'
         self.fallback_model = (fallback_model or '').strip()
         self.timeout_seconds = timeout_seconds
+        http_client = None
+        if realtime:
+            # SDK 默认只保留 5 秒空闲连接，覆盖不了连续发言时的 8 秒巡检间隔。
+            http_client = DefaultAsyncHttpxClient(
+                timeout=timeout_seconds,
+                limits=Limits(max_keepalive_connections=2, keepalive_expiry=_REALTIME_KEEPALIVE_SECONDS),
+            )
         self._client = AsyncOpenAI(
             base_url=self.base_url,
             api_key=self.api_key,
             timeout=self.timeout_seconds,
             max_retries=0,
+            http_client=http_client,
         )
+
+    async def aclose(self) -> None:
+        """关闭底层连接池，避免会议结束后仍保留空闲连接。"""
+        try:
+            await self._client.close()
+        except (HTTPError, OSError, RuntimeError) as exc:
+            # 回收旧连接失败时仍然允许新配置生效，不输出含鉴权信息的异常正文。
+            logger.warning(f'关闭会议模型连接失败：{type(exc).__name__}')
 
     async def _collect_stream_json_text(self, kwargs: dict[str, Any]) -> str:
         """使用流式传输收集长 JSON 响应，避免大模型思考或长输出触发 HTTP 空闲读超时。"""

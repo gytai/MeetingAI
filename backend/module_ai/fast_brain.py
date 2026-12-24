@@ -198,11 +198,12 @@ class FastBrain:
             )
             return
 
-        rolling_summary = await _load_rolling_summary(
-            redis, meeting_id, fallback=str(meeting_meta.get('rolling_summary') or '')
+        context_started_at = time.perf_counter()
+        rolling_summary, recent_transcripts, recent_qa_history = await asyncio.gather(
+            _load_rolling_summary(redis, meeting_id, fallback=str(meeting_meta.get('rolling_summary') or '')),
+            _load_recent_transcripts_text(redis, meeting_id),
+            load_recent_qa_history(redis, meeting_id),
         )
-        recent_transcripts = await _load_recent_transcripts_text(redis, meeting_id)
-        recent_qa_history = await load_recent_qa_history(redis, meeting_id)
 
         user_prompt = FAST_BRAIN_USER_TEMPLATE.format(
             meeting_title=meeting_meta.get('title') or '企业内部会议',
@@ -225,36 +226,43 @@ class FastBrain:
                 yield piece
 
         async def _llm_producer() -> None:
+            model_started_at = time.perf_counter()
+
+            async def publish_delta(delta: str) -> None:
+                if not delta:
+                    return
+                if active_turn.first_token_ms is None:
+                    now = time.perf_counter()
+                    active_turn.first_token_ms = max(1, int((now - active_turn.start_ts) * 1000))
+                    # 从收到语音定稿或文字问题开始计时，不记录问题、回答和模型凭证。
+                    logger.info(
+                        f'快对话首字 meeting={meeting_id} turn={active_turn.turn_id} input={active_turn.input_type} '
+                        f'prepare_ms={int((context_started_at - active_turn.start_ts) * 1000)} '
+                        f'context_ms={int((model_started_at - context_started_at) * 1000)} '
+                        f'model_ms={int((now - model_started_at) * 1000)} total_ms={active_turn.first_token_ms}'
+                    )
+                active_turn.full_answer += delta
+                await emit(
+                    'QA_DELTA',
+                    {
+                        'turnId': active_turn.turn_id,
+                        'question': active_turn.question,
+                        'delta': delta,
+                        'accumulatedText': active_turn.full_answer,
+                        'isFinal': False,
+                    },
+                )
+                await tts_queue.put(delta)
+
             try:
-                emitted = False
                 try:
-                    async for delta in llm_provider.chat_stream(
-                        FAST_BRAIN_SYSTEM_PROMPT,
-                        user_prompt,
-                        temperature=0.4,
-                    ):
-                        if not delta:
-                            continue
-                        emitted = True
-                        if active_turn.first_token_ms is None:
-                            active_turn.first_token_ms = max(1, int((time.perf_counter() - active_turn.start_ts) * 1000))
-                        active_turn.full_answer += delta
-                        await emit(
-                            'QA_DELTA',
-                            {
-                                'turnId': active_turn.turn_id,
-                                'question': active_turn.question,
-                                'delta': delta,
-                                'accumulatedText': active_turn.full_answer,
-                                'isFinal': False,
-                            },
-                        )
-                        await tts_queue.put(delta)
+                    async for delta in llm_provider.chat_stream(FAST_BRAIN_SYSTEM_PROMPT, user_prompt, temperature=0.4):
+                        await publish_delta(delta)
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
-                    logger.warning(f'云端快对话脑流式异常，降级本地演示引擎兜底: {type(exc).__name__}: {exc}')
-                    if not emitted:
+                    logger.warning(f'云端快对话脑流式异常: {type(exc).__name__}')
+                    if not active_turn.full_answer:
                         await emit(
                             'ERROR',
                             {
@@ -264,28 +272,9 @@ class FastBrain:
                         )
                         fallback_llm = MockLLMProvider()
                         async for delta in fallback_llm.chat_stream(
-                            FAST_BRAIN_SYSTEM_PROMPT,
-                            user_prompt,
-                            temperature=0.4,
+                            FAST_BRAIN_SYSTEM_PROMPT, user_prompt, temperature=0.4
                         ):
-                            if not delta:
-                                continue
-                            if active_turn.first_token_ms is None:
-                                active_turn.first_token_ms = max(
-                                    1, int((time.perf_counter() - active_turn.start_ts) * 1000)
-                                )
-                            active_turn.full_answer += delta
-                            await emit(
-                                'QA_DELTA',
-                                {
-                                    'turnId': active_turn.turn_id,
-                                    'question': active_turn.question,
-                                    'delta': delta,
-                                    'accumulatedText': active_turn.full_answer,
-                                    'isFinal': False,
-                                },
-                            )
-                            await tts_queue.put(delta)
+                            await publish_delta(delta)
 
                 # 发送最终定稿 QA_DELTA
                 await emit(

@@ -679,7 +679,7 @@
                 {{ testingEngine ? $t('dashboard:engineTesting') : $t('dashboard:engineTest') }}
               </el-button>
               <span class="engine-hint">
-                慢脑周期 {{ aiConfig.slowBrainInterval }}s · 追问窗口 {{ aiConfig.followupWindow }}s
+                巡检最长等待 {{ aiConfig.slowBrainInterval }}s · 追问窗口 {{ aiConfig.followupWindow }}s
               </span>
             </div>
           </template>

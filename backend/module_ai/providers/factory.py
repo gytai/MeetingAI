@@ -8,8 +8,10 @@ AI 能力供应商动态工厂（AIProviderFactory）。
 import asyncio
 import os
 import time
-from collections.abc import Awaitable, Callable
-from typing import Any
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from typing import Any, Literal
 
 import httpx
 from sqlalchemy import select
@@ -18,7 +20,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from module_admin.entity.do.config_do import SysConfig
 from module_ai.providers.aliyun.cosyvoice_tts import AliyunCosyVoiceTTSProvider
 from module_ai.providers.aliyun.paraformer_asr import AliyunParaformerASRProvider, probe_realtime_asr
-from utils.time_util import TimezoneUtil
 from module_ai.providers.base import (
     AIConfigBundle,
     BaseASRProvider,
@@ -29,6 +30,7 @@ from module_ai.providers.edge_tts_provider import EdgeNeuralTTSProvider, clean_t
 from module_ai.providers.llm_openai_compat import OpenAICompatLLMProvider
 from module_ai.providers.mock_providers import MockASRProvider, MockLLMProvider, MockTTSProvider
 from utils.log_util import logger
+from utils.time_util import TimezoneUtil
 
 
 def _parse_int(value: str | None, default: int, *, min_value: int | None = None, max_value: int | None = None) -> int:
@@ -175,7 +177,7 @@ class AIProviderFactory:
             asr_model=kv.get('meeting.ai.asr.model') or 'paraformer-realtime-v2',
             tts_provider=kv.get('meeting.ai.tts.provider') or 'aliyun_cosyvoice',
             tts_voice=kv.get('meeting.ai.tts.voice') or 'cosyvoice-v3-flash:longxiaochun',
-            slow_brain_interval=_parse_int(kv.get('meeting.ai.slow_brain.interval'), 25, min_value=5, max_value=300),
+            slow_brain_interval=_parse_int(kv.get('meeting.ai.slow_brain.interval'), 8, min_value=5, max_value=8),
             slow_brain_threshold=_parse_int(kv.get('meeting.ai.slow_brain.threshold'), 8, min_value=1, max_value=10),
             slow_brain_cooldown=_parse_int(kv.get('meeting.ai.slow_brain.cooldown'), 180, min_value=10, max_value=3600),
             followup_window=_parse_int(kv.get('meeting.ai.followup_window'), 10, min_value=3, max_value=60),
@@ -189,12 +191,13 @@ class AIProviderFactory:
         )
 
     @classmethod
-    def get_llm(cls, cfg: AIConfigBundle, role: str = 'fast') -> BaseLLMProvider:
+    def get_llm(cls, cfg: AIConfigBundle, role: str = 'fast', *, realtime: bool = False) -> BaseLLMProvider:
         """
         根据配置与角色（`fast` 快对话脑 / `strong` 慢思考与纪要脑）获取大模型实例。
 
         :param cfg: AI 配置包
         :param role: `'fast'` 或 `'strong'`
+        :param realtime: 会议室负责在会话结束时关闭可复用连接
         :return: `BaseLLMProvider` 实现
         """
         if cfg.effective_mode == 'mock' or not cfg.llm_api_key:
@@ -207,6 +210,7 @@ class AIProviderFactory:
             model=model_name,
             fallback_model=cfg.llm_fallback_model,
             timeout_seconds=300.0 if role == 'strong' else 30.0,
+            realtime=realtime,
         )
 
     @classmethod
@@ -807,3 +811,60 @@ class AIProviderFactory:
             **feishu_res,
             'message': f'大模型：{llm_message}；飞书：{feishu_res["feishuMessage"]}',
         }
+
+
+@dataclass(slots=True, repr=False)
+class _RealtimeLLMEntry:
+    """配置快照仅用于比较，不能将包含鉴权信息的字段输出到日志。"""
+
+    settings: tuple[str, ...]
+    provider: BaseLLMProvider
+    users: int = 0
+
+    async def aclose(self) -> None:
+        if isinstance(self.provider, OpenAICompatLLMProvider):
+            await self.provider.aclose()
+
+
+class RealtimeLLMClients:
+    """单场会议内按角色复用客户端，避免跨会议共享凭据或连接。"""
+
+    def __init__(self) -> None:
+        """快对话和挑错使用各自的模型及超时。"""
+        self._clients: dict[str, _RealtimeLLMEntry] = {}
+
+    @asynccontextmanager
+    async def acquire(
+        self, cfg: AIConfigBundle, role: Literal['fast', 'strong'] = 'fast'
+    ) -> AsyncGenerator[BaseLLMProvider, None]:
+        """切换配置时停止分配旧客户端，等最后一个使用它的任务退出再关闭。"""
+        settings = (
+            cfg.effective_mode,
+            cfg.llm_provider,
+            cfg.llm_base_url,
+            cfg.llm_api_key,
+            cfg.llm_strong_model if role == 'strong' else cfg.llm_fast_model,
+            cfg.llm_fallback_model,
+        )
+        entry = self._clients.get(role)
+        previous = None
+        if entry is None or entry.settings != settings:
+            previous = entry
+            entry = _RealtimeLLMEntry(settings, AIProviderFactory.get_llm(cfg, role=role, realtime=True))
+            self._clients[role] = entry
+
+        # 首次 await 前先完成替换与计数，避免同一事件循环中另一个任务提前关闭新连接。
+        entry.users += 1
+        try:
+            if previous is not None and previous.users == 0:
+                await previous.aclose()
+            yield entry.provider
+        finally:
+            entry.users -= 1
+            if entry.users == 0 and self._clients.get(role) is not entry:
+                await entry.aclose()
+
+    async def aclose(self) -> None:
+        """断开后清空当前缓存，允许同一场会议重连时创建新客户端。"""
+        clients, self._clients = self._clients, {}
+        await asyncio.gather(*(entry.aclose() for entry in clients.values() if entry.users == 0))

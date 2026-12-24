@@ -199,14 +199,18 @@
 | `SESSION_READY` | `{ "meetingId": 1001, "title": "...", "state": "LISTENING", "wakeWord": "小美同学", "interjectMode": "2", "providerMode": "mock", "rollingSummary": "..." }` | 握手成功后立即下发当前会议快照与 AI 运行模式 |
 | `TRANSCRIPT_UPDATE` | `{ "transcriptId": 88, "seqNo": 12, "speakerLabel": "张三", "content": "我们Q2硬件采购打算批15万...", "startMs": 42000, "endMs": 46500, "isFinal": true }` | 实时字幕上屏（`isFinal=false` 覆盖当前临时行，`true` 固化） |
 | `AVATAR_STATE` | `{ "state": "speaking", "emotion": "friendly", "reason": "answering_query", "turnId": "t_101", "followupRemainSec": 0 }` | 驱动 2D 数字人切换状态与表情（`listening` / `thinking` / `speaking` / `alert` / `followup`） |
+| `QA_STARTED` | `{ "turnId": "t_101", "question": "预算超了吗？", "askerLabel": "张三", "inputType": "voice" \| "followup" \| "text" \| "quick_summary" }` | 快问答受理后**首字之前**立即下发，前端可先行渲染“小美同学正在回答”占位（快捷指令“总结刚才 5 分钟”走 `quick_summary`，界面显示“正在思考”）；计时起点为收到语音定稿或文字提问的时刻（含预处理） |
 | `QA_DELTA` | `{ "turnId": "t_101", "question": "预算超了吗？", "delta": "根据刚才记录，", "accumulatedText": "根据刚才记录，", "isFinal": false }` | 快对话脑流式吐字，前端实时展示在对话气泡里 |
 | `TTS_AUDIO` | `{ "turnId": "t_101", "seq": 1, "text": "根据刚才记录，总预算超了5万元。", "audioBase64": "...", "audioFormat": "mp3" \| "pcm" \| "browser_tts", "durationMs": 2200, "lipSyncLevels": [0.1, 0.7, 0.9, 0.4, 0.2], "charStart": 0, "charEnd": 17, "isEnd": false }` | 流式语音切片 + 口型振幅包络 + 对应字符偏移区间（`charStart..charEnd` 用于打断时精确计算已播字数；当无云端 TTS 时 `audioFormat="browser_tts"`，前端自动用 Web Speech API 播报并同步动画） |
 | `QA_DONE` | `{ "turnId": "t_101", "qaId": 15, "fullAnswer": "...", "spokenAnswer": "...", "wasInterrupted": false, "firstTokenMs": 320 }` | 本轮回答正常结束落库回执 |
 | `INTERRUPTED_ACK` | `{ "turnId": "t_101", "spokenAnswer": "根据刚才记录，总预算超了...", "discardedChars": 42, "state": "FOLLOWUP" }` | 打断急刹车确认，告知前端后端已取消上游任务并截断记忆 |
-| `PROACTIVE_INSIGHT` | `{ "insightId": 9, "category": "data_anomaly", "severity": 9, "title": "预算超出预设红线 5 万元", "content": "...", "spokenScript": "不好意思打断一下，刚才提到的15万预算比会前定的10万红线超了5万，要不要确认一下？", "triggerQuote": "硬件采购打算批15万", "notifyType": "2", "cooldownSeconds": 180 }` | 慢思考脑巡检结果推送：`notifyType=0` 进侧边栏，`1` 弹窗+数字人举手，`2` 弹窗+自动进入语音播报 |
+| `PROACTIVE_INSIGHT` | `{ "insightId": 9, "category": "data_anomaly", "severity": 9, "title": "预算超出预设红线 5 万元", "content": "...", "spokenScript": "不好意思打断一下，刚才提到的15万预算比会前定的10万红线超了5万，要不要确认一下？", "triggerQuote": "硬件采购打算批15万", "notifyType": "1", "cooldownSeconds": 180 }` | 慢思考脑巡检结果推送：初次下发 `notifyType` 只会是 `0`（进侧边栏）或 `1`（弹窗+数字人举手），`2` 仅在语音确认后由 `INSIGHT_VOICE_CONFIRMED` 升级出现。**卡片先落库下发**（`insightId` 为真实主键，可直接采纳/忽略），随后再在后台等待语音插话时机 |
+| `INSIGHT_VOICE_CONFIRMED` | `{ "insightId": 9, "notifyType": "2" }` | 提醒卡通过喘气间隙与冷却检查、且语音播报任务成功安排后下发，前端将该卡升级为语音播报态；若此时快问答进行中，问答优先，卡片保持弹窗态、不会收到本确认 |
 | `ROLLING_SUMMARY` | `{ "summary": "当前已确认议题：...", "updatedAt": "2026-12-17T11:25:00Z", "turnCount": 14 }` | 慢思考脑滚动压缩后的阶段摘要更新 |
 | `ERROR` | `{ "code": "PROVIDER_FALLBACK", "message": "云端模型响应超时，已自动切换至备用引擎" }` | 非致命告警或错误提示 |
 | `PONG` | `{ "ts": 1765969200000 }` | 心跳响应 |
+
+> **巡检触发规则（2/8 秒）**：首句定稿后等 2 秒合并发言；持续发言自首句定稿起最迟 8 秒触发，临时字幕（`isFinal=false`）只延长当前批次等待、不单独启动模型。`meeting.ai.slow_brain.interval` 生效区间 5~8 秒，旧配置 25 按 8 处理。同场巡检不并发，推理期间的新发言排队为下一批、不丢失；`CONTROL.trigger_slow_brain` 手动触发跳过等待立即执行。快问答（`QA_STARTED`/`QA_DELTA`）与主动语音插话冲突时问答优先。
 
 ---
 

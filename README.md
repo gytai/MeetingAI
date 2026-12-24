@@ -75,7 +75,7 @@
 ### 2. 快 / 慢双脑推理引擎与三道防打扰阀门
 
 - **前台快对话脑（Fast Brain）**：绑定低延迟模型（如 `qwen-turbo`），融合实时滚动摘要与近期原话，流式应答现场语音/文字提问。
-- **后台慢思考脑（Slow Brain）**：按周期（默认 25s）用强推理模型（如 `qwen-plus`）完成滚动摘要压缩与合理性巡检，围绕逻辑矛盾、数据异常、排期冲突、遗漏风险、预设规则与常识事实给出 1–10 分严重度评估。
+- **后台慢思考脑（Slow Brain）**：首句定稿后等 2 秒合并发言、持续发言最迟 8 秒触发（旧配置 25s 按 8s 处理，5~8s 可调），用强推理模型（如 `qwen-plus`）完成滚动摘要压缩与合理性巡检，围绕逻辑矛盾、数据异常、排期冲突、遗漏风险、预设规则与常识事实给出 1–10 分严重度评估；提醒卡先落库下发，再等待语音插话时机。
 - **三道防打扰冷静阀门**：严重度门槛（默认 ≥ 8 分）+ 主动插话冷却锁（Redis TTL，默认 180s）+ 1.5s 人声喘气间隙检测；支持「关闭 / 仅弹窗举手 / 允许主动语音插话」三种策略实时切换，并支持参会人对观点标记「采纳 / 忽略」。
 
 ### 3. 实时神经声纹分离与个人 5 秒声纹建档
@@ -379,7 +379,7 @@ pnpm run dev:h5        # 或 dev:mp-weixin / build:h5 / build:mp-weixin
 | **快/慢/兜底模型** | `meeting.ai.llm.fast_model` / `strong_model` / `fallback_model` | `qwen-turbo` / `qwen-plus` / `qwen-turbo` | 实时对话 / 慢思考与纪要 / 异常降级 |
 | **流式 ASR** | `meeting.ai.asr.provider` / `asr.model` | `aliyun_paraformer` / `paraformer-realtime-v2` | 实时与离线语音识别 |
 | **流式 TTS** | `meeting.ai.tts.provider` / `tts.voice` | `aliyun_cosyvoice` / `cosyvoice-v3-flash:longxiaochun` | 数字人语音合成（可选 `browser_tts`） |
-| **双脑与追问** | `meeting.ai.slow_brain.interval` / `threshold` / `cooldown` / `followup_window` | `25` / `8` / `180` / `10` | 巡检周期（秒）、严重度门槛、冷却（秒）、免唤醒追问窗口（秒） |
+| **双脑与追问** | `meeting.ai.slow_brain.interval` / `threshold` / `cooldown` / `followup_window` | `8` / `8` / `180` / `10` | 连续发言最长合并时间（秒，生效上限 8，旧值 25 按 8 处理）、严重度门槛、冷却（秒）、免唤醒追问窗口（秒） |
 | **飞书模式与凭据** | `meeting.feishu.mode` / `app_id` / `app_secret` / `default_chat_id` | `mock` / *(空)* / *(空)* / `oc_demo_product_group` | 模式支持 `mock` / `webhook` / `real`；支持扫码绑定 |
 | **飞书群机器人** | `meeting.feishu.webhook_url` / `webhook_secret` | *(空)* | Webhook 模式推送与测试卡片 |
 | **推送通道开关** | `meeting.push.feishu.enabled` / `meeting.push.wecom.enabled` | `1` / `0` | 独立控制飞书与企业微信的纪要推送与待办催办 |

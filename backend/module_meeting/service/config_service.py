@@ -34,7 +34,7 @@ class MeetingConfigService:
         ('asr_model', 'meeting.ai.asr.model', '会议AI-ASR模型名称', 'paraformer-realtime-v2', False),
         ('tts_provider', 'meeting.ai.tts.provider', '会议AI-TTS语音合成供应商', 'aliyun_cosyvoice', False),
         ('tts_voice', 'meeting.ai.tts.voice', '会议AI-TTS模型与音色', 'cosyvoice-v3-flash:longxiaochun', False),
-        ('slow_brain_interval', 'meeting.ai.slow_brain.interval', '会议AI-慢思考触发间隔(秒)', '25', False),
+        ('slow_brain_interval', 'meeting.ai.slow_brain.interval', '会议AI-连续发言最长合并时间(秒)', '8', False),
         ('slow_brain_threshold', 'meeting.ai.slow_brain.threshold', '会议AI-默认插话严重度门槛', '8', False),
         ('slow_brain_cooldown', 'meeting.ai.slow_brain.cooldown', '会议AI-默认主动插话冷却(秒)', '180', False),
         ('followup_window', 'meeting.ai.followup_window', '会议AI-追问免唤醒窗口(秒)', '10', False),
@@ -155,6 +155,8 @@ class MeetingConfigService:
                     data[field_name] = int(default_val)
                 if field_name == 'remind_upcoming_lead_minutes':
                     data[field_name] = max(1, min(120, int(data[field_name])))
+                elif field_name == 'slow_brain_interval':
+                    data[field_name] = max(5, min(8, data[field_name]))
             else:
                 data[field_name] = raw_val
 
@@ -211,6 +213,7 @@ class MeetingConfigService:
         """
         existing_map = await cls._fetch_meeting_configs(query_db)
         submitted = config_model.model_dump()
+        submitted['slow_brain_interval'] = min(8, config_model.slow_brain_interval)
         now = TimezoneUtil.utc_now()
 
         try:
@@ -244,6 +247,11 @@ class MeetingConfigService:
         except Exception as exc:
             await query_db.rollback()
             raise exc
+
+        # 本进程的在线会议下一轮立即使用新配置，其他进程在短缓存过期后同步。
+        from module_ai.session_manager import meeting_session_manager  # noqa: PLC0415
+
+        meeting_session_manager.invalidate_ai_config()
 
         # 若手动修改了飞书 AppID / AppSecret，自动同步最新机器人名称与头像
         submitted_app_id = str(submitted.get('feishu_app_id') or '').strip()
@@ -286,14 +294,6 @@ class MeetingConfigService:
         # 刷新 Redis 系统配置缓存，确保全系统生效
         if redis is not None:
             await RedisUtil.init_sys_config(redis)
-
-        # 触发 Provider 工厂重新加载配置
-        try:
-            from module_ai.providers.factory import AIProviderFactory  # noqa: PLC0415
-
-            await AIProviderFactory.load_config(query_db)
-        except Exception as exc:
-            logger.warning(f'AIProviderFactory 重新加载配置时出现提示: {exc}')
 
         return await cls.get_ai_config_services(query_db)
 

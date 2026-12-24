@@ -25,7 +25,7 @@ from module_ai.fast_brain import ActiveTurn, FastBrain, append_recent_qa
 from module_ai.offline_transcriber import allocate_recording_path
 from module_ai.prompts import detect_wake_word, is_followup_exit
 from module_ai.providers.base import AIConfigBundle, TranscriptChunk
-from module_ai.providers.factory import AIProviderFactory
+from module_ai.providers.factory import AIProviderFactory, RealtimeLLMClients
 from module_ai.slow_brain import SlowBrain
 from module_ai.transcript_merger import join_transcript_text, should_merge_transcript
 from utils.log_util import logger
@@ -34,6 +34,9 @@ from utils.time_util import TimezoneUtil
 _REDIS_STATE_TTL_SECONDS = 4 * 3600
 _RECENT_TURNS_MAX_ITEMS = 30
 _MIN_RECORDING_PCM_BYTES = 9600  # 约 0.3 秒 @ 16kHz 16-bit mono
+_SLOW_QUIET_SECONDS = 2.0
+_SLOW_MAX_WAIT_SECONDS = 8.0
+_AI_CONFIG_TTL_SECONDS = 15
 
 
 def _now_ms() -> int:
@@ -52,6 +55,9 @@ class MeetingSession:
     followup_timer_task: asyncio.Task[Any] | None = None
     alert_reset_task: asyncio.Task[Any] | None = None
     asr_task: asyncio.Task[Any] | None = None
+    # 后台待播语音检查任务：每场最多一个，较新高危候选可取代旧候选
+    pending_voice_task: asyncio.Task[Any] | None = None
+    pending_voice_severity: int = 0
     audio_queue: asyncio.Queue[bytes | None] | None = None
     active_turn: ActiveTurn | None = None
     last_turn: ActiveTurn | None = None
@@ -63,7 +69,14 @@ class MeetingSession:
     new_final_turns_since_slow: int = 0
     last_speech_ts_ms: int = 0
     redis: Any = None
-    slow_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    slow_changed: asyncio.Event = field(default_factory=asyncio.Event)
+    slow_first_pending_at: float | None = None
+    slow_last_speech_at: float = 0.0
+    slow_forced: bool = False
+    ai_config: AIConfigBundle | None = field(default=None, repr=False)
+    config_expires_at: float = 0.0
+    config_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
+    llm_clients: RealtimeLLMClients = field(default_factory=RealtimeLLMClients, repr=False)
     speaker_aliases: dict[str, str] = field(default_factory=dict)
     # 在线双轨录音留存上下文（无论云端 ASR/LLM 是否可达，均完整保存多段 WAV）
     recording_writer: wave.Wave_write | None = None
@@ -78,6 +91,34 @@ class MeetingSession:
     asr_available: bool = True
     llm_available: bool = True
     service_status_reason: str = ''
+
+    def queue_inspection(self, *, force: bool = False, final_at: float | None = None) -> None:
+        """合并等待中的巡检，手动触发只唤醒同一个工作协程。"""
+        now = time.perf_counter() if final_at is None else final_at
+        if self.slow_first_pending_at is None:
+            self.slow_first_pending_at = now
+        if final_at is not None:
+            self.new_final_turns_since_slow += 1
+            self.slow_last_speech_at = now
+        self.slow_forced |= force
+        self.slow_changed.set()
+
+    def inspection_delay(self, now: float) -> float:
+        """从首句定稿起限制总等待时间，持续说话也不能无限延后。"""
+        if self.slow_forced or self.slow_first_pending_at is None:
+            return 0.0
+        max_wait = _SLOW_MAX_WAIT_SECONDS
+        if self.ai_config is not None:
+            max_wait = min(max_wait, self.ai_config.slow_brain_interval)
+        deadline = min(self.slow_first_pending_at + max_wait, self.slow_last_speech_at + _SLOW_QUIET_SECONDS)
+        return max(0.0, deadline - now)
+
+    def reset_inspection(self) -> None:
+        self.slow_first_pending_at = None
+        self.slow_last_speech_at = 0.0
+        self.new_final_turns_since_slow = 0
+        self.slow_forced = False
+        self.slow_changed.clear()
 
 
 class MeetingSessionManager:
@@ -109,7 +150,7 @@ class MeetingSessionManager:
         session = self._get_or_create_session(meeting_id, redis=redis)
         session.state = 'LISTENING'
         session.started_epoch_ms = _now_ms()
-        session.new_final_turns_since_slow = 0
+        session.reset_inspection()
         session.last_final_transcript = None
         await self._load_meeting_meta(session)
 
@@ -197,7 +238,7 @@ class MeetingSessionManager:
                 session.started_epoch_ms = _now_ms()
 
         session.websockets.add(websocket)
-        cfg = await self._load_ai_config()
+        cfg = await self._load_ai_config(session)
 
         if redis is not None:
             try:
@@ -466,7 +507,7 @@ class MeetingSessionManager:
             )
 
         session.active_turn = None
-        cfg = await self._load_ai_config()
+        cfg = await self._load_ai_config(session)
 
         # 4. 切换至 FOLLOWUP 并广播确认信令
         await self._set_state(
@@ -542,7 +583,7 @@ class MeetingSessionManager:
                 session.meeting_meta['wake_word'] = wake_val[:32]
                 await self._update_meeting_field(session.meeting_id, 'wake_word', wake_val[:32])
         elif action == 'trigger_slow_brain':
-            asyncio.create_task(self._run_slow_brain_once(session, force=True))
+            session.queue_inspection(force=True)
         elif action == 'mute_avatar':
             await self._cancel_followup_timer(session)
             if session.active_fast_task is not None and not session.active_fast_task.done():
@@ -602,6 +643,7 @@ class MeetingSessionManager:
         *,
         trigger_slow_brain: bool = False,
     ) -> None:
+        received_at = time.perf_counter()
         await self._touch_last_speech_ts(session)
 
         resolved_speaker = session.speaker_aliases.get(chunk.speaker_label, chunk.speaker_label)
@@ -662,13 +704,10 @@ class MeetingSessionManager:
                 broadcast_content = merged_content
                 broadcast_start_ms = merged_start_ms
                 broadcast_end_ms = merged_end_ms
-                if len(chunk.content.strip()) >= 6:
-                    session.new_final_turns_since_slow += 1
             else:
                 session.seq_no += 1
                 seq_no = session.seq_no
                 transcript_id = await self._persist_transcript(session.meeting_id, seq_no, chunk)
-                session.new_final_turns_since_slow += 1
                 if session.recording_writer is not None and chunk.source_type == 'realtime':
                     session.recording_live_turns += 1
                 await self._push_recent_turn_redis(session, seq_no, transcript_id, chunk)
@@ -684,6 +723,11 @@ class MeetingSessionManager:
                     }
                 else:
                     session.last_final_transcript = None
+            # 合并片段也可能只有一个关键数字。写入上下文后才允许巡检读取。
+            session.queue_inspection(force=trigger_slow_brain, final_at=received_at)
+        elif session.slow_first_pending_at is not None:
+            # 临时字幕只延长当前批次的停顿等待，不能单独启动模型。
+            session.slow_last_speech_at = received_at
 
         await self._broadcast(
             session,
@@ -712,6 +756,7 @@ class MeetingSessionManager:
                 question=extracted_question,
                 asker=chunk.speaker_label,
                 input_type='voice',
+                received_at=received_at,
             )
         elif session.state == 'FOLLOWUP':
             if is_followup_exit(chunk.content):
@@ -730,10 +775,8 @@ class MeetingSessionManager:
                     question=chunk.content,
                     asker=chunk.speaker_label,
                     input_type='followup',
+                    received_at=received_at,
                 )
-
-        if trigger_slow_brain:
-            asyncio.create_task(self._run_slow_brain_once(session, force=True))
 
     async def _launch_fast_brain_query(
         self,
@@ -742,7 +785,9 @@ class MeetingSessionManager:
         question: str,
         asker: str,
         input_type: str,
+        received_at: float | None = None,
     ) -> None:
+        started_at = time.perf_counter() if received_at is None else received_at
         await self._cancel_followup_timer(session)
         await self._cancel_alert_reset(session)
 
@@ -754,42 +799,52 @@ class MeetingSessionManager:
             except (asyncio.CancelledError, Exception):
                 pass
 
-        cfg = await self._load_ai_config()
-        llm_provider = AIProviderFactory.get_llm(cfg, role='fast')
-        tts_provider = AIProviderFactory.get_tts(cfg)
-
         turn_id = f't_{uuid.uuid4().hex[:10]}'
         active_turn = ActiveTurn(
             turn_id=turn_id,
             question=question,
             asker=asker,
             input_type=input_type,
-            start_ts=time.perf_counter(),
+            start_ts=started_at,
         )
         session.active_turn = active_turn
         session.last_turn = active_turn
 
         async def _runner() -> None:
             try:
-                await FastBrain.answer_query(
-                    meeting_id=session.meeting_id,
-                    meeting_meta=session.meeting_meta,
-                    active_turn=active_turn,
-                    cfg=cfg,
-                    llm_provider=llm_provider,
-                    tts_provider=tts_provider,
-                    redis=session.redis,
-                    emit=lambda mtype, data: self._broadcast(session, mtype, data),
-                    set_state=lambda st, **kw: self._set_state(session, st, **kw),
-                    persist_qa=lambda t, spoken, interrupted, cidx, ams: self._persist_qa_log(
-                        session,
-                        turn=t,
-                        spoken_answer=spoken,
-                        was_interrupted=interrupted,
-                        interrupted_char_idx=cidx,
-                        interrupted_audio_ms=ams,
-                    ),
+                # 先给所有参会端一个稳定的轮次，再等待配置、模型和上下文。
+                await self._broadcast(
+                    session,
+                    'QA_STARTED',
+                    {
+                        'turnId': turn_id,
+                        'question': question or session.meeting_meta.get('wake_word') or '小美同学',
+                        'askerLabel': asker,
+                        'inputType': input_type,
+                    },
                 )
+                cfg = await self._load_ai_config(session)
+                tts_provider = AIProviderFactory.get_tts(cfg)
+                async with session.llm_clients.acquire(cfg, role='fast') as llm_provider:
+                    await FastBrain.answer_query(
+                        meeting_id=session.meeting_id,
+                        meeting_meta=session.meeting_meta,
+                        active_turn=active_turn,
+                        cfg=cfg,
+                        llm_provider=llm_provider,
+                        tts_provider=tts_provider,
+                        redis=session.redis,
+                        emit=lambda mtype, data: self._broadcast(session, mtype, data),
+                        set_state=lambda st, **kw: self._set_state(session, st, **kw),
+                        persist_qa=lambda t, spoken, interrupted, cidx, ams: self._persist_qa_log(
+                            session,
+                            turn=t,
+                            spoken_answer=spoken,
+                            was_interrupted=interrupted,
+                            interrupted_char_idx=cidx,
+                            interrupted_audio_ms=ams,
+                        ),
+                    )
                 # 正常回答完毕进入 FOLLOWUP 窗口倒计时
                 self._schedule_followup_timer(session, cfg.followup_window)
             except asyncio.CancelledError:
@@ -799,7 +854,7 @@ class MeetingSessionManager:
                 await self._broadcast(
                     session,
                     'ERROR',
-                    {'code': 'FAST_BRAIN_ERROR', 'message': f'小美回答时出现异常：{str(exc)[:120]}'},
+                    {'code': 'FAST_BRAIN_ERROR', 'turnId': turn_id, 'message': '小美回答时出现异常，请稍后再试。'},
                 )
                 await self._set_state(
                     session,
@@ -815,17 +870,50 @@ class MeetingSessionManager:
 
         session.active_fast_task = asyncio.create_task(_runner())
 
-    async def _launch_proactive_voice(self, session: MeetingSession, insight: dict[str, Any]) -> None:
-        """为高危主动观点（notifyType='2'）启动可被打断的语音插话协程。"""
-        if session.active_fast_task is not None and not session.active_fast_task.done():
-            return
+    def _proactive_voice_slot_free(self, session: MeetingSession, *, since_speech_ts_ms: int | None = None) -> bool:
+        """
+        主动插话守卫：会话仍在 LISTENING、插话开启、快问答未占用，且没有新讲话。
 
-        cfg = await self._load_ai_config()
+        :param since_speech_ts_ms: 传入守卫前的最后讲话时间戳，用于识别等待期间的新发言。
+        """
+        return (
+            session.state == 'LISTENING'
+            and str(session.meeting_meta.get('interject_mode') or '2') == '2'
+            and not (session.active_fast_task is not None and not session.active_fast_task.done())
+            and (since_speech_ts_ms is None or session.last_speech_ts_ms <= since_speech_ts_ms)
+        )
+
+    async def _launch_proactive_voice(self, session: MeetingSession, insight: dict[str, Any]) -> bool:
+        """
+        为高危主动观点（notifyType='2'）启动可被打断的语音插话协程。
+
+        最后一次 await 是把卡片升级为语音态的落库（mark_voice_confirmed），落库返回后
+        必须再复核一次守卫：期间可能新到快问答或新讲话，此时让路并把卡片降回弹窗态；
+        守卫通过后才写语音标记、写冷却锁并广播 INSIGHT_VOICE_CONFIRMED，避免误标。
+        """
+        cfg = await self._load_ai_config(session)
+        # 快问答优先：等待喘气间隙期间可能已有快问答在播，或主持人已关闭插话
+        if not self._proactive_voice_slot_free(session):
+            return False
+
         tts_provider = AIProviderFactory.get_tts(cfg)
         turn_id = f't_ins_{uuid.uuid4().hex[:8]}'
         script = str(insight.get('spokenScript') or '').strip()
         if not script:
-            return
+            return False
+
+        insight_id = int(insight.get('insightId') or 0)
+        if not insight_id:
+            return False
+        # 安排成功前的最后一步落库升级：卡片已被采纳/忽略时不再插话，也不误标
+        speech_ts_before_mark = session.last_speech_ts_ms
+        if not await SlowBrain.mark_voice_confirmed(session.meeting_id, insight_id):
+            return False
+        # 落库窗口内快问答可能抢先进场：让路时不覆盖用户轮次，也不写冷却锁与确认广播，
+        # 并把刚升级的本卡片降回弹窗态（仅限本会议本卡片且当前仍为语音态）。
+        if not self._proactive_voice_slot_free(session, since_speech_ts_ms=speech_ts_before_mark):
+            await SlowBrain.restore_voice_pending(session.meeting_id, insight_id)
+            return False
 
         active_turn = ActiveTurn(
             turn_id=turn_id,
@@ -834,7 +922,7 @@ class MeetingSessionManager:
             input_type='voice',
             start_ts=time.perf_counter(),
             is_proactive=True,
-            insight_id=int(insight.get('insightId') or 0) or None,
+            insight_id=insight_id,
         )
         session.active_turn = active_turn
         session.last_turn = active_turn
@@ -867,53 +955,45 @@ class MeetingSessionManager:
                     session.active_turn = None
 
         session.active_fast_task = asyncio.create_task(_runner())
-
-    async def _slow_brain_loop(self, session: MeetingSession) -> None:
-        """后台慢思考定时巡检协程：每 interval 秒且新增定稿发言 >= 2 句时触发一次。"""
-        try:
-            while session.websockets:
-                cfg = await self._load_ai_config()
-                await asyncio.sleep(max(5, cfg.slow_brain_interval))
-                if not session.websockets:
-                    break
-                if session.new_final_turns_since_slow >= 2:
-                    await self._run_slow_brain_once(session, force=False)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            logger.warning(f'会议 {session.meeting_id} 慢思考循环异常退出: {exc}')
-
-    async def _run_slow_brain_once(self, session: MeetingSession, *, force: bool = False) -> None:
-        if session.slow_lock.locked() and not force:
-            return
-        async with session.slow_lock:
-            if not force and session.new_final_turns_since_slow < 2:
-                return
-            session.new_final_turns_since_slow = 0
-            cfg = await self._load_ai_config()
-            strong_llm = AIProviderFactory.get_llm(cfg, role='strong')
+        # 冷却锁与确认广播都放在播报任务安排成功之后，避免取消任务导致误标
+        if session.redis is not None:
             try:
-                outcome = await SlowBrain.inspect(
-                    meeting_id=session.meeting_id,
-                    meeting_meta=session.meeting_meta,
-                    cfg=cfg,
-                    llm_provider=strong_llm,
-                    redis=session.redis,
-                    emit=lambda mtype, data: self._broadcast(session, mtype, data),
-                    get_state=lambda: session.state,
-                    get_last_speech_ts_ms=lambda: session.last_speech_ts_ms,
+                await session.redis.set(
+                    f'meeting:{session.meeting_id}:cooldown',
+                    '1',
+                    ex=max(10, int(insight.get('cooldownSeconds') or 0)),
                 )
-            except asyncio.CancelledError:
-                raise
             except Exception as exc:
-                logger.warning(f'慢思考单次巡检异常: meeting={session.meeting_id}: {exc}')
-                return
+                logger.debug(f'写入冷却锁异常: {exc}')
+        await self._broadcast(session, 'INSIGHT_VOICE_CONFIRMED', {'insightId': insight_id, 'notifyType': '2'})
+        return True
 
-            voice_interject = outcome.get('voice_interject')
-            insights = outcome.get('insights') or []
-            if voice_interject is not None:
-                await self._launch_proactive_voice(session, voice_interject)
-            elif any(str(item.get('notifyType')) == '1' for item in insights):
+    def _schedule_pending_voice(self, session: MeetingSession, candidate: dict[str, Any]) -> None:
+        """把待语音确认候选交给后台任务：每场最多一个，较新高危可取代旧候选。"""
+        severity = int(candidate.get('severity') or 0)
+        old_task = session.pending_voice_task
+        if old_task is not None and not old_task.done():
+            if severity <= session.pending_voice_severity:
+                # 只播最高分：旧候选仍优先，低分新候选直接丢弃
+                return
+            old_task.cancel()
+        session.pending_voice_severity = severity
+        session.pending_voice_task = asyncio.create_task(self._pending_voice_runner(session, candidate))
+
+    async def _pending_voice_runner(self, session: MeetingSession, candidate: dict[str, Any]) -> None:
+        """后台待播检查：等插话空隙成功后才安排语音并标记，不占用巡检协程。"""
+        current = asyncio.current_task()
+        try:
+            slot_ok = await SlowBrain.wait_voice_slot(
+                meeting_id=session.meeting_id,
+                meeting_meta=session.meeting_meta,
+                candidate=candidate,
+                redis=session.redis,
+                get_state=lambda: session.state,
+                get_last_speech_ts_ms=lambda: session.last_speech_ts_ms,
+            )
+            if not slot_ok:
+                # 未拿到插话空隙：与旧版“确认失败”一致，降级为弹窗举手提醒
                 if session.state == 'LISTENING':
                     await self._set_state(
                         session,
@@ -924,6 +1004,81 @@ class MeetingSessionManager:
                         followup_remain_sec=0,
                     )
                     self._schedule_alert_reset(session, delay_sec=5.0)
+                return
+            await self._launch_proactive_voice(session, candidate)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning(f'待播语音确认异常: meeting={session.meeting_id}: {type(exc).__name__}: {exc}')
+        finally:
+            if session.pending_voice_task is current:
+                session.pending_voice_task = None
+
+    async def _slow_brain_loop(self, session: MeetingSession) -> None:
+        """每场会议只有一个巡检协程。推理期间的新发言合并为下一批，避免乱序覆盖摘要。"""
+        while session.websockets:
+            if session.slow_first_pending_at is None:
+                await session.slow_changed.wait()
+            session.slow_changed.clear()
+            queued_at = session.slow_first_pending_at
+            if queued_at is None:
+                continue
+            delay = session.inspection_delay(time.perf_counter())
+            if delay > 0:
+                try:
+                    await asyncio.wait_for(session.slow_changed.wait(), timeout=delay)
+                except TimeoutError:
+                    pass
+                # 超时后重新核对临时字幕是否延长了等待，新定稿或手动巡检会提前唤醒。
+                continue
+
+            session.reset_inspection()
+            try:
+                await self._run_slow_brain_once(session, queued_at=queued_at)
+            except Exception as exc:
+                logger.warning(f'慢思考单次巡检异常: meeting={session.meeting_id}: {type(exc).__name__}')
+
+    async def _run_slow_brain_once(self, session: MeetingSession, *, queued_at: float) -> None:
+        started_at = time.perf_counter()
+
+        async def emit(msg_type: str, payload: dict[str, Any]) -> None:
+            await self._broadcast(session, msg_type, payload)
+            if msg_type == 'PROACTIVE_INSIGHT':
+                sent_at = time.perf_counter()
+                logger.info(
+                    f'慢脑卡片 meeting={session.meeting_id} insight={payload.get("insightId")} '
+                    f'queue_ms={int((started_at - queued_at) * 1000)} '
+                    f'inspect_ms={int((sent_at - started_at) * 1000)} total_ms={int((sent_at - queued_at) * 1000)}'
+                )
+
+        cfg = await self._load_ai_config(session)
+        async with session.llm_clients.acquire(cfg, role='strong') as strong_llm:
+            outcome = await SlowBrain.inspect(
+                meeting_id=session.meeting_id,
+                meeting_meta=session.meeting_meta,
+                cfg=cfg,
+                llm_provider=strong_llm,
+                redis=session.redis,
+                emit=emit,
+                get_state=lambda: session.state,
+                get_last_speech_ts_ms=lambda: session.last_speech_ts_ms,
+                defer_voice=True,
+            )
+        voice_candidate = outcome.get('voice_candidate')
+        insights = outcome.get('insights') or []
+        if voice_candidate is not None:
+            # 语音等待已移出巡检协程：下轮模型分析或手动巡检可立即开始
+            self._schedule_pending_voice(session, voice_candidate)
+        elif session.state == 'LISTENING' and any(str(item.get('notifyType')) == '1' for item in insights):
+            await self._set_state(
+                session,
+                'ALERT',
+                emotion='alert',
+                reason='proactive_card_alert',
+                turn_id='',
+                followup_remain_sec=0,
+            )
+            self._schedule_alert_reset(session, delay_sec=5.0)
 
     # ------------------------------------------------------------------
     # ASR 流式监听管线与在线双轨录音留存
@@ -1285,7 +1440,7 @@ class MeetingSessionManager:
     async def _ensure_asr_pipeline(self, session: MeetingSession, sample_rate: int = 16000) -> None:
         if session.asr_task is not None and not session.asr_task.done():
             return
-        cfg = await self._load_ai_config()
+        cfg = await self._load_ai_config(session)
         known_speakers = await self._load_known_speakers(session.meeting_id)
 
         async def _on_asr_status(available: bool, reason: str) -> None:
@@ -1433,6 +1588,7 @@ class MeetingSessionManager:
         tasks = [
             session.active_fast_task,
             session.slow_loop_task,
+            session.pending_voice_task,
             session.followup_timer_task,
             session.alert_reset_task,
             session.asr_task,
@@ -1445,12 +1601,18 @@ class MeetingSessionManager:
             await asyncio.gather(*active_tasks, return_exceptions=True)
         session.active_fast_task = None
         session.slow_loop_task = None
+        session.pending_voice_task = None
+        session.pending_voice_severity = 0
+        session.reset_inspection()
+        session.ai_config = None
         session.followup_timer_task = None
         session.alert_reset_task = None
         session.asr_task = None
         session.audio_queue = None
         session.active_turn = None
         session.last_final_transcript = None
+        # 模型池关闭放在所有字段复位之后，避免关闭期间读到半复位状态
+        await session.llm_clients.aclose()
 
     # ------------------------------------------------------------------
     # WebSocket 发送与广播
@@ -1479,14 +1641,27 @@ class MeetingSessionManager:
     # Redis 与数据库持久化（原生 SQLAlchemy text() 零循环依赖）
     # ------------------------------------------------------------------
 
+    def invalidate_ai_config(self) -> None:
+        for session in self._sessions.values():
+            session.ai_config = None
+            session.config_expires_at = 0.0
+
     @staticmethod
-    async def _load_ai_config() -> AIConfigBundle:
-        try:
-            async with DataSourceRegistry.session(log_sql=False) as db:
-                return await AIProviderFactory.load_config(db)
-        except Exception as exc:
-            logger.warning(f'读取 AI 配置失败，降级使用默认 mock 配置: {exc}')
-            return AIConfigBundle()
+    async def _load_ai_config(session: MeetingSession) -> AIConfigBundle:
+        async with session.config_lock:
+            if session.ai_config is not None and time.perf_counter() < session.config_expires_at:
+                return session.ai_config
+            # 在读库前标记有效期，并发保存配置时清零即可使本次快照失效。
+            session.ai_config = None
+            session.config_expires_at = time.perf_counter() + _AI_CONFIG_TTL_SECONDS
+            try:
+                async with DataSourceRegistry.session(log_sql=False) as db:
+                    cfg = await AIProviderFactory.load_config(db)
+            except Exception as exc:
+                logger.warning(f'读取 AI 配置失败，临时使用默认 mock 配置: {type(exc).__name__}')
+                return AIConfigBundle()
+            session.ai_config = cfg
+            return cfg
 
     async def _load_meeting_meta(self, session: MeetingSession) -> dict[str, Any]:
         async with DataSourceRegistry.session(log_sql=False) as db:

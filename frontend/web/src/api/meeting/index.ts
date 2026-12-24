@@ -719,6 +719,13 @@ export interface WsAvatarStatePayload {
   followupRemainSec?: number
 }
 
+export interface WsQaStartedPayload {
+  turnId: string
+  question: string
+  askerLabel: string
+  inputType: string
+}
+
 export interface WsQaDeltaPayload {
   turnId: string
   question?: string
@@ -768,6 +775,11 @@ export interface WsProactiveInsightPayload {
   cooldownSeconds?: number
 }
 
+export interface WsInsightVoiceConfirmedPayload {
+  insightId: number
+  notifyType: '2'
+}
+
 export interface WsRollingSummaryPayload {
   summary: string
   updatedAt?: string
@@ -783,6 +795,7 @@ export interface WsSpeakerRenamedPayload {
 export interface WsErrorPayload {
   code?: string
   message: string
+  turnId?: string
 }
 
 export interface WsServerEnvelope<T = Record<string, unknown>> {
@@ -790,11 +803,13 @@ export interface WsServerEnvelope<T = Record<string, unknown>> {
     | 'SESSION_READY'
     | 'TRANSCRIPT_UPDATE'
     | 'AVATAR_STATE'
+    | 'QA_STARTED'
     | 'QA_DELTA'
     | 'TTS_AUDIO'
     | 'QA_DONE'
     | 'INTERRUPTED_ACK'
     | 'PROACTIVE_INSIGHT'
+    | 'INSIGHT_VOICE_CONFIRMED'
     | 'ROLLING_SUMMARY'
     | 'SPEAKER_RENAMED'
     | 'SERVICE_STATUS'

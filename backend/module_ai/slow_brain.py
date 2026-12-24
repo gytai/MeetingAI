@@ -6,6 +6,10 @@
 - 阀门 1（严重度门槛）：`<6` 丢弃；`6 <= severity < threshold` 设为 `notify_type='1'`（仅弹窗举手）；
 - 阀门 2（Redis 冷却锁）：`meeting:{id}:cooldown` 存在且 `severity < 10` 时降级 `notify_type='1'`；
 - 阀门 3（1.5 秒喘气间隙）：等待最多 4 秒直到参会人停顿 >= 1.5s 且处于 `LISTENING`，否则降级 `notify_type='1'`。
+
+会议室巡检循环可用 `defer_voice=True` 把阀门 3 的等待与后续确认移出协程：
+`inspect` 只返回待语音确认候选，由会话的后台待播检查任务调用
+`wait_voice_slot` / `mark_voice_confirmed` 完成确认与升级。
 """
 
 import asyncio
@@ -16,13 +20,16 @@ from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import bindparam, text
+from sqlalchemy import CursorResult, bindparam, text, update
+from sqlalchemy.exc import SQLAlchemyError
 
 from common.types import DbUtcDateTime
 from config.database import DataSourceRegistry
+from exceptions.exception import DataSourceException
 from module_ai.prompts import SLOW_BRAIN_SYSTEM_PROMPT, SLOW_BRAIN_USER_TEMPLATE
 from module_ai.providers.base import AIConfigBundle, BaseLLMProvider
 from module_ai.providers.mock_providers import MockLLMProvider
+from module_meeting.entity.do.meeting_do import MtInsight
 from utils.log_util import logger
 from utils.time_util import TimezoneUtil
 
@@ -42,6 +49,10 @@ _VALID_CATEGORIES = frozenset(
     }
 )
 _ROLLING_SUMMARY_TTL_SECONDS = 4 * 3600
+_MIN_CARD_SEVERITY = 6
+_MAX_SEVERITY = 10
+_MIN_DUPLICATE_QUOTE_LENGTH = 4
+_DUPLICATE_QUOTE_OVERLAP = 0.72
 _NORM_RE = re.compile(r'[\s,，。！!？?、:：;；\-—·\(\)（）\[\]【】"\'“”]+')
 
 
@@ -68,9 +79,9 @@ def _is_duplicate_insight(
         if cand_cat and cand_cat == ex_cat and cand_quote and ex_quote:
             # 同类观点且触发原话高度重叠
             shorter = min(len(cand_quote), len(ex_quote))
-            if shorter >= 4:
+            if shorter >= _MIN_DUPLICATE_QUOTE_LENGTH:
                 overlap = sum(1 for ch in set(cand_quote) if ch in ex_quote)
-                if overlap / max(1, len(set(cand_quote))) >= 0.72:
+                if overlap / max(1, len(set(cand_quote))) >= _DUPLICATE_QUOTE_OVERLAP:
                     return True
     return False
 
@@ -90,9 +101,14 @@ class SlowBrain:
         emit: EmitCallback,
         get_state: GetStateCallback,
         get_last_speech_ts_ms: GetLastSpeechCallback,
+        defer_voice: bool = False,
     ) -> dict[str, Any]:
         """
-        执行一次慢思考巡检，返回更新后的摘要、落库的观点列表以及（若有）待语音播报的最高优先级插话观点。
+        先推送本轮所有卡片，再为最高优先级的提醒寻找一次语音插话机会。
+
+        :param defer_voice: 为 True 时不等待喘气间隙，改为返回 `voice_candidate`
+            待语音确认候选，由调用方（会议室会话）交给后台待播检查任务确认；
+            默认 False 保持同步确认行为，兼容直接调用 inspect 的测试。
         """
         recent_turns = await cls._load_recent_turns(redis, meeting_id)
         if not recent_turns:
@@ -118,9 +134,9 @@ class SlowBrain:
             for t in recent_turns[-20:]
         )
 
-        current_time_str = TimezoneUtil.to_business_time(
-            TimezoneUtil.utc_now(), 'Asia/Shanghai'
-        ).strftime('%Y-%m-%d %H:%M（北京时间）')
+        current_time_str = TimezoneUtil.to_business_time(TimezoneUtil.utc_now(), 'Asia/Shanghai').strftime(
+            '%Y-%m-%d %H:%M（北京时间）'
+        )
         user_prompt = SLOW_BRAIN_USER_TEMPLATE.format(
             current_time=current_time_str,
             meeting_title=meeting_meta.get('title') or '企业内部会议',
@@ -138,6 +154,19 @@ class SlowBrain:
             logger.warning(f'慢思考脑云端调用失败，自动降级本地演示引擎: {type(exc).__name__}: {exc}')
             result = await MockLLMProvider().chat_json(SLOW_BRAIN_SYSTEM_PROMPT, user_prompt, temperature=0.2)
 
+        interject_mode = str(meeting_meta.get('interject_mode') or '2')
+        severity_threshold = int(meeting_meta.get('severity_threshold') or cfg.slow_brain_threshold or 8)
+        cooldown_seconds = int(meeting_meta.get('cooldown_seconds') or cfg.slow_brain_cooldown or 180)
+        raw_insights = result.get('insights')
+        persisted_insights = await cls._publish_cards(
+            meeting_id=meeting_id,
+            raw_insights=raw_insights if isinstance(raw_insights, list) else [],
+            existing_recent=existing_recent,
+            notify_type='0' if interject_mode == '0' else '1',
+            cooldown_seconds=cooldown_seconds,
+            emit=emit,
+        )
+
         new_summary = str(result.get('rolling_summary') or '').strip()[:500]
         if new_summary:
             meeting_meta['rolling_summary'] = new_summary
@@ -151,16 +180,47 @@ class SlowBrain:
                 },
             )
 
-        raw_insights = result.get('insights')
-        if not isinstance(raw_insights, list):
-            raw_insights = []
+        voice_interject = None
+        voice_candidate = None
+        candidate = max(persisted_insights, key=lambda card: card['severity'], default=None)
+        if interject_mode == '2' and candidate and candidate['severity'] >= severity_threshold:
+            if defer_voice:
+                # 巡检协程不等语音：交给会话的后台待播检查任务去等喘气间隙并确认
+                voice_candidate = candidate
+            else:
+                confirmed = await cls._confirm_voice(
+                    meeting_id=meeting_id,
+                    meeting_meta=meeting_meta,
+                    candidate=candidate,
+                    redis=redis,
+                    get_state=get_state,
+                    get_last_speech_ts_ms=get_last_speech_ts_ms,
+                )
+                if confirmed:
+                    candidate['notifyType'] = '2'
+                    voice_interject = candidate
+                    await emit('INSIGHT_VOICE_CONFIRMED', {'insightId': candidate['insightId'], 'notifyType': '2'})
 
-        interject_mode = str(meeting_meta.get('interject_mode') or '2')
-        severity_threshold = int(meeting_meta.get('severity_threshold') or cfg.slow_brain_threshold or 8)
-        cooldown_seconds = int(meeting_meta.get('cooldown_seconds') or cfg.slow_brain_cooldown or 180)
+        return {
+            'rolling_summary': new_summary,
+            'insights': persisted_insights,
+            'voice_interject': voice_interject,
+            'voice_candidate': voice_candidate,
+        }
 
+    @classmethod
+    async def _publish_cards(
+        cls,
+        *,
+        meeting_id: int,
+        raw_insights: list[Any],
+        existing_recent: list[dict[str, Any]],
+        notify_type: str,
+        cooldown_seconds: int,
+        emit: EmitCallback,
+    ) -> list[dict[str, Any]]:
+        """卡片先按侧边栏或弹窗落库，保证收到卡片后即可采纳或忽略。"""
         persisted_insights: list[dict[str, Any]] = []
-        voice_interject: dict[str, Any] | None = None
 
         for raw in raw_insights:
             if not isinstance(raw, dict):
@@ -172,7 +232,7 @@ class SlowBrain:
                 severity = int(raw.get('severity', 5))
             except (TypeError, ValueError):
                 severity = 5
-            severity = max(1, min(10, severity))
+            severity = max(1, min(_MAX_SEVERITY, severity))
 
             title = str(raw.get('title') or '').strip()[:120]
             content = str(raw.get('content') or '').strip()
@@ -182,7 +242,7 @@ class SlowBrain:
                 continue
 
             # 阀门 1（前置）：严重度 < 6 直接丢弃
-            if severity < 6:
+            if severity < _MIN_CARD_SEVERITY:
                 continue
 
             candidate = {
@@ -198,19 +258,6 @@ class SlowBrain:
             if _is_duplicate_insight(candidate, existing_recent):
                 logger.debug(f'慢思考脑去重跳过重复观点: meeting={meeting_id}, title={title}')
                 continue
-
-            # 三道防烦人冷静阀门分级决策
-            notify_type = await cls._evaluate_valves(
-                meeting_id=meeting_id,
-                severity=severity,
-                interject_mode=interject_mode,
-                severity_threshold=severity_threshold,
-                cooldown_seconds=cooldown_seconds,
-                already_has_voice=(voice_interject is not None),
-                redis=redis,
-                get_state=get_state,
-                get_last_speech_ts_ms=get_last_speech_ts_ms,
-            )
 
             insight_id = await cls._persist_insight(
                 meeting_id=meeting_id,
@@ -234,81 +281,136 @@ class SlowBrain:
                 'notifyType': notify_type,
                 'cooldownSeconds': cooldown_seconds,
             }
-            await emit('PROACTIVE_INSIGHT', payload)
+            await emit('PROACTIVE_INSIGHT', payload.copy())
             persisted_insights.append(payload)
             existing_recent.append(candidate)
 
-            if notify_type == '2' and voice_interject is None:
-                voice_interject = payload
-
-        return {
-            'rolling_summary': new_summary,
-            'insights': persisted_insights,
-            'voice_interject': voice_interject,
-        }
+        return persisted_insights
 
     @classmethod
-    async def _evaluate_valves(
+    async def _confirm_voice(
         cls,
         *,
         meeting_id: int,
-        severity: int,
-        interject_mode: str,
-        severity_threshold: int,
-        cooldown_seconds: int,
-        already_has_voice: bool,
+        meeting_meta: dict[str, Any],
+        candidate: dict[str, Any],
         redis: Any,
         get_state: GetStateCallback,
         get_last_speech_ts_ms: GetLastSpeechCallback,
-    ) -> str:
-        # 阀门 0（开关）：关闭主动提醒
-        if interject_mode == '0':
-            return '0'
+    ) -> bool:
+        if not await cls.wait_voice_slot(
+            meeting_id=meeting_id,
+            meeting_meta=meeting_meta,
+            candidate=candidate,
+            redis=redis,
+            get_state=get_state,
+            get_last_speech_ts_ms=get_last_speech_ts_ms,
+        ):
+            return False
+        # 等待停顿期间参会人可能已处理卡片，此时不再插话，也不占用冷却时间。
+        if not await cls._mark_voice_if_pending(meeting_id, candidate['insightId']):
+            return False
 
-        # 阀门 1（严重度门槛）：6 <= severity < threshold 仅弹窗举手
-        if severity < severity_threshold:
-            return '1'
+        # 确认可开口插话 -> 写入冷却锁
+        if redis is not None:
+            try:
+                await redis.set(f'meeting:{meeting_id}:cooldown', '1', ex=max(10, candidate['cooldownSeconds']))
+            except Exception as exc:
+                logger.debug(f'写入冷却锁异常: {exc}')
+        return True
 
-        # 仅弹窗模式或本轮巡检已安排一条语音插话
-        if interject_mode != '2' or already_has_voice:
-            return '1'
+    @classmethod
+    async def wait_voice_slot(
+        cls,
+        *,
+        meeting_id: int,
+        meeting_meta: dict[str, Any],
+        candidate: dict[str, Any],
+        redis: Any,
+        get_state: GetStateCallback,
+        get_last_speech_ts_ms: GetLastSpeechCallback,
+    ) -> bool:
+        """延迟确认第一阶段：只查冷却锁并等待喘气间隙，不写库也不写冷却锁。"""
+        if not candidate['insightId']:
+            return False
 
         # 阀门 2（Redis 冷却锁）
-        cooldown_key = f'meeting:{meeting_id}:cooldown'
         in_cooldown = False
         if redis is not None:
             try:
-                in_cooldown = bool(await redis.exists(cooldown_key))
+                in_cooldown = bool(await redis.exists(f'meeting:{meeting_id}:cooldown'))
             except Exception as exc:
                 logger.debug(f'检查冷却锁异常: {exc}')
-        if in_cooldown and severity < 10:
-            return '1'
+        if in_cooldown and candidate['severity'] < _MAX_SEVERITY:
+            return False
 
         # 阀门 3（1.5 秒喘气间隙等待，最多等 4 秒）
         quiet_ok = await cls._wait_for_breathing_gap(
             meeting_id=meeting_id,
+            meeting_meta=meeting_meta,
             redis=redis,
             get_state=get_state,
             get_last_speech_ts_ms=get_last_speech_ts_ms,
             min_gap_ms=1500,
             max_wait_sec=4.0,
         )
-        if not quiet_ok:
-            return '1'
+        return quiet_ok and get_state() == 'LISTENING' and str(meeting_meta.get('interject_mode') or '2') == '2'
 
-        # 确认可开口插话 -> 写入冷却锁
-        if redis is not None:
-            try:
-                await redis.set(cooldown_key, '1', ex=max(10, cooldown_seconds))
-            except Exception as exc:
-                logger.debug(f'写入冷却锁异常: {exc}')
-        return '2'
+    @classmethod
+    async def mark_voice_confirmed(cls, meeting_id: int, insight_id: int) -> bool:
+        """延迟确认第二阶段：语音任务安排成功后把卡片升级为 notifyType='2'（仅未处理时）。"""
+        return await cls._mark_voice_if_pending(meeting_id, insight_id)
+
+    @classmethod
+    async def restore_voice_pending(cls, meeting_id: int, insight_id: int) -> bool:
+        """延迟确认回滚：语音让路时把本卡片从 notifyType='2' 降回 '1'，不触碰用户反馈字段。"""
+        try:
+            async with DataSourceRegistry.session(log_sql=False) as db:
+                updated = await db.execute(
+                    update(MtInsight)
+                    .where(
+                        MtInsight.meeting_id == meeting_id,
+                        MtInsight.insight_id == insight_id,
+                        MtInsight.notify_type == '2',
+                    )
+                    .values(notify_type='1', update_time=TimezoneUtil.utc_now())
+                )
+                if not isinstance(updated, CursorResult) or updated.rowcount != 1:
+                    return False
+                await db.commit()
+                return True
+        except (SQLAlchemyError, DataSourceException) as exc:
+            logger.warning(f'回滚提醒语音状态失败: meeting={meeting_id}, insight={insight_id}: {type(exc).__name__}')
+            return False
+
+    @staticmethod
+    async def _mark_voice_if_pending(meeting_id: int, insight_id: int) -> bool:
+        try:
+            async with DataSourceRegistry.session(log_sql=False) as db:
+                updated = await db.execute(
+                    update(MtInsight)
+                    .where(
+                        MtInsight.meeting_id == meeting_id,
+                        MtInsight.insight_id == insight_id,
+                        MtInsight.user_feedback == '0',
+                        MtInsight.notify_type == '1',
+                    )
+                    .values(notify_type='2', update_time=TimezoneUtil.utc_now())
+                )
+                if not isinstance(updated, CursorResult) or updated.rowcount != 1:
+                    return False
+                await db.commit()
+                return True
+        except (SQLAlchemyError, DataSourceException) as exc:
+            logger.warning(f'更新提醒语音状态失败: meeting={meeting_id}, insight={insight_id}: {type(exc).__name__}')
+            return False
 
     @classmethod
     async def _wait_for_breathing_gap(
         cls,
         *,
         meeting_id: int,
+        meeting_meta: dict[str, Any],
         redis: Any,
         get_state: GetStateCallback,
         get_last_speech_ts_ms: GetLastSpeechCallback,
@@ -317,7 +419,6 @@ class SlowBrain:
     ) -> bool:
         deadline = time.monotonic() + max_wait_sec
         while True:
-            state = get_state()
             last_ts = get_last_speech_ts_ms()
             if redis is not None:
                 try:
@@ -326,6 +427,11 @@ class SlowBrain:
                         last_ts = max(last_ts, int(raw_ts.decode('utf-8') if isinstance(raw_ts, bytes) else raw_ts))
                 except Exception:
                     pass
+            # 等 Redis 或轮询期间，主持人可以关闭插话，快对话也随时有优先权。
+            state = get_state()
+            if str(meeting_meta.get('interject_mode') or '2') != '2' or state not in {'LISTENING', 'ALERT'}:
+                return False
+            last_ts = max(last_ts, get_last_speech_ts_ms())
             now_ms = int(time.time() * 1000)
             gap_ok = (last_ts <= 0) or (now_ms - last_ts >= min_gap_ms)
             if state == 'LISTENING' and gap_ok:
@@ -430,31 +536,25 @@ class SlowBrain:
         now = TimezoneUtil.utc_now()
         try:
             async with DataSourceRegistry.session(log_sql=False) as db:
-                stmt = text(
-                    'INSERT INTO mt_insight ('
-                    'meeting_id, category, severity, title, content, spoken_script, '
-                    'trigger_quote, notify_type, user_feedback, create_time, update_time'
-                    ') VALUES ('
-                    ':meeting_id, :category, :severity, :title, :content, :spoken_script, '
-                    ":trigger_quote, :notify_type, '0', :now, :now"
-                    ')'
-                ).bindparams(bindparam('now', type_=DbUtcDateTime()))
-                res = await db.execute(
-                    stmt,
-                    {
-                        'meeting_id': meeting_id,
-                        'category': category,
-                        'severity': severity,
-                        'title': title,
-                        'content': content,
-                        'spoken_script': spoken_script,
-                        'trigger_quote': trigger_quote,
-                        'notify_type': notify_type,
-                        'now': now,
-                    },
+                # 语音确认依赖真实卡片 ID，交给 ORM 兼容各数据库的主键回填方式。
+                card = MtInsight(
+                    meeting_id=meeting_id,
+                    category=category,
+                    severity=severity,
+                    title=title,
+                    content=content,
+                    spoken_script=spoken_script,
+                    trigger_quote=trigger_quote,
+                    notify_type=notify_type,
+                    user_feedback='0',
+                    create_time=now,
+                    update_time=now,
                 )
+                db.add(card)
+                await db.flush()
+                insight_id = card.insight_id
                 await db.commit()
-                return int(res.lastrowid or 0)
+                return insight_id
         except Exception as exc:
             logger.warning(f'落盘 mt_insight 失败: {exc}')
             return 0

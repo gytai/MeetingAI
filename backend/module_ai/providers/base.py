@@ -28,7 +28,7 @@ class AIConfigBundle:
     asr_model: str = 'paraformer-realtime-v2'
     tts_provider: str = 'aliyun_cosyvoice'
     tts_voice: str = 'cosyvoice-v3-flash:longxiaochun'
-    slow_brain_interval: int = 25
+    slow_brain_interval: int = 8
     slow_brain_threshold: int = 8
     slow_brain_cooldown: int = 180
     followup_window: int = 10
