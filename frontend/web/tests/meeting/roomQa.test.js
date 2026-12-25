@@ -32,7 +32,7 @@ const bindings = {
   performance: { now: () => 100, measure: (...args) => timings.push(args) },
 }
 const room = compileFunction(
-  `${stripTypeScriptTypes(body)}\nreturn { handleServerMessage, qaMessages, activeRightTab, showQaTab, insights }`,
+  `${stripTypeScriptTypes(body)}\nreturn { handleServerMessage, qaMessages, activeRightTab, showQaTab, insights, isPlayingAudio, avatarState }`,
   Object.keys(bindings)
 )(...Object.values(bindings))
 const receive = (type, payload) => room.handleServerMessage({ type, payload })
@@ -100,3 +100,18 @@ delta('e', '旧版回复')
 assert.equal(messages[4].displayAnswer, '旧版回复')
 receive('AVATAR_STATE', { state: 'listening', reason: 'muted_by_user' })
 assert.equal(messages[4].streaming, false)
+
+// 收到服务端语义打断 TTS_STOP 后，立刻停止播放并丢弃同一轮次迟到的旧 TTS_AUDIO。
+receive('TTS_STOP', { turnId: 'stopped_turn', reason: 'semantic_command_barge_in' })
+receive('TTS_AUDIO', {
+  turnId: 'stopped_turn',
+  seq: 2,
+  text: '迟到的残余音频',
+  audioFormat: 'mp3',
+  audioBase64: 'UklGRg==',
+  durationMs: 1200,
+  charStart: 0,
+  charEnd: 7,
+  isEnd: true,
+})
+assert.equal(room.isPlayingAudio.value, false)

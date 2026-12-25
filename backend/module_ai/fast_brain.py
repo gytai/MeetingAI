@@ -40,6 +40,7 @@ class ActiveTurn:
     is_proactive: bool = False
     insight_id: int | None = None
     persisted: bool = False
+    total_tts_duration_ms: int = 0
 
 
 async def load_recent_qa_history(redis: Any, meeting_id: int) -> str:
@@ -143,6 +144,7 @@ class FastBrain:
         emit: EmitCallback,
         set_state: StateCallback,
         persist_qa: PersistQACallback,
+        defer_followup: bool = False,
     ) -> None:
         """
         执行一轮快对话问答：LLM 流式吐字同时送入 TTS 流式切片推送前端。
@@ -189,13 +191,14 @@ class FastBrain:
                     'firstTokenMs': active_turn.first_token_ms or 50,
                 },
             )
-            await set_state(
-                'FOLLOWUP',
-                emotion='friendly',
-                reason='awaiting_followup',
-                turn_id=active_turn.turn_id,
-                followup_remain_sec=cfg.followup_window,
-            )
+            if not defer_followup:
+                await set_state(
+                    'FOLLOWUP',
+                    emotion='friendly',
+                    reason='awaiting_followup',
+                    turn_id=active_turn.turn_id,
+                    followup_remain_sec=cfg.followup_window,
+                )
             return
 
         context_started_at = time.perf_counter()
@@ -302,6 +305,8 @@ class FastBrain:
                         turn_id=active_turn.turn_id,
                         followup_remain_sec=0,
                     )
+                if chunk.duration_ms and chunk.duration_ms > 0:
+                    active_turn.total_tts_duration_ms += int(chunk.duration_ms)
                 await emit('TTS_AUDIO', chunk.to_ws_payload())
 
         producer_task = asyncio.create_task(_llm_producer())
@@ -343,13 +348,14 @@ class FastBrain:
                 'firstTokenMs': active_turn.first_token_ms or 0,
             },
         )
-        await set_state(
-            'FOLLOWUP',
-            emotion='friendly',
-            reason='awaiting_followup',
-            turn_id=active_turn.turn_id,
-            followup_remain_sec=cfg.followup_window,
-        )
+        if not defer_followup:
+            await set_state(
+                'FOLLOWUP',
+                emotion='friendly',
+                reason='awaiting_followup',
+                turn_id=active_turn.turn_id,
+                followup_remain_sec=cfg.followup_window,
+            )
 
     @classmethod
     async def speak_proactive_script(
@@ -361,6 +367,7 @@ class FastBrain:
         emit: EmitCallback,
         set_state: StateCallback,
         followup_window: int = 10,
+        defer_followup: bool = False,
     ) -> None:
         """
         为主动预警（`notifyType='2'`）播报温和插话口播脚本，全程可被 `INTERRUPT` 立即打断。
@@ -374,13 +381,14 @@ class FastBrain:
             emit_qa_delta=False,
             reason='proactive_interject',
         )
-        await set_state(
-            'FOLLOWUP',
-            emotion='friendly',
-            reason='post_proactive_followup',
-            turn_id=active_turn.turn_id,
-            followup_remain_sec=followup_window,
-        )
+        if not defer_followup:
+            await set_state(
+                'FOLLOWUP',
+                emotion='friendly',
+                reason='post_proactive_followup',
+                turn_id=active_turn.turn_id,
+                followup_remain_sec=followup_window,
+            )
 
     @classmethod
     async def _stream_fixed_script(
@@ -423,4 +431,6 @@ class FastBrain:
             followup_remain_sec=0,
         )
         async for chunk in tts_provider.synthesize_stream(_one_shot_iter(), active_turn.turn_id):
+            if chunk.duration_ms and chunk.duration_ms > 0:
+                active_turn.total_tts_duration_ms += int(chunk.duration_ms)
             await emit('TTS_AUDIO', chunk.to_ws_payload())

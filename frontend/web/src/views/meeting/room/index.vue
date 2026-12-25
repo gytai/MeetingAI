@@ -188,7 +188,7 @@
               <div class="barge-info">
                 <span class="barge-pulse" />
                 <span>
-                  小美正在语音播报（已播约 <b>{{ spokenCharIndex }}</b> 字），开口说话或点击按钮可毫秒级打断
+                  小美正在语音播报（已播约 <b>{{ spokenCharIndex }}</b> 字），说“小美停一下”或点击按钮可立即停止
                 </span>
               </div>
               <el-button
@@ -197,7 +197,7 @@
                 class="barge-stop-btn"
                 @click="triggerInterrupt('button_barge_in')"
               >
-                ⚡ 语音/一键打断闭嘴 (Barge-in)
+                ⚡ 一键停止播报 (Esc)
               </el-button>
             </div>
           </transition>
@@ -836,7 +836,12 @@ import {
   type WsSpeakerRenamedPayload,
   type WsTranscriptUpdatePayload,
   type WsTtsAudioPayload,
+  type WsTtsStopPayload,
 } from '@/api/meeting'
+import {
+  createWebRtcAecTtsPlayer,
+  type WebRtcAecTtsPlayer,
+} from '@/utils/webrtcTtsPlayer'
 import {
   buildSpeakerParagraphGroups,
   type TranscriptParagraph,
@@ -980,11 +985,14 @@ let ttsQueue: WsTtsAudioPayload[] = []
 let currentAudioEl: HTMLAudioElement | null = null
 const preloadedTtsAudio = new Map<WsTtsAudioPayload, HTMLAudioElement>()
 let ttsAudioCtx: AudioContext | null = null
+let webrtcTtsPlayer: WebRtcAecTtsPlayer | null = null
 let lipTimerId: number | null = null
 let audioRafId: number | null = null
 let activePlaybackToken = 0
+const stoppedTurnIds = new Set<string>()
+let currentTurnReceivedEnd = false
 
-// 麦克风 16kHz PCM 采集、VAD 打断检测与 WakeLock
+// 麦克风 16kHz PCM 采集与 WakeLock（已停用纯音量误触打断，改由 WebRTC AEC + 后端语义打断保障）
 const micActive = ref(false)
 const micRms = ref(0)
 const micFramesSent = ref(0)
@@ -996,7 +1004,6 @@ let micAnalyser: AnalyserNode | null = null
 let micProcessor: ScriptProcessorNode | null = null
 let micMuteGain: GainNode | null = null
 let micMonitorRafId: number | null = null
-let vadHighStartMs = 0
 let wakeLockSentinel: WakeLockSentinelLike | null = null
 
 const wsStatusLabel = computed(() => {
@@ -1356,6 +1363,8 @@ function getOrStartQaTurn(payload: WsQaStartedPayload | WsQaDeltaPayload) {
   // 老服务端可能从 QA_DELTA 开始推送。每轮只在首次建气泡时切换，避免后续逐字回复抢走提醒卡。
   stopPendingReply('已切换到新问题')
   activeTurnId = payload.turnId
+  currentTurnReceivedEnd = false
+  turnPlayStartMs = 0
   if (avatarState.value !== 'alert') activeRightTab.value = 'qa'
   qaMessages.value.push({
     turnId: payload.turnId,
@@ -1503,7 +1512,10 @@ function handleServerMessage(msg: WsServerEnvelope<Record<string, unknown>>) {
       }
       if (nextState === 'listening') {
         speakingSubtitle.value = ''
-        if (p.reason === 'muted_by_user') stopPendingReply('已停止回答')
+        if (p.reason === 'muted_by_user') {
+          stopAllPlaybackImmediately()
+          stopPendingReply('已停止回答')
+        }
       }
       break
     }
@@ -1540,6 +1552,14 @@ function handleServerMessage(msg: WsServerEnvelope<Record<string, unknown>>) {
       break
     }
 
+    case 'TTS_STOP': {
+      const p = msg.payload as unknown as WsTtsStopPayload
+      if (p.turnId) markTurnStopped(p.turnId)
+      stopAllPlaybackImmediately()
+      speakingSubtitle.value = ''
+      break
+    }
+
     case 'QA_DONE': {
       const p = msg.payload as unknown as WsQaDonePayload
       const existing = qaMessages.value.find((m) => m.turnId === p.turnId)
@@ -1558,6 +1578,9 @@ function handleServerMessage(msg: WsServerEnvelope<Record<string, unknown>>) {
 
     case 'INTERRUPTED_ACK': {
       const p = msg.payload as unknown as WsInterruptedAckPayload
+      if (p.turnId) markTurnStopped(p.turnId)
+      stopAllPlaybackImmediately()
+      speakingSubtitle.value = ''
       const existing = qaMessages.value.find((m) => m.turnId === p.turnId)
       if (existing) {
         existing.wasInterrupted = true
@@ -1573,7 +1596,7 @@ function handleServerMessage(msg: WsServerEnvelope<Record<string, unknown>>) {
         }
       }
       ElMessage.warning(
-        `已秒级打断小美：已播 ${p.spokenAnswer?.length ?? spokenCharIndex.value} 字，丢弃后续 ${p.discardedChars ?? 0} 字`
+        `已停止小美播报：已播 ${p.spokenAnswer?.length ?? spokenCharIndex.value} 字，跳过后续 ${p.discardedChars ?? 0} 字`
       )
       break
     }
@@ -1643,12 +1666,31 @@ function handleServerMessage(msg: WsServerEnvelope<Record<string, unknown>>) {
 
 /* ==================== 语音播放与毫秒级打断急刹车引擎 ==================== */
 
+function markTurnStopped(turnId: string) {
+  if (!turnId) return
+  if (stoppedTurnIds.size >= 40) {
+    const oldest = stoppedTurnIds.values().next().value
+    if (oldest) stoppedTurnIds.delete(oldest)
+  }
+  stoppedTurnIds.add(turnId)
+}
+
+function getWebRtcTtsPlayer(): WebRtcAecTtsPlayer | null {
+  if (typeof window === 'undefined' || typeof createWebRtcAecTtsPlayer !== 'function') {
+    return null
+  }
+  if (!webrtcTtsPlayer) {
+    webrtcTtsPlayer = createWebRtcAecTtsPlayer()
+  }
+  return webrtcTtsPlayer
+}
+
 function clearLipTimers() {
-  if (lipTimerId !== null) {
+  if (lipTimerId !== null && typeof window !== 'undefined') {
     window.clearInterval(lipTimerId)
     lipTimerId = null
   }
-  if (audioRafId !== null) {
+  if (audioRafId !== null && typeof cancelAnimationFrame === 'function') {
     cancelAnimationFrame(audioRafId)
     audioRafId = null
   }
@@ -1658,6 +1700,15 @@ function stopAllPlaybackImmediately() {
   activePlaybackToken += 1
   clearLipTimers()
   ttsQueue = []
+  currentTurnReceivedEnd = false
+
+  if (webrtcTtsPlayer) {
+    try {
+      webrtcTtsPlayer.stopCurrent()
+    } catch {
+      // ignore
+    }
+  }
 
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     try {
@@ -1697,6 +1748,7 @@ function triggerInterrupt(reason: 'vad_barge_in' | 'button_barge_in' | 'demo_bar
   const playedMs = turnPlayStartMs > 0 ? Math.max(0, Math.round(performance.now() - turnPlayStartMs)) : 0
   const spokenChars = Math.max(1, spokenCharIndex.value)
 
+  if (turnIdToCancel) markTurnStopped(turnIdToCancel)
   // 第 1 毫秒：停止一切本地音频、朗读和口型
   stopAllPlaybackImmediately()
   speakingSubtitle.value = ''
@@ -1715,6 +1767,11 @@ function triggerInterrupt(reason: 'vad_barge_in' | 'button_barge_in' | 'demo_bar
 
 function preloadMp3Chunk(chunk: WsTtsAudioPayload) {
   if (chunk.audioFormat !== 'mp3' || !chunk.audioBase64) return
+  const rtcPlayer = getWebRtcTtsPlayer()
+  if (rtcPlayer) {
+    rtcPlayer.preloadBase64(chunk.audioBase64)
+    return
+  }
   if (preloadedTtsAudio.has(chunk)) return
   try {
     const audio = new Audio()
@@ -1732,10 +1789,18 @@ function preloadMp3Chunk(chunk: WsTtsAudioPayload) {
 }
 
 function enqueueTtsChunk(chunk: WsTtsAudioPayload) {
+  // 丢弃已被打断/停播轮次在网络上迟到的旧音频包
+  if (chunk.turnId && stoppedTurnIds.has(chunk.turnId)) {
+    return
+  }
   if (chunk.turnId && chunk.turnId !== activeTurnId) {
     activeTurnId = chunk.turnId
     spokenCharIndex.value = chunk.charStart || 0
     turnPlayStartMs = performance.now()
+    currentTurnReceivedEnd = false
+  }
+  if (chunk.isEnd) {
+    currentTurnReceivedEnd = true
   }
   preloadMp3Chunk(chunk)
   ttsQueue.push(chunk)
@@ -1779,12 +1844,37 @@ function pickChineseFemaleVoice(): SpeechSynthesisVoice | null {
   return preferred || zhVoices[0] || voices[0] || null
 }
 
-function playMp3Chunk(chunk: WsTtsAudioPayload, token: number): Promise<void> {
-  return new Promise((resolve) => {
-    if (!chunk.audioBase64) {
-      resolve()
+async function playMp3Chunk(chunk: WsTtsAudioPayload, token: number): Promise<void> {
+  if (!chunk.audioBase64) return
+
+  const startChar = chunk.charStart ?? spokenCharIndex.value
+  const endChar = Math.max(startChar + chunk.text.length, chunk.charEnd ?? startChar + chunk.text.length)
+
+  // 优先走本地 WebRTC 回环播放，让浏览器内置 AEC 精准拿到小美播放参考流，大幅消除笔记本外放回声
+  const rtcPlayer = getWebRtcTtsPlayer()
+  if (rtcPlayer) {
+    const played = await rtcPlayer.playMp3Base64(chunk.audioBase64, {
+      onLevel: (level) => {
+        if (token === activePlaybackToken) {
+          lipSyncLevel.value = level
+        }
+      },
+      onProgress: (ratio) => {
+        if (token === activePlaybackToken) {
+          spokenCharIndex.value = Math.round(startChar + (endChar - startChar) * ratio)
+        }
+      },
+      isCancelled: () => token !== activePlaybackToken,
+    })
+    if (played) {
+      if (token === activePlaybackToken) {
+        spokenCharIndex.value = endChar
+      }
       return
     }
+  }
+
+  await new Promise<void>((resolve) => {
     const preloaded = preloadedTtsAudio.get(chunk)
     preloadedTtsAudio.delete(chunk)
     const audio = preloaded || new Audio(`data:audio/mp3;base64,${chunk.audioBase64}`)
@@ -1813,9 +1903,6 @@ function playMp3Chunk(chunk: WsTtsAudioPayload, token: number): Promise<void> {
     } catch {
       analyser = null
     }
-
-    const startChar = chunk.charStart ?? spokenCharIndex.value
-    const endChar = Math.max(startChar + chunk.text.length, chunk.charEnd ?? startChar + chunk.text.length)
 
     if (analyser && freqBuf) {
       const activeAnalyser = analyser
@@ -1945,12 +2032,21 @@ async function processNextTtsChunk() {
   }
 
   if (token === activePlaybackToken) {
+    const completedTurnId = activeTurnId
+    const finishedFullTurn = currentTurnReceivedEnd
     isPlayingAudio.value = false
     lipSyncLevel.value = 0
-    turnPlayStartMs = 0
-    if (avatarState.value === 'speaking') {
-      avatarState.value = 'followup'
-      startFollowupCountdown(10)
+    if (finishedFullTurn) {
+      turnPlayStartMs = 0
+      currentTurnReceivedEnd = false
+      // 通知后端本轮扬声器已真正播完，由后端经 0.8s 余音缓冲后再统一切入 FOLLOWUP
+      if (completedTurnId && !stoppedTurnIds.has(completedTurnId)) {
+        sendWsMessage('CONTROL', {
+          action: 'tts_playback_ended',
+          turnId: completedTurnId,
+          micActive: micActive.value,
+        })
+      }
     }
   }
 }
@@ -2039,7 +2135,8 @@ async function toggleMicrophone() {
       const c: MediaTrackConstraints = {
         echoCancellation: true,
         noiseSuppression: true,
-        autoGainControl: true,
+        // 关闭自动增益：防止会议安静期将笔记本麦增益拉满，导致小美开口瞬间外放声穿破回声消除
+        autoGainControl: false,
         channelCount: 1,
       }
       if (selectedMicDeviceId.value && selectedMicDeviceId.value !== 'default') {
@@ -2142,7 +2239,6 @@ async function toggleMicrophone() {
 
     const timeData = new Float32Array(micAnalyser.fftSize)
     micActive.value = true
-    vadHighStartMs = 0
 
     const monitorMic = () => {
       if (!micActive.value || !micAnalyser) return
@@ -2153,23 +2249,7 @@ async function toggleMicrophone() {
       }
       const rms = Math.sqrt(sumSq / timeData.length)
       micRms.value = rms
-
-      // 本地 VAD 打断检测：小美播报期间持续人声 > 350ms 立即急刹车
-      if (avatarState.value === 'speaking' || isPlayingAudio.value) {
-        if (rms > 0.055) {
-          if (vadHighStartMs === 0) {
-            vadHighStartMs = performance.now()
-          } else if (performance.now() - vadHighStartMs > 350) {
-            vadHighStartMs = 0
-            triggerInterrupt('vad_barge_in')
-          }
-        } else {
-          vadHighStartMs = 0
-        }
-      } else {
-        vadHighStartMs = 0
-      }
-
+      // 音量仅用于可视化波形展示；打断改由 WebRTC AEC + 后端语义/口令打断控制，杜绝外放回声自杀
       micMonitorRafId = requestAnimationFrame(monitorMic)
     }
 
@@ -2193,7 +2273,6 @@ function stopMicrophone() {
   micRms.value = 0
   interimText.value = ''
   interimSpeaker.value = ''
-  vadHighStartMs = 0
 
   if (wasActive && ws && ws.readyState === WebSocket.OPEN) {
     sendWsMessage('CONTROL', { action: 'stop_recording' })
@@ -2470,6 +2549,10 @@ onBeforeUnmount(() => {
     ws.onclose = null
     ws.close()
     ws = null
+  }
+  if (webrtcTtsPlayer) {
+    webrtcTtsPlayer.dispose()
+    webrtcTtsPlayer = null
   }
   if (ttsAudioCtx) {
     void ttsAudioCtx.close().catch(() => {})

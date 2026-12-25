@@ -765,6 +765,12 @@ export interface WsInterruptedAckPayload {
   spokenAnswer: string
   discardedChars: number
   state?: string
+  reason?: string
+}
+
+export interface WsTtsStopPayload {
+  turnId?: string
+  reason?: string
 }
 
 export interface WsProactiveInsightPayload {
@@ -810,6 +816,7 @@ export interface WsServerEnvelope<T = Record<string, unknown>> {
     | 'QA_STARTED'
     | 'QA_DELTA'
     | 'TTS_AUDIO'
+    | 'TTS_STOP'
     | 'QA_DONE'
     | 'INTERRUPTED_ACK'
     | 'PROACTIVE_INSIGHT'

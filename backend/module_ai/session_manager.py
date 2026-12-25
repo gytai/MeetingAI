@@ -23,6 +23,7 @@ from starlette.websockets import WebSocketState
 
 from common.types import DbUtcDateTime
 from config.database import DataSourceRegistry
+from module_ai.echo_guard import evaluate_speaking_transcript, is_echo_transcript
 from module_ai.fast_brain import ActiveTurn, FastBrain, append_recent_qa
 from module_ai.offline_transcriber import allocate_recording_path
 from module_ai.prompts import detect_wake_word, is_followup_exit
@@ -39,6 +40,10 @@ _MIN_RECORDING_PCM_BYTES = 9600  # 约 0.3 秒 @ 16kHz 16-bit mono
 _SLOW_QUIET_SECONDS = 2.0
 _SLOW_MAX_WAIT_SECONDS = 8.0
 _AI_CONFIG_TTL_SECONDS = 15
+_PLAYBACK_TAIL_GUARD_SECONDS = 0.8
+_ECHO_AFTERGLOW_SECONDS = 2.5
+_PLAYBACK_FALLBACK_BUFFER_SECONDS = 2.5
+_PLAYBACK_FALLBACK_MAX_SECONDS = 90.0
 
 
 def _now_ms() -> int:
@@ -56,6 +61,8 @@ class MeetingSession:
     slow_loop_task: asyncio.Task[Any] | None = None
     followup_timer_task: asyncio.Task[Any] | None = None
     alert_reset_task: asyncio.Task[Any] | None = None
+    playback_timer_task: asyncio.Task[Any] | None = None
+    playback_tail_guard_task: asyncio.Task[Any] | None = None
     asr_task: asyncio.Task[Any] | None = None
     # 后台待播语音检查任务：每场最多一个，较新高危候选可取代旧候选
     pending_voice_task: asyncio.Task[Any] | None = None
@@ -64,6 +71,15 @@ class MeetingSession:
     active_turn: ActiveTurn | None = None
     last_turn: ActiveTurn | None = None
     last_qa_id: int | None = None
+    # 播放态同步与回声过滤上下文（与前端真实扬声器播放对齐，避免推流完立刻抢跑切 FOLLOWUP）
+    playback_turn_id: str = ''
+    playback_is_proactive: bool = False
+    playback_script: str = ''
+    playback_started_at: float = 0.0
+    playback_ended_at: float = 0.0
+    last_spoken_script: str = ''
+    playback_followup_window: int = 10
+    playback_followup_reason: str = 'awaiting_followup'
     meeting_meta: dict[str, Any] = field(default_factory=dict)
     seq_no: int = 0
     last_final_transcript: dict[str, Any] | None = None
@@ -131,6 +147,21 @@ class MeetingSession:
         self.new_final_turns_since_slow = 0
         self.slow_forced = False
         self.slow_changed.clear()
+
+    def active_echo_scripts(self, now: float | None = None) -> list[str]:
+        """收集当前正在播报及刚结束余音窗口内的台词文本，供回声过滤器比对。"""
+        ts = time.perf_counter() if now is None else now
+        scripts: list[str] = []
+        if self.state == 'SPEAKING':
+            if self.playback_script:
+                scripts.append(self.playback_script)
+            if self.active_turn is not None and self.active_turn.full_answer:
+                if self.active_turn.full_answer not in scripts:
+                    scripts.append(self.active_turn.full_answer)
+        if self.last_spoken_script and self.playback_ended_at > 0 and (ts - self.playback_ended_at) <= _ECHO_AFTERGLOW_SECONDS:
+            if self.last_spoken_script not in scripts:
+                scripts.append(self.last_spoken_script)
+        return scripts
 
 
 class MeetingSessionManager:
@@ -467,13 +498,15 @@ class MeetingSessionManager:
     async def _handle_interrupt(self, session: MeetingSession, payload: dict[str, Any]) -> None:
         """
         秒级语音打断急刹车：
-        1. 立刻 cancel 正在运行的快对话 LLM/TTS 任务；
+        1. 立刻 cancel 正在运行的快对话 LLM/TTS 任务与播报兜底定时器；
         2. 按 `spokenCharIndex`（或 `playedAudioMs` 兜底估算）精确截断 `full_answer`；
         3. 将截断结果与 `[小美说到此处被参会人打断，后续内容未播报]` 写入 Redis `recent_qa`；
         4. 落盘 `mt_qa_log(was_interrupted=1)`；
-        5. 切换至 `FOLLOWUP` 并下发 `INTERRUPTED_ACK` + `AVATAR_STATE(followup)`。
+        5. 广播 `TTS_STOP`、切换至 `FOLLOWUP` 并下发 `INTERRUPTED_ACK` + `AVATAR_STATE(followup)`。
         """
         await self._cancel_followup_timer(session)
+        await self._cancel_playback_timers(session)
+        self._archive_playback_afterglow(session)
 
         # 先快照正在播报/刚生成完的轮次，避免 cancel 触发 finally 清空 active_turn
         req_turn_id = str(payload.get('turnId') or '')
@@ -535,7 +568,15 @@ class MeetingSessionManager:
         session.active_turn = None
         cfg = await self._load_ai_config(session)
 
-        # 4. 切换至 FOLLOWUP 并广播确认信令
+        # 4. 通知所有前端立即停播并切换至 FOLLOWUP
+        await self._broadcast(
+            session,
+            'TTS_STOP',
+            {
+                'turnId': req_turn_id,
+                'reason': str(payload.get('reason') or 'interrupted_barge_in'),
+            },
+        )
         await self._set_state(
             session,
             'FOLLOWUP',
@@ -553,6 +594,7 @@ class MeetingSessionManager:
                 'spokenAnswer': spoken_answer,
                 'discardedChars': discarded_chars,
                 'state': 'FOLLOWUP',
+                'reason': str(payload.get('reason') or 'interrupted_barge_in'),
             },
         )
         await self._broadcast(
@@ -567,6 +609,115 @@ class MeetingSessionManager:
             },
         )
         self._schedule_followup_timer(session, cfg.followup_window)
+
+    async def _server_barge_in(
+        self,
+        session: MeetingSession,
+        *,
+        reason: str,
+        next_state: str = 'LISTENING',
+    ) -> None:
+        """
+        服务端语义打断：收到明确停播口令、唤醒词新提问或快脑长回答期间的明显非回声新人声时，
+        立刻中止上游生成与播报定时器，下发 `TTS_STOP` 通知前端停音，并按需退回安静旁听。
+        """
+        await self._cancel_followup_timer(session)
+        await self._cancel_playback_timers(session)
+        started_at = session.playback_started_at
+        turn_id = session.playback_turn_id
+        self._archive_playback_afterglow(session)
+
+        turn = session.active_turn
+        if turn is None and session.last_turn is not None:
+            if not turn_id or session.last_turn.turn_id == turn_id:
+                turn = session.last_turn
+
+        if session.active_fast_task is not None and not session.active_fast_task.done():
+            session.active_fast_task.cancel()
+            try:
+                await session.active_fast_task
+            except (asyncio.CancelledError, Exception):
+                pass
+        session.active_fast_task = None
+
+        req_turn_id = turn_id or (turn.turn_id if turn else '')
+        played_audio_ms = (
+            max(0, int((time.perf_counter() - started_at) * 1000)) if started_at > 0 else 0
+        )
+        full_answer = turn.full_answer if turn else ''
+        if full_answer and played_audio_ms > 0:
+            estimated = int((played_audio_ms / 1000.0) * 4.5)
+            cut_idx = min(len(full_answer), max(1, estimated))
+        else:
+            cut_idx = 0
+        spoken_answer = full_answer[:cut_idx]
+        discarded_chars = max(0, len(full_answer) - len(spoken_answer))
+
+        if turn is not None:
+            truncated_memory = f'{spoken_answer}……[小美说到此处被参会人打断，后续内容未播报]'
+            await append_recent_qa(
+                session.redis,
+                session.meeting_id,
+                asker=turn.asker,
+                question=turn.question or '（主动提醒播报）',
+                assistant_text=truncated_memory,
+            )
+            await self._persist_or_update_interrupted_qa(
+                session,
+                turn=turn,
+                spoken_answer=spoken_answer,
+                interrupted_char_idx=cut_idx,
+                interrupted_audio_ms=played_audio_ms,
+            )
+
+        session.active_turn = None
+        upper_next = next_state.upper()
+        followup_sec = 0
+        if upper_next == 'FOLLOWUP':
+            cfg = await self._load_ai_config(session)
+            followup_sec = cfg.followup_window
+
+        await self._broadcast(
+            session,
+            'TTS_STOP',
+            {
+                'turnId': req_turn_id,
+                'reason': reason,
+            },
+        )
+        await self._set_state(
+            session,
+            upper_next,
+            emotion='listening' if upper_next == 'FOLLOWUP' else 'neutral',
+            reason=reason,
+            turn_id=req_turn_id if upper_next == 'FOLLOWUP' else '',
+            followup_remain_sec=followup_sec,
+            broadcast_avatar=False,
+        )
+        await self._broadcast(
+            session,
+            'INTERRUPTED_ACK',
+            {
+                'turnId': req_turn_id,
+                'spokenAnswer': spoken_answer,
+                'discardedChars': discarded_chars,
+                'state': upper_next,
+                'reason': reason,
+            },
+        )
+        await self._broadcast(
+            session,
+            'AVATAR_STATE',
+            {
+                'state': upper_next.lower(),
+                'emotion': 'listening' if upper_next == 'FOLLOWUP' else 'neutral',
+                'reason': reason,
+                'turnId': req_turn_id if upper_next == 'FOLLOWUP' else '',
+                'followupRemainSec': followup_sec,
+            },
+        )
+        if upper_next == 'FOLLOWUP' and followup_sec > 0:
+            self._schedule_followup_timer(session, followup_sec)
 
     async def _handle_control(
         self,
@@ -612,6 +763,9 @@ class MeetingSessionManager:
             session.queue_inspection(force=True)
         elif action == 'mute_avatar':
             await self._cancel_followup_timer(session)
+            await self._cancel_playback_timers(session)
+            stopped_turn_id = session.playback_turn_id or (session.active_turn.turn_id if session.active_turn else '')
+            self._archive_playback_afterglow(session)
             if session.active_fast_task is not None and not session.active_fast_task.done():
                 session.active_fast_task.cancel()
                 try:
@@ -620,6 +774,11 @@ class MeetingSessionManager:
                     pass
             session.active_fast_task = None
             session.active_turn = None
+            await self._broadcast(
+                session,
+                'TTS_STOP',
+                {'turnId': stopped_turn_id, 'reason': 'muted_by_user'},
+            )
             await self._set_state(
                 session,
                 'LISTENING',
@@ -628,8 +787,13 @@ class MeetingSessionManager:
                 turn_id='',
                 followup_remain_sec=0,
             )
+        elif action == 'tts_playback_ended':
+            ended_turn_id = str(payload.get('turnId') or '').strip()
+            await self._handle_playback_ended(session, turn_id=ended_turn_id)
         elif action == 'end_followup':
             await self._cancel_followup_timer(session)
+            await self._cancel_playback_timers(session)
+            self._archive_playback_afterglow(session)
             await self._set_state(
                 session,
                 'LISTENING',
@@ -670,11 +834,69 @@ class MeetingSessionManager:
         trigger_slow_brain: bool = False,
     ) -> None:
         received_at = time.perf_counter()
+        wake_word = str(session.meeting_meta.get('wake_word') or '小美同学')
+
+        # 真实麦克风实时转写：先过回声过滤器与分级语义打断，避免笔记本外放回声自杀或污染会议记录
+        if chunk.source_type == 'realtime':
+            echo_scripts = session.active_echo_scripts(received_at)
+            if session.state == 'SPEAKING':
+                decision = evaluate_speaking_transcript(
+                    chunk.content,
+                    is_final=chunk.is_final,
+                    is_proactive=session.playback_is_proactive,
+                    wake_word=wake_word,
+                    spoken_texts=echo_scripts,
+                )
+                if decision.action == 'echo':
+                    logger.debug(
+                        f'过滤播报期回声 meeting={session.meeting_id} score={decision.echo_score:.2f} '
+                        f'final={chunk.is_final} text={chunk.content[:30]}'
+                    )
+                    return
+                if decision.action == 'command_stop':
+                    logger.info(
+                        f'语义口令打断播报 meeting={session.meeting_id} proactive={session.playback_is_proactive} '
+                        f'final={chunk.is_final} text={chunk.content[:30]}'
+                    )
+                    await self._server_barge_in(
+                        session,
+                        reason='semantic_command_barge_in',
+                        next_state='LISTENING',
+                    )
+                    return
+                if decision.action == 'wake_new_query':
+                    logger.info(
+                        f'唤醒词打断播报并切换新问答 meeting={session.meeting_id} text={chunk.content[:30]}'
+                    )
+                    await self._server_barge_in(
+                        session,
+                        reason='wake_word_barge_in',
+                        next_state='LISTENING',
+                    )
+                elif decision.action == 'human_barge_in':
+                    logger.info(
+                        f'检测到非回声新人声，礼貌停止快脑播报 meeting={session.meeting_id} '
+                        f'final={chunk.is_final} text={chunk.content[:30]}'
+                    )
+                    await self._server_barge_in(
+                        session,
+                        reason='human_speech_barge_in',
+                        next_state='LISTENING',
+                    )
+            elif echo_scripts:
+                # 播完 / 打断后的短余音窗口：拦截延迟返回的小美尾音回声，防止误触发 FOLLOWUP 追问
+                is_echo, score = is_echo_transcript(chunk.content, echo_scripts)
+                if is_echo:
+                    logger.debug(
+                        f'过滤播报余音回声 meeting={session.meeting_id} score={score:.2f} '
+                        f'final={chunk.is_final} text={chunk.content[:30]}'
+                    )
+                    return
+
         await self._touch_last_speech_ts(session)
 
         resolved_speaker = session.speaker_aliases.get(chunk.speaker_label, chunk.speaker_label)
         chunk.speaker_label = resolved_speaker
-        wake_word = str(session.meeting_meta.get('wake_word') or '小美同学')
 
         transcript_id = 0
         seq_no = session.seq_no
@@ -821,6 +1043,8 @@ class MeetingSessionManager:
         started_at = time.perf_counter() if received_at is None else received_at
         await self._cancel_followup_timer(session)
         await self._cancel_alert_reset(session)
+        await self._cancel_playback_timers(session)
+        self._archive_playback_afterglow(session)
 
         # 若上一轮仍在执行，先取消之
         if session.active_fast_task is not None and not session.active_fast_task.done():
@@ -840,6 +1064,21 @@ class MeetingSessionManager:
         )
         session.active_turn = active_turn
         session.last_turn = active_turn
+        session.playback_turn_id = turn_id
+        session.playback_is_proactive = False
+        session.playback_script = ''
+        session.playback_started_at = time.perf_counter()
+
+        async def _emit_fast(mtype: str, data: dict[str, Any]) -> None:
+            if mtype == 'QA_DELTA':
+                acc = str(data.get('accumulatedText') or '')
+                if acc and session.playback_turn_id == turn_id:
+                    session.playback_script = acc
+            elif mtype == 'TTS_AUDIO':
+                chunk_text = str(data.get('text') or '')
+                if chunk_text and session.playback_turn_id == turn_id and chunk_text not in session.playback_script:
+                    session.playback_script = f'{session.playback_script}{chunk_text}'
+            await self._broadcast(session, mtype, data)
 
         async def _runner() -> None:
             try:
@@ -855,6 +1094,8 @@ class MeetingSessionManager:
                     },
                 )
                 cfg = await self._load_ai_config(session)
+                session.playback_followup_window = cfg.followup_window
+                session.playback_followup_reason = 'awaiting_followup'
                 tts_provider = AIProviderFactory.get_tts(cfg)
                 async with session.llm_clients.acquire(cfg, role='fast') as llm_provider:
                     await FastBrain.answer_query(
@@ -865,7 +1106,7 @@ class MeetingSessionManager:
                         llm_provider=llm_provider,
                         tts_provider=tts_provider,
                         redis=session.redis,
-                        emit=lambda mtype, data: self._broadcast(session, mtype, data),
+                        emit=_emit_fast,
                         set_state=lambda st, **kw: self._set_state(session, st, **kw),
                         persist_qa=lambda t, spoken, interrupted, cidx, ams: self._persist_qa_log(
                             session,
@@ -875,9 +1116,26 @@ class MeetingSessionManager:
                             interrupted_char_idx=cidx,
                             interrupted_audio_ms=ams,
                         ),
+                        defer_followup=True,
                     )
-                # 正常回答完毕进入 FOLLOWUP 窗口倒计时
-                self._schedule_followup_timer(session, cfg.followup_window)
+                if session.playback_turn_id == turn_id and active_turn.full_answer:
+                    session.playback_script = active_turn.full_answer
+                # 等前端真正播完扬声器音频后再进 FOLLOWUP，服务端按音频时长兜底防卡死
+                if active_turn.total_tts_duration_ms > 0 and session.state == 'SPEAKING':
+                    self._schedule_playback_fallback_timer(
+                        session,
+                        turn_id=turn_id,
+                        total_duration_ms=active_turn.total_tts_duration_ms,
+                        followup_window=cfg.followup_window,
+                        followup_reason='awaiting_followup',
+                    )
+                else:
+                    await self._enter_followup_after_playback(
+                        session,
+                        turn_id=turn_id,
+                        followup_window=cfg.followup_window,
+                        reason='awaiting_followup',
+                    )
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -955,8 +1213,15 @@ class MeetingSessionManager:
             is_proactive=True,
             insight_id=insight_id,
         )
+        await self._cancel_playback_timers(session)
         session.active_turn = active_turn
         session.last_turn = active_turn
+        session.playback_turn_id = turn_id
+        session.playback_is_proactive = True
+        session.playback_script = script
+        session.playback_started_at = time.perf_counter()
+        session.playback_followup_window = cfg.followup_window
+        session.playback_followup_reason = 'post_proactive_followup'
 
         async def _runner() -> None:
             try:
@@ -967,8 +1232,23 @@ class MeetingSessionManager:
                     emit=lambda mtype, data: self._broadcast(session, mtype, data),
                     set_state=lambda st, **kw: self._set_state(session, st, **kw),
                     followup_window=cfg.followup_window,
+                    defer_followup=True,
                 )
-                self._schedule_followup_timer(session, cfg.followup_window)
+                if active_turn.total_tts_duration_ms > 0 and session.state == 'SPEAKING':
+                    self._schedule_playback_fallback_timer(
+                        session,
+                        turn_id=turn_id,
+                        total_duration_ms=active_turn.total_tts_duration_ms,
+                        followup_window=cfg.followup_window,
+                        followup_reason='post_proactive_followup',
+                    )
+                else:
+                    await self._enter_followup_after_playback(
+                        session,
+                        turn_id=turn_id,
+                        followup_window=cfg.followup_window,
+                        reason='post_proactive_followup',
+                    )
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -1618,6 +1898,133 @@ class MeetingSessionManager:
                 pass
         session.alert_reset_task = None
 
+    def _archive_playback_afterglow(self, session: MeetingSession) -> None:
+        """将当前播报台词归档至余音缓冲，供播完或被打断后的 2.5 秒内继续过滤尾音回声。"""
+        script = (
+            session.playback_script
+            or (session.active_turn.full_answer if session.active_turn is not None else '')
+        ).strip()
+        if script:
+            session.last_spoken_script = script
+            session.playback_ended_at = time.perf_counter()
+        session.playback_turn_id = ''
+        session.playback_is_proactive = False
+        session.playback_script = ''
+        session.playback_started_at = 0.0
+
+    async def _cancel_playback_timers(self, session: MeetingSession) -> None:
+        for attr in ('playback_timer_task', 'playback_tail_guard_task'):
+            task = getattr(session, attr, None)
+            if task is not None and not task.done():
+                task.cancel()
+                try:
+                    await task
+                except (asyncio.CancelledError, Exception):
+                    pass
+            setattr(session, attr, None)
+
+    async def _enter_followup_after_playback(
+        self,
+        session: MeetingSession,
+        *,
+        turn_id: str,
+        followup_window: int,
+        reason: str,
+    ) -> None:
+        self._archive_playback_afterglow(session)
+        await self._set_state(
+            session,
+            'FOLLOWUP',
+            emotion='friendly',
+            reason=reason,
+            turn_id=turn_id,
+            followup_remain_sec=followup_window,
+        )
+        self._schedule_followup_timer(session, followup_window)
+
+    def _schedule_playback_fallback_timer(
+        self,
+        session: MeetingSession,
+        *,
+        turn_id: str,
+        total_duration_ms: int,
+        followup_window: int,
+        followup_reason: str,
+    ) -> None:
+        """兜底超时：防止客户端断网、静音或自动化脚本不回发 tts_playback_ended 导致卡在 SPEAKING。"""
+        if session.playback_timer_task is not None and not session.playback_timer_task.done():
+            session.playback_timer_task.cancel()
+
+        elapsed_sec = (
+            max(0.0, time.perf_counter() - session.playback_started_at)
+            if session.playback_started_at > 0
+            else 0.0
+        )
+        expected_total_sec = (total_duration_ms / 1000.0) + _PLAYBACK_FALLBACK_BUFFER_SECONDS
+        remaining_sec = max(1.5, min(_PLAYBACK_FALLBACK_MAX_SECONDS, expected_total_sec - elapsed_sec))
+
+        async def _fallback() -> None:
+            try:
+                await asyncio.sleep(remaining_sec)
+                if session.state == 'SPEAKING' and session.playback_turn_id == turn_id:
+                    logger.debug(
+                        f'播报完成回执超时，兜底切入 FOLLOWUP meeting={session.meeting_id} turn={turn_id}'
+                    )
+                    await self._enter_followup_after_playback(
+                        session,
+                        turn_id=turn_id,
+                        followup_window=followup_window,
+                        reason=followup_reason,
+                    )
+            except asyncio.CancelledError:
+                raise
+
+        session.playback_timer_task = asyncio.create_task(_fallback())
+
+    async def _handle_playback_ended(self, session: MeetingSession, *, turn_id: str) -> None:
+        """收到前端真实播完回报：取消兜底定时器，经短余音缓冲后平滑转入 FOLLOWUP。"""
+        if session.state != 'SPEAKING':
+            return
+        if turn_id and session.playback_turn_id and turn_id != session.playback_turn_id:
+            return
+        active_tid = session.playback_turn_id or turn_id
+        followup_window = max(3, int(session.playback_followup_window or 10))
+        followup_reason = session.playback_followup_reason or 'awaiting_followup'
+
+        if session.playback_timer_task is not None and not session.playback_timer_task.done():
+            session.playback_timer_task.cancel()
+            try:
+                await session.playback_timer_task
+            except (asyncio.CancelledError, Exception):
+                pass
+        session.playback_timer_task = None
+
+        if session.playback_tail_guard_task is not None and not session.playback_tail_guard_task.done():
+            return
+
+        # 先记录余音起点，并在 0.8s 房间余音消散期间保持 SPEAKING 拦截尾音
+        if session.playback_script:
+            session.last_spoken_script = session.playback_script
+            session.playback_ended_at = time.perf_counter()
+
+        async def _tail_guard() -> None:
+            try:
+                await asyncio.sleep(_PLAYBACK_TAIL_GUARD_SECONDS)
+                if session.state == 'SPEAKING' and (not active_tid or session.playback_turn_id == active_tid):
+                    await self._enter_followup_after_playback(
+                        session,
+                        turn_id=active_tid,
+                        followup_window=followup_window,
+                        reason=followup_reason,
+                    )
+            except asyncio.CancelledError:
+                raise
+            finally:
+                if session.playback_tail_guard_task is asyncio.current_task():
+                    session.playback_tail_guard_task = None
+
+        session.playback_tail_guard_task = asyncio.create_task(_tail_guard())
+
     async def _cancel_session_tasks(self, session: MeetingSession) -> None:
         if session.audio_queue is not None:
             try:
@@ -1630,6 +2037,8 @@ class MeetingSessionManager:
             session.pending_voice_task,
             session.followup_timer_task,
             session.alert_reset_task,
+            session.playback_timer_task,
+            session.playback_tail_guard_task,
             session.asr_task,
         ]
         for task in tasks:
@@ -1646,10 +2055,18 @@ class MeetingSessionManager:
         session.ai_config = None
         session.followup_timer_task = None
         session.alert_reset_task = None
+        session.playback_timer_task = None
+        session.playback_tail_guard_task = None
         session.asr_task = None
         session.audio_queue = None
         session.active_turn = None
         session.last_final_transcript = None
+        session.playback_turn_id = ''
+        session.playback_is_proactive = False
+        session.playback_script = ''
+        session.playback_started_at = 0.0
+        session.playback_ended_at = 0.0
+        session.last_spoken_script = ''
         # 模型池关闭放在所有字段复位之后，避免关闭期间读到半复位状态
         await session.llm_clients.aclose()
 
